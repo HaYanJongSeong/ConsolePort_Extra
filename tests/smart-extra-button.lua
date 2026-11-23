@@ -62,6 +62,7 @@ end
 local function loadMod(opts)
 	opts = opts or {}
 	for _, k in ipairs(GLOBALS_TO_CLEAR) do G[k] = nil end
+	if opts.dbSeed then G.CPSEBDB = opts.dbSeed end
 
 	local T = {
 		combat = opts.combat or false,
@@ -729,6 +730,100 @@ do
 	})
 	check(M3.Diag():find('xh=150.0,350.0', 1, true) ~= nil,
 		'U: edge-coordinate fallback computes frame center')
+end
+
+-- V: selectable second-press anchor (default @cursor, experimental @target) --
+do
+	local SPELL2_CURSOR = '/stopspelltarget\n/cast [@cursor] Fake AoE Spell'
+	local SPELL2_TARGET = '/stopspelltarget\n/cast [@target] Fake AoE Spell'
+	local ITEM2_CURSOR  = '/stopspelltarget\n/use [@cursor] item:12345'
+	local ITEM2_TARGET  = '/stopspelltarget\n/use [@target] item:12345'
+
+	local T, M = loadMod()
+	local db = M.GetDB()
+	check(db.anchor == 'cursor', 'V: default anchor is cursor')
+	check(db == rawget(_G, 'CPSEBDB'), 'V: anchor lives in our own CPSEBDB')
+	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: default item macro2 keeps the exact [@cursor] string')
+	G.SlashCmdList.CPSMART('spell 12345')
+	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
+		'V: default spell macro2 keeps the exact [@cursor] string')
+	check(type(M.SetAnchor) == 'function', 'V: M.SetAnchor test handle exposed')
+
+	-- /cpsmart anchor target re-stamps BOTH modes.
+	G.SlashCmdList.CPSMART('anchor target')
+	check(db.anchor == 'target', 'V: /cpsmart anchor target persists target')
+	check(T.button.attrs.macroSpell2 == SPELL2_TARGET,
+		'V: anchor target re-stamps spell macro2 with [@target]')
+	check((T.prints[#T.prints] or ''):find('anchor -> target', 1, true) ~= nil,
+		'V: slash prints the new anchor')
+	G.SlashCmdList.CPSMART('item')
+	check(T.button.attrs.macroItem2 == ITEM2_TARGET,
+		'V: anchor target re-stamps item macro2 with [@target]')
+
+	-- Switching back restores the exact original strings.
+	G.SlashCmdList.CPSMART('anchor cursor')
+	check(db.anchor == 'cursor', 'V: /cpsmart anchor cursor persists cursor')
+	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: switching back restores exact item macro2')
+	G.SlashCmdList.CPSMART('spell 12345')
+	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
+		'V: switching back restores exact spell macro2')
+
+	-- The secure PRE consumes the re-stamped macro on press 2.
+	G.SlashCmdList.CPSMART('target')
+	check(db.anchor == 'target', 'V: /cpsmart target short alias sets anchor')
+	T.button:Click()
+	T.button:Click()
+	check(T.button.attrs.macrotext == SPELL2_TARGET,
+		'V: click2 applies the [@target] macrotext')
+
+	-- /cpsmart cursor stays a DIAGNOSTIC alias; invalid values are rejected.
+	G.SlashCmdList.CPSMART('anchor bogus')
+	check(db.anchor == 'target', 'V: invalid anchor value is ignored')
+	G.SlashCmdList.CPSMART('cursor')
+	check(db.anchor == 'target', 'V: /cpsmart cursor does NOT set the anchor')
+	check((T.prints[#T.prints] or ''):find('cur=', 1, true) ~= nil,
+		'V: /cpsmart cursor still prints read-only diagnostics')
+	G.SlashCmdList.CPSMART('anchor CURSOR')
+	check(db.anchor == 'cursor', 'V: anchor command accepts case-insensitive input')
+
+	-- diag / status expose the anchor.
+	check(M.Diag():find('anchor=cursor', 1, true) ~= nil,
+		'V: M.Diag reports anchor=')
+	G.SlashCmdList.CPSMART('status')
+	check((T.prints[#T.prints] or ''):find('anchor=cursor', 1, true) ~= nil,
+		'V: /cpsmart status reports anchor=')
+	G.SlashCmdList.CPSMART('diag')
+	check((T.prints[#T.prints] or ''):find('anchor=cursor', 1, true) ~= nil,
+		'V: /cpsmart diag reports anchor=')
+
+	-- Anchor changes are insecure: defer in combat, re-stamp on regen.
+	T.combat = true
+	check(M.SetAnchor('target') == 'target' and db.anchor == 'target'
+		and M.IsPending(), 'V: in-combat anchor change persists + sets pending')
+	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
+		'V: in-combat anchor change does not write secure attributes')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T.button.attrs.macroSpell2 == SPELL2_TARGET and not M.IsPending(),
+		'V: PLAYER_REGEN_ENABLED re-stamps with the new anchor')
+
+	-- A persisted invalid value is normalized to cursor at load.
+	local seed = { mode = 'item', anchor = 'bogus' }
+	local T2, M2 = loadMod({ dbSeed = seed, eqbItem = 'item:12345' })
+	check(M2.GetDB().anchor == 'cursor', 'V: invalid persisted anchor -> cursor')
+	check(T2.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: invalid persisted anchor keeps cursor macro')
+
+	-- Still ZERO forbidden writes in this new scenario.
+	check(T.setCVar == 0 and next(T.setCVarCalls) == nil and T.forbidden == 0,
+		'V: no CVar / ConsolePort / CPAPI / binding writes for anchor changes')
+
+	local T3 = loadMod({ dbSeed = { mode = 'spell', anchor = 'target',
+		spell = { id = 12345, name = 'Fake AoE Spell' } } })
+	check(T3.button.attrs.macroSpell2 == SPELL2_TARGET,
+		'V: persisted target anchor stamps spell macro on load')
 end
 
 local totalForbidden = 0

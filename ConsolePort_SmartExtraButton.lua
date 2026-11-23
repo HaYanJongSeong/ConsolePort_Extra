@@ -3,7 +3,18 @@
 -- It replaces the "bind ALT-PAD4 EXTRAQUESTBUTTON" override with a /click of
 -- OUR OWN button, so the same press can do two-stage ground targeting:
 --   press 1: /cast (or /use) the ability  -> starts targeting / shows reticle
---   press 2: /stopspelltarget + [@cursor] -> casts instantly at the centered crosshair
+--   press 2: /stopspelltarget + [@cursor] (default) -> casts instantly at the cursor
+--
+-- SECOND-PRESS ANCHOR (db.anchor, our own CPSEBDB, default 'cursor'):
+--   'cursor': /stopspelltarget .. /cast (or /use) [@cursor] <spell|item>
+--   'target': /stopspelltarget .. /cast (or /use) [@target] <spell|item>
+-- '@target' is an EXPERIMENT for setups where the game cursor and the
+-- crosshair are misaligned (diag reports a large dx/dy): it casts at the
+-- current target instead of the cursor for ground-targeted spells. Some
+-- spells may reject it; verify in-game. Switch with
+-- /cpsmart anchor cursor|target (or the /cpsmart target shortcut). Neither
+-- anchor writes any ConsolePort setting or CVar. Note: /cpsmart cursor alone
+-- stays a read-only DIAGNOSTIC alias, NOT an anchor setter.
 --
 -- HARD RULE (user): never write/modify ConsolePort settings.
 --   This file does NOT call ConsolePort / CPAPI APIs, does NOT SetCVar
@@ -72,6 +83,18 @@ if type(db) ~= 'table' then
 	_G.CPSEBDB = db
 end
 if db.mode == nil then db.mode = 'item' end
+-- Second-press cast anchor. Only 'cursor' (default, existing behavior) or
+-- 'target' (experiment for a misaligned cursor) are accepted; anything else
+-- falls back to 'cursor'. Stored in OUR db, never a ConsolePort setting.
+if db.anchor == nil then db.anchor = 'cursor' end
+if db.anchor ~= 'target' then db.anchor = 'cursor' end
+
+-- Build the second-press macro for either mode. Every stamp goes through here
+-- so changing db.anchor re-stamps both the spell and the item macro.
+local function secondCast(verb, subject)
+	local anchor = (db.anchor == 'target') and '@target' or '@cursor'
+	return '/stopspelltarget\n' .. verb .. ' [' .. anchor .. '] ' .. subject
+end
 
 -- Resolve a spell given a name or an ID. For an ID we prefer
 -- C_Spell.GetSpellName (needed for the [@cursor] macro, which takes a name).
@@ -120,7 +143,7 @@ end
 
 local function stampSpell(id, name)
 	button:SetAttribute('macroSpell1', '/cast ' .. name)
-	button:SetAttribute('macroSpell2', '/stopspelltarget\n/cast [@cursor] ' .. name)
+	button:SetAttribute('macroSpell2', secondCast('/cast', name))
 end
 
 -- Read-only helpers for self-contained quest-item discovery. Nothing here
@@ -225,7 +248,7 @@ local function refreshItemMacro()
 
 	if resolved then
 		button:SetAttribute('macroItem1', '/use ' .. resolved)
-		button:SetAttribute('macroItem2', '/stopspelltarget\n/use [@cursor] ' .. resolved)
+		button:SetAttribute('macroItem2', secondCast('/use', resolved))
 		button:SetAttribute('macroItemSecondary', nil)
 		currentItem = resolved
 	else
@@ -310,6 +333,24 @@ local function resetStep()
 	return true
 end
 
+-- Changing the anchor re-stamps secure attributes, so it is INSECURE: out of
+-- combat only. In combat we persist the choice and set pending; the
+-- PLAYER_REGEN_ENABLED handler re-stamps both modes from the new value.
+local function setAnchor(value)
+	local anchor = (value == 'target') and 'target' or 'cursor'
+	db.anchor = anchor
+	if button then
+		if inCombat() then
+			pending = true
+		else
+			stampCurrent()
+		end
+	end
+	say('CP Smart: anchor -> ' .. anchor
+		.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	return anchor
+end
+
 -- READ-ONLY diagnostics. Nothing in this block sets a CVar or a setting.
 local function numText(v)
 	if type(v) ~= 'number' then return 'none' end
@@ -388,10 +429,10 @@ local function diag()
 			cvarText('GamePadCursorCentering'),
 			cvarText('GamePadCursorCenteredEmulation'),
 			cvarText('CursorCenteredYPos'), mac),
-		(' mode=%s step=%s item=%s spell=%s'):format(
+		(' mode=%s step=%s item=%s spell=%s anchor=%s'):format(
 			tostring(db.mode),
 			button and tostring(button:GetAttribute('step')) or 'none',
-			tostring(currentItem), tostring(sp.name)),
+			tostring(currentItem), tostring(sp.name), tostring(db.anchor)),
 	}, '\n')
 end
 
@@ -422,16 +463,28 @@ local function slash(msg)
 		end
 	elseif cmd == 'status' then
 		local sp = db.spell or {}
-		local line = ('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s'):format(
+		local line = ('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s anchor=%s'):format(
 			tostring(db.mode), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem),
 			button and tostring(button:GetAttribute('step')) or 'none',
-			wrapped and 'ALT-PAD4->CPSEBSmartButton' or 'none')
+			wrapped and 'ALT-PAD4->CPSEBSmartButton' or 'none',
+			tostring(db.anchor))
 		say(line .. '\n' .. diag())
+	elseif cmd == 'anchor' then
+		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if a == 'cursor' or a == 'target' then
+			setAnchor(a)
+		else
+			say('CP Smart: usage: /cpsmart anchor cursor|target')
+		end
+	elseif cmd == 'target' then
+		setAnchor('target')
 	elseif cmd == 'diag' or cmd == 'cursor' then
+		-- Diagnostic alias only: /cpsmart cursor prints read-only diagnostics,
+		-- it does NOT set the anchor. Use /cpsmart anchor cursor for that.
 		say(diag())
 	else
-		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag')
+		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag | anchor cursor|target | target')
 	end
 end
 
@@ -480,6 +533,7 @@ M.ResetStep = resetStep
 M.IsPending = function() return pending end
 M.slash = slash
 M.Diag = diag
+M.SetAnchor = setAnchor
 
 _G.SLASH_CPSMART1 = '/cpsmart'
 _G.SLASH_CPSMART2 = '/cpsb'
