@@ -40,11 +40,19 @@ local currentItem = nil
 
 -- PRE runs in the restricted environment with `self` = the wrapped button.
 -- It must use only secure attributes (no secret-value reads, no protected API).
+local FALLBACK_CLICK = '/click ExtraQuestButton'
+local SECONDARY_CLICK = '/click ExtraActionButton1'
+
 local PRE = table.concat({
 	"local mode = self:GetAttribute('mode') or 'item'",
 	"local s = self:GetAttribute('step') or 1",
 	"local key = (mode == 'spell' and 'macroSpell' or 'macroItem') .. s",
-	"self:SetAttribute('macrotext', self:GetAttribute(key))",
+	"local macro = self:GetAttribute(key)",
+	"local alt = self:GetAttribute('macroItemSecondary')",
+	"if mode == 'item' and alt and macro == '" .. FALLBACK_CLICK .. "' then",
+	"  macro = macro .. '\\n' .. alt",
+	"end",
+	"self:SetAttribute('macrotext', macro)",
 	"self:SetAttribute('step', (s % 2) + 1)",
 }, '\n')
 
@@ -115,9 +123,89 @@ local function stampSpell(id, name)
 	button:SetAttribute('macroSpell2', '/stopspelltarget\n/cast [@cursor] ' .. name)
 end
 
--- OUT OF COMBAT only. Read ExtraQuestButton's `item` attribute (read-only) and
--- stamp the item macros. If there is no current quest item, fall back to a
--- harmless /click ExtraQuestButton so the original addon still handles it.
+-- Read-only helpers for self-contained quest-item discovery. Nothing here
+-- writes a setting, a binding, a CVar, or another addon's state.
+local function readable(v)
+	if v == nil then return false end
+	local isSecret = rawget(_G, 'issecretvalue')
+	local canAccess = rawget(_G, 'canaccessvalue')
+	if type(isSecret) == 'function' and isSecret(v) then return false end
+	if type(canAccess) == 'function' and not canAccess(v) then return false end
+	return true
+end
+
+-- Fixed arity: only 0/1 argument calls are needed, avoids unpack() portability.
+local function safeCall(fn, a, b)
+	if type(fn) ~= 'function' then return nil end
+	local ok, r1, r2, r3, r4, r5, r6 = pcall(fn, a, b)
+	if not ok then return nil end
+	return r1, r2, r3, r4, r5, r6
+end
+
+-- Scan the quest log ourself when ExtraQuestButton is absent/disabled.
+-- Supports the retail (questID) and classic (index) signatures. Collect every
+-- readable return first, then prefer an item link string over a bare number.
+local function itemFromQuestLog()
+	local values = {}
+	local function collect(...)
+		local n = select('#', ...)
+		for i = 1, n do
+			local v = select(i, ...)
+			if readable(v) then values[#values + 1] = v end
+		end
+	end
+
+	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function'
+		and type(C_QuestLog.GetQuestLogSpecialItemInfo) == 'function' then
+		local num = safeCall(C_QuestLog.GetNumQuestLogEntries)
+		if type(num) == 'number' and num > 0 then
+			for i = 1, num do
+				local questID
+				if type(C_QuestLog.GetInfo) == 'function' then
+					local info = safeCall(C_QuestLog.GetInfo, i)
+					if type(info) == 'table' then questID = info.questID end
+				end
+				if not questID and type(C_QuestLog.GetQuestIDForLogIndex) == 'function' then
+					questID = safeCall(C_QuestLog.GetQuestIDForLogIndex, i)
+				end
+				if not questID and type(C_QuestLog.GetQuestIDForQuestLogIndex) == 'function' then
+					questID = safeCall(C_QuestLog.GetQuestIDForQuestLogIndex, i)
+				end
+				if type(questID) == 'number' and questID > 0 then
+					collect(safeCall(C_QuestLog.GetQuestLogSpecialItemInfo, questID))
+				end
+			end
+		end
+	end
+
+	if type(GetNumQuestLogEntries) == 'function'
+		and type(GetQuestLogSpecialItemInfo) == 'function' then
+		local num = safeCall(GetNumQuestLogEntries)
+		if type(num) == 'number' and num > 0 then
+			for i = 1, num do
+				collect(safeCall(GetQuestLogSpecialItemInfo, i))
+			end
+		end
+	end
+
+	for _, v in ipairs(values) do
+		if type(v) ~= 'number' then
+			local id = tostring(v):match('item:(%d+)')
+			if id then return id end
+		end
+	end
+	for _, v in ipairs(values) do
+		if type(v) == 'number' and v > 0 and v == math.floor(v) then
+			return tostring(v)
+		end
+	end
+	return nil
+end
+
+-- OUT OF COMBAT only. Priority: ExtraQuestButton's `item` attribute, then our
+-- own read-only quest-log scan, then the harmless fallback. Never writes a
+-- setting to make an item appear.
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
@@ -126,13 +214,29 @@ local function refreshItemMacro()
 	if eqb and type(eqb.GetAttribute) == 'function' then
 		itemAttr = eqb:GetAttribute('item')
 	end
+
+	local resolved
 	if type(itemAttr) == 'string' and itemAttr ~= '' then
-		button:SetAttribute('macroItem1', '/use ' .. itemAttr)
-		button:SetAttribute('macroItem2', '/stopspelltarget\n/use [@cursor] ' .. itemAttr)
-		currentItem = itemAttr
+		resolved = itemAttr
 	else
-		button:SetAttribute('macroItem1', '/click ExtraQuestButton')
-		button:SetAttribute('macroItem2', '/click ExtraQuestButton')
+		local id = itemFromQuestLog()
+		if id then resolved = 'item:' .. id end
+	end
+
+	if resolved then
+		button:SetAttribute('macroItem1', '/use ' .. resolved)
+		button:SetAttribute('macroItem2', '/stopspelltarget\n/use [@cursor] ' .. resolved)
+		button:SetAttribute('macroItemSecondary', nil)
+		currentItem = resolved
+	else
+		button:SetAttribute('macroItem1', FALLBACK_CLICK)
+		button:SetAttribute('macroItem2', FALLBACK_CLICK)
+		-- Secondary fallback is only attempted when the global button is absent.
+		if eqb then
+			button:SetAttribute('macroItemSecondary', nil)
+		else
+			button:SetAttribute('macroItemSecondary', SECONDARY_CLICK)
+		end
 		currentItem = nil
 	end
 end
@@ -206,6 +310,91 @@ local function resetStep()
 	return true
 end
 
+-- READ-ONLY diagnostics. Nothing in this block sets a CVar or a setting.
+local function numText(v)
+	if type(v) ~= 'number' then return 'none' end
+	return ('%.1f'):format(v)
+end
+
+local function cursorXY()
+	local getter = rawget(_G, 'GetCursorPosition')
+	if type(getter) ~= 'function' then return nil end
+	local ok, x, y = pcall(function() return getter() end)
+	if ok and type(x) == 'number' and type(y) == 'number' then return x, y end
+	return nil
+end
+
+local function frameCenter(f)
+	if not f then return nil end
+	if type(f.GetCenter) == 'function' then
+		local ok, x, y = pcall(function() return f:GetCenter() end)
+		if ok and type(x) == 'number' and type(y) == 'number' then return x, y end
+	end
+	if type(f.GetLeft) == 'function' and type(f.GetRight) == 'function'
+		and type(f.GetBottom) == 'function' and type(f.GetTop) == 'function' then
+		local ok, l, r, b, t = pcall(function()
+			return f:GetLeft(), f:GetRight(), f:GetBottom(), f:GetTop()
+		end)
+		if ok and l and r and b and t then return (l + r) / 2, (b + t) / 2 end
+	end
+	return nil
+end
+
+local function crosshairXY()
+	local names = {
+		'ConsolePort_CombatModeCrosshairFrame',
+		'ConsolePortForeverModCrosshairFrame',
+		'CPSEBCrosshairFrame',
+	}
+	for _, name in ipairs(names) do
+		local x, y = frameCenter(rawget(_G, name))
+		if x then return x, y end
+	end
+	if M and M.CrosshairFrame then
+		local x, y = frameCenter(M.CrosshairFrame)
+		if x then return x, y end
+	end
+	return nil
+end
+
+local function cvarText(name)
+	local getter = rawget(_G, 'GetCVar')
+	if type(getter) ~= 'function' then return 'none' end
+	local ok, v = pcall(function() return getter(name) end)
+	if not ok or v == nil then return 'none' end
+	return tostring(v)
+end
+
+local function diag()
+	local cx, cy = cursorXY()
+	local hx, hy = crosshairXY()
+	local cur = cx and ('cur=' .. numText(cx) .. ',' .. numText(cy)) or 'cur=none'
+	local xh = hx and ('xh=' .. numText(hx) .. ',' .. numText(hy)) or 'xh=none'
+	local delta
+	if cx and hx then
+		delta = ('dx=%s dy=%s'):format(numText(cx - hx), numText(cy - hy))
+	else
+		delta = 'delta=none'
+	end
+	local settings = rawget(_G, 'ConsolePortSettings')
+	local mac = 'mac=none'
+	if type(settings) == 'table' and settings.mouseAlwaysCentered ~= nil then
+		mac = 'mac=' .. tostring(settings.mouseAlwaysCentered)
+	end
+	local sp = db.spell or {}
+	return table.concat({
+		'CP Smart diag: ' .. cur .. ' ' .. xh .. ' ' .. delta,
+		(' ctr=%s emu=%s ypos=%s %s'):format(
+			cvarText('GamePadCursorCentering'),
+			cvarText('GamePadCursorCenteredEmulation'),
+			cvarText('CursorCenteredYPos'), mac),
+		(' mode=%s step=%s item=%s spell=%s'):format(
+			tostring(db.mode),
+			button and tostring(button:GetAttribute('step')) or 'none',
+			tostring(currentItem), tostring(sp.name)),
+	}, '\n')
+end
+
 local function slash(msg)
 	local cmd, rest = tostring(msg or ''):match('^(%S+)%s*(.-)$')
 	cmd = (cmd or ''):lower()
@@ -233,13 +422,16 @@ local function slash(msg)
 		end
 	elseif cmd == 'status' then
 		local sp = db.spell or {}
-		say(('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s'):format(
+		local line = ('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s'):format(
 			tostring(db.mode), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem),
 			button and tostring(button:GetAttribute('step')) or 'none',
-			wrapped and 'ALT-PAD4->CPSEBSmartButton' or 'none'))
+			wrapped and 'ALT-PAD4->CPSEBSmartButton' or 'none')
+		say(line .. '\n' .. diag())
+	elseif cmd == 'diag' or cmd == 'cursor' then
+		say(diag())
 	else
-		say('CP Smart: /cpsmart spell <name|id> | item | reset | status')
+		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag')
 	end
 end
 
@@ -248,9 +440,17 @@ local function ensureEvents()
 	events = CreateFrame('Frame', 'CPSEBEvents')
 	events:RegisterEvent('PLAYER_LOGIN')
 	events:RegisterEvent('QUEST_LOG_UPDATE')
+	events:RegisterEvent('QUEST_ACCEPTED')
+	events:RegisterEvent('QUEST_TURNED_IN')
+	events:RegisterEvent('ADDON_LOADED')
 	events:RegisterEvent('ZONE_CHANGED')
 	events:RegisterEvent('PLAYER_REGEN_ENABLED')
-	events:SetScript('OnEvent', function(_, event)
+	events:SetScript('OnEvent', function(_, event, arg1)
+		if event == 'ADDON_LOADED' then
+			-- Pick up an addon that loads after ours. Read-only: never Enable/Load.
+			if arg1 == 'ExtraQuestButton' then refreshItemMacro() end
+			return
+		end
 		if event == 'PLAYER_REGEN_ENABLED' then
 			ensureButton()
 			applyWiring()
@@ -259,8 +459,8 @@ local function ensureEvents()
 			pending = false
 			return
 		end
-		-- PLAYER_LOGIN / QUEST_LOG_UPDATE / ZONE_CHANGED: the quest item can
-		-- change at any of these points, so re-read it (out of combat only).
+		-- PLAYER_LOGIN / quest changes / ZONE_CHANGED: re-read the quest item
+		-- out of combat only (refreshItemMacro defers in combat).
 		refreshItemMacro()
 	end)
 end
@@ -279,6 +479,7 @@ M.SetInCombat = function(v) inCombatOverride = v end
 M.ResetStep = resetStep
 M.IsPending = function() return pending end
 M.slash = slash
+M.Diag = diag
 
 _G.SLASH_CPSMART1 = '/cpsmart'
 _G.SLASH_CPSMART2 = '/cpsb'

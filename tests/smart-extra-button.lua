@@ -42,6 +42,10 @@ local GLOBALS_TO_CLEAR = {
 	'SetBinding', 'SetCVar', 'GetCVar', 'ConsolePort', 'CPAPI',
 	'C_Spell', 'GetSpellInfo', 'print', 'self',
 	'SlashCmdList', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
+	'C_QuestLog', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
+	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
+	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
+	'ConsolePortForeverModCrosshairFrame', 'CPSEBCrosshairFrame',
 }
 
 local SPELL_NAME_MAP = {
@@ -63,8 +67,8 @@ local function loadMod(opts)
 		combat = opts.combat or false,
 		createFrame = 0, frames = {}, createdList = {}, events = {}, scripts = {},
 		wrappedList = {}, wrapped = nil,
-		bindings = {}, setCVar = 0, setCVarCalls = {},
-		forbidden = 0, prints = {},
+		bindings = {}, setCVar = 0, setCVarCalls = {}, cvarReads = {},
+		forbidden = 0, prints = {}, questCalls = {},
 	}
 	ALL[#ALL + 1] = T
 
@@ -86,7 +90,11 @@ local function loadMod(opts)
 		T.setCVar = T.setCVar + 1
 		T.setCVarCalls[name] = tostring(value)
 	end
-	G.GetCVar = function() return '0' end
+	G.GetCVar = function(name)
+		T.cvarReads[name] = (T.cvarReads[name] or 0) + 1
+		if opts.cvars and opts.cvars[name] ~= nil then return opts.cvars[name] end
+		return '0'
+	end
 	G.InCombatLockdown = function() return T.combat end
 	G.print = function(...)
 		local parts = {}
@@ -166,14 +174,77 @@ local function loadMod(opts)
 		T.eqb = eqb
 	end
 
+	-- Read-only quest log stubs. Scenarios opt in explicitly.
+	local unpackFn = table.unpack or unpack
+	if opts.questModern then
+		local qm = opts.questModern
+		G.C_QuestLog = {
+			GetNumQuestLogEntries = function()
+				T.questCalls.modernNum = (T.questCalls.modernNum or 0) + 1
+				return qm.count or #(qm.ids or {})
+			end,
+			GetInfo = function(i)
+				return { questID = qm.ids and qm.ids[i] }
+			end,
+			GetQuestLogSpecialItemInfo = function(questID)
+				T.questCalls.modernInfo = (T.questCalls.modernInfo or 0) + 1
+				local ret = qm.items and qm.items[questID]
+				if type(ret) == 'table' then return unpackFn(ret) end
+				return ret
+			end,
+		}
+	end
+	if opts.questClassic then
+		local qc = opts.questClassic
+		G.GetNumQuestLogEntries = function()
+			T.questCalls.classicNum = (T.questCalls.classicNum or 0) + 1
+			return qc.count or #(qc.entries or {})
+		end
+		G.GetQuestLogSpecialItemInfo = function(index)
+			T.questCalls.classicInfo = (T.questCalls.classicInfo or 0) + 1
+			local ret = qc.entries and qc.entries[index]
+			if type(ret) == 'table' then return unpackFn(ret) end
+			return ret
+		end
+	end
+	if opts.isSecret or opts.canAccess then
+		G.issecretvalue = function(v)
+			return (opts.isSecret and opts.isSecret(v)) or false
+		end
+		G.canaccessvalue = function(v)
+			if opts.canAccess then return opts.canAccess(v) end
+			return not ((opts.isSecret and opts.isSecret(v)) or false)
+		end
+	end
+	if opts.cursor then
+		G.GetCursorPosition = function() return opts.cursor[1], opts.cursor[2] end
+	end
+	if opts.crosshair or opts.crosshairRect then
+		local f = {}
+		if opts.crosshairRect then
+			local r = opts.crosshairRect
+			f.GetLeft = function() return r[1] end
+			f.GetRight = function() return r[2] end
+			f.GetBottom = function() return r[3] end
+			f.GetTop = function() return r[4] end
+		else
+			local c = opts.crosshair
+			f.GetCenter = function() return c[1], c[2] end
+		end
+		G[opts.crosshairName or 'ConsolePort_CombatModeCrosshairFrame'] = f
+	end
+	if opts.consolePortSettings then
+		G.ConsolePortSettings = opts.consolePortSettings
+	end
+
 	local chunk, err = loadchunk(opts.source or SOURCE, ADDON_FILE)
 	if not chunk then error('addon load error: ' .. tostring(err)) end
 	local M = chunk('ConsolePort_SmartExtraButton')
 	T.M = M
-	T.fireEvent = function(event)
+	T.fireEvent = function(event, arg1)
 		local ef = T.eventsFrame
 		if not ef or not ef._scripts.OnEvent then return 0 end
-		ef._scripts.OnEvent(ef, event)
+		ef._scripts.OnEvent(ef, event, arg1)
 		return 1
 	end
 	return T, M
@@ -212,6 +283,9 @@ do
 	check(T.events.PLAYER_LOGIN and T.events.QUEST_LOG_UPDATE
 		and T.events.ZONE_CHANGED and T.events.PLAYER_REGEN_ENABLED,
 		'A: all four events registered')
+	check(T.events.QUEST_ACCEPTED and T.events.QUEST_TURNED_IN
+		and T.events.ADDON_LOADED,
+		'A: QUEST_ACCEPTED / QUEST_TURNED_IN / ADDON_LOADED also registered')
 	check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSMART2 == '/cpsb'
 		and G.SlashCmdList.CPSMART ~= nil, 'A: slash /cpsmart + /cpsb registered')
 end
@@ -419,10 +493,18 @@ do
 	G.SlashCmdList.CPSMART('item')
 	G.SlashCmdList.CPSMART('reset')
 	G.SlashCmdList.CPSMART('status')
+	G.SlashCmdList.CPSMART('diag')
+	G.SlashCmdList.CPSMART('cursor')
 	T.button:Click(); T.button:Click()
 	T.fireEvent('PLAYER_LOGIN')
 	T.fireEvent('QUEST_LOG_UPDATE')
+	T.fireEvent('QUEST_ACCEPTED')
+	T.fireEvent('QUEST_TURNED_IN')
+	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
 	T.fireEvent('ZONE_CHANGED')
+	check(T.cvarReads.GamePadCursorCentering and T.cvarReads.GamePadCursorCenteredEmulation
+		and T.cvarReads.CursorCenteredYPos,
+		'N: diag reads the three cursor CVars (read-only)')
 	check(T.setCVar == 0, 'N: SetCVar called 0 times')
 	check(next(T.setCVarCalls) == nil, 'N: no CVar names touched at all')
 	check(T.forbidden == 0,
@@ -455,6 +537,198 @@ do
 	T.fireEvent('PLAYER_REGEN_ENABLED')
 	check(#T.wrappedList >= 2,
 		'O: mutation produces duplicate wraps (proves guard is load-bearing)')
+end
+
+-- P: self-contained discovery via C_QuestLog (retail, questID signature) ------
+do
+	local T, M = loadMod({
+		noEqb = true,
+		questModern = {
+			ids = { 1001, 1002, 1003 },
+			items = {
+				[1002] = { '|Hitem:556677:0:0|h[Quest Trinket]|h' },
+				[1003] = { '|Hitem:998877:0:0|h[Other]|h' },
+			},
+		},
+	})
+	local a = T.button.attrs
+	check(a.macroItem1 == '/use item:556677',
+		'P: C_QuestLog item link discovered without ExtraQuestButton')
+	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:556677',
+		'P: C_QuestLog item stamps [@cursor] macro')
+	check(a.macroItemSecondary == nil,
+		'P: no fallback click when an item was discovered')
+	check((T.questCalls.modernInfo or 0) >= 2,
+		'P: quest-log scan called GetQuestLogSpecialItemInfo')
+	G.SlashCmdList.CPSMART('status')
+	check((T.prints[#T.prints] or ''):find('item=item:556677', 1, true) ~= nil,
+		'P: status exposes resolved currentItem')
+end
+
+-- Q: classic globals signature (item link string and bare numeric return) ----
+do
+	local T = loadMod({
+		noEqb = true,
+		questClassic = { entries = {
+			{ 'no item here' },
+			{ '|Hitem:777888:0|h[Classic Quest Item]|h' },
+		} },
+	})
+	check(T.button.attrs.macroItem1 == '/use item:777888',
+		'Q: classic GetQuestLogSpecialItemInfo item link discovered')
+	check((T.questCalls.classicInfo or 0) >= 2,
+		'Q: classic signature iterated quest log indices')
+
+	local T2 = loadMod({
+		noEqb = true,
+		questClassic = { entries = {
+			{ 'texture-only' },
+			{ 88888, 'numeric item id' },
+		} },
+	})
+	check(T2.button.attrs.macroItem1 == '/use item:88888',
+		'Q: numeric item return used directly')
+end
+
+-- Q2: secret values are skipped, never tostring'd ----------------------------
+do
+	local secret = setmetatable({}, { __tostring = function() return 'SECRET' end })
+	local T = loadMod({
+		noEqb = true,
+		isSecret = function(v) return v == secret end,
+		questClassic = { entries = {
+			{ secret },
+			{ 'item:123456' },
+		} },
+	})
+	check(T.button.attrs.macroItem1 == '/use item:123456',
+		'Q2: secret value ignored, next valid item chosen')
+end
+
+-- R: fallback macro + secondary /click ExtraActionButton1 --------------------
+do
+	local T = loadMod({ noEqb = true })
+	check(T.button.attrs.macroItem1 == '/click ExtraQuestButton',
+		'R: primary fallback unchanged when global button is absent')
+	check(T.button.attrs.macroItemSecondary == '/click ExtraActionButton1',
+		'R: secondary fallback set only when ExtraQuestButton global absent')
+	T.button:Click()
+	check(T.button.attrs.macrotext == '/click ExtraQuestButton\n/click ExtraActionButton1',
+		'R: click replays both fallback clicks')
+	T.button:Click()
+	check(T.button.attrs.macrotext == '/click ExtraQuestButton\n/click ExtraActionButton1'
+		and T.button.attrs.step == 1,
+		'R: secondary fallback applies to both steps')
+
+	local T2 = loadMod({ eqbItem = '' })
+	check(T2.button.attrs.macroItemSecondary == nil,
+		'R: no secondary fallback when ExtraQuestButton global exists')
+	T2.button:Click()
+	check(T2.button.attrs.macrotext == '/click ExtraQuestButton',
+		'R: existing-button fallback stays a single click')
+end
+
+-- S: ADDON_LOADED picks up a later-loading ExtraQuestButton ------------------
+do
+	local T, M = loadMod({
+		noEqb = true,
+		questModern = { ids = { 5 }, items = { [5] = { 'item:50505' } } },
+	})
+	check(T.button.attrs.macroItem1 == '/use item:50505',
+		'S: initial item from our own quest-log scan')
+	local eqb = { attrs = { item = 'item:60606' } }
+	function eqb:GetAttribute(k) return self.attrs[k] end
+	G.ExtraQuestButton = eqb
+
+	T.fireEvent('ADDON_LOADED', 'SomeOtherAddon')
+	check(T.button.attrs.macroItem1 == '/use item:50505',
+		'S: unrelated ADDON_LOADED is ignored')
+	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
+	check(T.button.attrs.macroItem1 == '/use item:60606',
+		'S: ADDON_LOADED ExtraQuestButton triggers read-only refresh')
+
+	T.combat = true
+	eqb.attrs.item = 'item:70707'
+	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
+	check(T.button.attrs.macroItem1 == '/use item:60606' and M.IsPending(),
+		'S: in-combat addon load defers and sets pending')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T.button.attrs.macroItem1 == '/use item:70707' and not M.IsPending(),
+		'S: deferred refresh applies on PLAYER_REGEN_ENABLED')
+end
+
+-- T: read-only diag / cursor commands ---------------------------------------
+do
+	local T, M = loadMod({
+		noEqb = true,
+		cursor = { 614, 518 },
+		crosshair = { 711, 599 },
+		cvars = {
+			GamePadCursorCentering = '1',
+			GamePadCursorCenteredEmulation = '0',
+			CursorCenteredYPos = '0.5',
+		},
+		consolePortSettings = { mouseAlwaysCentered = true },
+	})
+	local d = M.Diag()
+	for _, label in ipairs({ 'cur=', 'xh=', 'dx=', 'dy=', 'ctr=', 'emu=',
+		'ypos=', 'mac=', 'mode=', 'step=', 'item=', 'spell=' }) do
+		check(d:find(label, 1, true) ~= nil, 'T: Diag contains ' .. label)
+	end
+	check(d:find('cur=614.0,518.0', 1, true) ~= nil, 'T: reported cursor position')
+	check(d:find('xh=711.0,599.0', 1, true) ~= nil, 'T: reported crosshair center')
+	check(d:find('dx=-97.0', 1, true) ~= nil
+		and d:find('dy=-81.0', 1, true) ~= nil,
+		'T: reported cursor/crosshair delta')
+	check(d:find('ctr=1', 1, true) ~= nil
+		and d:find('emu=0', 1, true) ~= nil
+		and d:find('ypos=0.5', 1, true) ~= nil
+		and d:find('mac=true', 1, true) ~= nil,
+		'T: reported CVar + ConsolePortSettings values')
+
+	for _, cmd in ipairs({ 'diag', 'cursor' }) do
+		G.SlashCmdList.CPSMART(cmd)
+		local s = T.prints[#T.prints] or ''
+		check(s:find('cur=', 1, true) ~= nil and s:find('xh=', 1, true) ~= nil
+			and s:find('ctr=', 1, true) ~= nil and s:find('emu=', 1, true) ~= nil
+			and s:find('mode=', 1, true) ~= nil and s:find('step=', 1, true) ~= nil,
+			'T: /cpsmart ' .. cmd .. ' prints all required labels')
+	end
+	G.SlashCmdList.CPSMART('status')
+	local st = T.prints[#T.prints] or ''
+	check(st:find('cur=', 1, true) ~= nil and st:find('xh=', 1, true) ~= nil
+		and st:find('mode=', 1, true) ~= nil and st:find('step=', 1, true) ~= nil,
+		'T: status includes the cursor/crosshair diagnostic line')
+end
+
+-- U: crosshair frame preference and "none" reporting ------------------------
+do
+	local T, M = loadMod({
+		noEqb = true,
+		cursor = { 10, 20 },
+		crosshair = { 30, 40 },
+		crosshairName = 'ConsolePortForeverModCrosshairFrame',
+	})
+	G.ConsolePort_CombatModeCrosshairFrame = {
+		GetCenter = function() return 100, 200 end,
+	}
+	check(M.Diag():find('xh=100.0,200.0', 1, true) ~= nil,
+		'U: CombatModeCrosshair frame takes priority')
+
+	local T2, M2 = loadMod({ noEqb = true, cursor = { 614, 518 } })
+	check(M2.Diag():find('xh=none', 1, true) ~= nil
+		and M2.Diag():find('delta=none', 1, true) ~= nil,
+		'U: no crosshair -> xh=none and delta=none')
+
+	local T3, M3 = loadMod({
+		noEqb = true,
+		cursor = { 10, 20 },
+		crosshairRect = { 100, 200, 300, 400 },
+		crosshairName = 'ConsolePortForeverModCrosshairFrame',
+	})
+	check(M3.Diag():find('xh=150.0,350.0', 1, true) ~= nil,
+		'U: edge-coordinate fallback computes frame center')
 end
 
 local totalForbidden = 0

@@ -14,7 +14,9 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 /cpsmart spell <이름|ID>   사용할 AoE 주문 지정 (예: /cpsmart spell 12345)
 /cpsmart item              퀘스트 아이템 모드로 전환
 /cpsmart reset             두 단계 시퀀스를 1단계로 되돌림
-/cpsmart status            현재 모드 / 주문 / 아이템 / 단계 / 바인딩 출력
+/cpsmart status            현재 모드 / 주문 / 아이템 / 단계 / 바인딩 + 커서 진단 출력
+/cpsmart diag              커서/십자선 진단 전체 출력 (읽기 전용)
+/cpsmart cursor            /cpsmart diag 와 동일
 ```
 
 `/cpsb` 도 같은 명령의 별칭이다. 설정은 `CPSEBDB`(캐릭터별 SavedVariables)에 저장된다.
@@ -28,9 +30,24 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 | 주문 | `/cast <이름>` — 대상 지정 시작 / 조준점 표시 | `/stopspelltarget` + `/cast [@cursor] <이름>` — 커서(십자선)에 즉시 시전 |
 | 아이템 | `/use item:ID` — 대상 지정 시작 | `/stopspelltarget` + `/use [@cursor] item:ID` — 십자선에 즉시 시전 |
 
-아이템 ID는 `ExtraQuestButton`(p3lim) 전역 버튼의 `item` 속성을 읽어 가져온다. 아이템이 없으면 `/click ExtraQuestButton`으로 원래 애드온에 넘긴다.
+### 아이템 ID 해석 우선순위 (전투 밖에서만)
 
-`[@cursor]`가 십자선을 가리키려면 **게임 커서가 십자선 중앙에 고정**돼 있어야 한다. 사용자의 현재 설정(ConsolePort_CombatModeCrosshair / 게임패드 커서 중앙 고정)을 그대로 전제로 하며, 이 애드온은 커서 위치를 바꾸지 않는다.
+1. `ExtraQuestButton`(p3lim) 전역 버튼의 `item` 속성을 읽는다(기존 동작).
+2. 없으면 퀘스트 로그를 **읽기 전용**으로 직접 훑는다(`C_QuestLog`의 questID 시그니처, 또는 클래식 전역 `GetQuestLogSpecialItemInfo(index)` 시그니처). 첫 번째 유효한 아이템을 쓴다.
+3. 그래도 없으면 `/click ExtraQuestButton`으로 원래 애드온에 넘긴다. `ExtraQuestButton` 전역 버튼 자체가 없을 때만 두 번째 줄로 `/click ExtraActionButton1`도 함께 시도한다.
+
+따라서 아이템 모드는 **`ExtraQuestButton`이 반드시 켜져 있어야 동작하지는 않는다**. 이 애드온이 나중에 로드되는 `ExtraQuestButton`도 `ADDON_LOADED` 이벤트로 다시 읽는다. 어떤 경우에도 설정을 바꿔 아이템을 만들어내지 않는다.
+
+### 커서/십자선 진단 (읽기 전용)
+
+`/cpsmart diag`(또는 `/cpsmart cursor`)는 아래 값을 **출력만 하고 아무것도 설정하지 않는다**:
+
+- `cur=` 커서 좌표(`GetCursorPosition`), `xh=` 십자선 프레임 중심, `dx=` / `dy=` 두 값의 차
+- `ctr=` `GamePadCursorCentering`, `emu=` `GamePadCursorCenteredEmulation`, `ypos=` `CursorCenteredYPos`
+- `mac=` `ConsolePortSettings.mouseAlwaysCentered`(테이블이 있을 때)
+- 현재 모드 / 단계 / 해석된 아이템 / 주문
+
+`[@cursor]`가 십자선을 가리키려면 **게임 커서가 십자선 중앙에 고정**돼 있어야 한다. 사용자의 현재 설정(ConsolePort_CombatModeCrosshair / 게임패드 커서 중앙 고정)을 그대로 전제로 하며, 이 애드온은 커서 위치를 바꾸지 않는다. `diag`로 본 `dx`/`dy`가 크면 커서와 십자선이 어긋난 것이며, **이 정렬은 사용자의 게임/ConsolePort 설정에서 직접 고쳐야 한다.** 이 애드온은 값을 고치지 않는다.
 
 ## ConsolePort 설정은 절대 변경하지 않음
 
@@ -39,10 +56,10 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 ## 제한
 
 - 보호 환경 제약으로 대상 지정 중 여부를 알 수 없다. 두 번 연속 누르는 것이 자동 시전 제스처다. 지정 단계를 취소(ESC / 우클릭)했다면 다음 누름부터 주기가 이어진다.
-- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 커서 고정은 사용자 설정이다.
-- 퀘스트 아이템은 전투 중에 다시 읽을 수 없다. 아이템 변경 반영(`PLAYER_LOGIN`, `QUEST_LOG_UPDATE`, `ZONE_CHANGED`, 전투 종료)은 전투 밖에서만 일어난다.
+- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 커서 고정은 사용자 설정이다. 어긋남은 `/cpsmart diag`로 확인한다.
+- 퀘스트 아이템은 전투 중에 다시 읽을 수 없다. 아이템 변경 반영(`PLAYER_LOGIN`, `QUEST_LOG_UPDATE`, `QUEST_ACCEPTED`, `QUEST_TURNED_IN`, `ADDON_LOADED`, `ZONE_CHANGED`, 전투 종료)은 전투 밖에서만 일어난다.
 - 주문 지정(`/cpsmart spell`)과 초기화도 전투 중에는 보류되고 전투 종료 때 반영된다.
-- `X-Dependency`는 안내용이며 하드 의존성이 아니다. ExtraQuestButton이 없으면 아이템 모드는 폴백으로 동작한다.
+- `X-Dependency`는 안내용이며 하드 의존성이 아니다. ExtraQuestButton이 없어도 자체 퀘스트 로그 스캔으로 아이템을 찾을 수 있다. 찾지 못하면 폴백으로 동작한다.
 
 ## 개발 / 검증
 
