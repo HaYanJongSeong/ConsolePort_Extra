@@ -5,7 +5,7 @@
 --   press 1: /cast (or /use) the ability  -> starts targeting / shows reticle
 --   press 2: /stopspelltarget + [@cursor] (default) -> casts instantly at the cursor
 --
--- SECOND-PRESS ANCHOR (db.anchor, our own CPSEBDB, default 'cursor'):
+-- SECOND-PRESS ANCHOR (db.anchor, our own CPSEBDB, default 'target'):
 --   'cursor': /stopspelltarget .. /cast (or /use) [@cursor] <spell|item>
 --   'target': /stopspelltarget .. /cast (or /use) [@target] <spell|item>
 -- '@target' is an EXPERIMENT for setups where the game cursor and the
@@ -118,11 +118,11 @@ if type(db) ~= 'table' then
 	_G.CPSEBDB = db
 end
 if db.mode == nil then db.mode = 'item' end
--- Second-press cast anchor. Only 'cursor' (default, existing behavior) or
--- 'target' (experiment for a misaligned cursor) are accepted; anything else
--- falls back to 'cursor'. Stored in OUR db, never a ConsolePort setting.
-if db.anchor == nil then db.anchor = 'cursor' end
-if db.anchor ~= 'target' then db.anchor = 'cursor' end
+-- Second-press cast anchor. 'target' is the DEFAULT (user asked to switch):
+-- the crosshair sits at its original height, so @cursor misses by ~140px and
+-- @target is the chosen workaround. 'cursor' is still accepted for fallback.
+-- Stored in OUR db, never a ConsolePort setting. Invalid values -> 'target'.
+if db.anchor ~= 'cursor' and db.anchor ~= 'target' then db.anchor = 'target' end
 -- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
 if db.xhair == nil then db.xhair = true end
 

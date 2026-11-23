@@ -365,7 +365,7 @@ end
 
 -- B: item macros stamped from ExtraQuestButton's item attribute ----------------
 do
-	local T = loadMod({ eqbItem = 'item:987654' })
+	local T = loadMod({ eqbItem = 'item:987654' , dbSeed = { anchor = 'cursor' } })
 	local a = T.button.attrs
 	check(a.macroItem1 == '/use item:987654', 'B: macroItem1 = /use item:987654')
 	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:987654',
@@ -387,7 +387,7 @@ end
 
 -- D: /cpsmart spell <id> resolves name and stamps spell macros ---------------
 do
-	local T, M = loadMod()
+	local T, M = loadMod({ dbSeed = { anchor = 'cursor' } })
 	G.SlashCmdList.CPSMART('spell 12345')
 	local db = M.GetDB()
 	check(db.mode == 'spell', 'D: db.mode = spell')
@@ -411,7 +411,7 @@ end
 
 -- F: PRE click sequence in ITEM mode: 1 -> 2 -> 1 -> 2 ------------------------
 do
-	local T = loadMod({ eqbItem = 'item:111' })
+	local T = loadMod({ eqbItem = 'item:111' , dbSeed = { anchor = 'cursor' } })
 	local b = T.button
 	b:Click()
 	check(b.attrs.macrotext == '/use item:111', 'F: click1 applies macroItem1')
@@ -430,7 +430,7 @@ end
 
 -- G: PRE click sequence in SPELL mode: 1 -> 2 -> 1 -> 2 -----------------------
 do
-	local T = loadMod()
+	local T = loadMod({ dbSeed = { anchor = 'cursor' } })
 	G.SlashCmdList.CPSMART('spell 12345')
 	local b = T.button
 	b:Click()
@@ -513,7 +513,7 @@ end
 
 -- K: setting change events re-stamp item macros ------------------------------
 do
-	local T = loadMod({ eqbItem = 'item:AAA' })
+	local T = loadMod({ eqbItem = 'item:AAA' , dbSeed = { anchor = 'cursor' } })
 	check(T.button.attrs.macroItem1 == '/use item:AAA', 'K: initial item = item:AAA')
 	T.eqb.attrs.item = 'item:BBB'
 	T.fireEvent('QUEST_LOG_UPDATE')
@@ -629,6 +629,7 @@ end
 do
 	local T, M = loadMod({
 		noEqb = true,
+		dbSeed = { anchor = 'cursor' },
 		questModern = {
 			ids = { 1001, 1002, 1003 },
 			items = {
@@ -817,7 +818,7 @@ do
 		'U: edge-coordinate fallback computes frame center')
 end
 
--- V: selectable second-press anchor (default @cursor, experimental @target) --
+-- V: selectable second-press anchor (default @target, @cursor fallback) --
 do
 	local SPELL2_CURSOR = '/stopspelltarget\n/cast [@cursor] Fake AoE Spell'
 	local SPELL2_TARGET = '/stopspelltarget\n/cast [@target] Fake AoE Spell'
@@ -826,36 +827,35 @@ do
 
 	local T, M = loadMod()
 	local db = M.GetDB()
-	check(db.anchor == 'cursor', 'V: default anchor is cursor')
+	check(db.anchor == 'target', 'V: default anchor is target')
 	check(db == rawget(_G, 'CPSEBDB'), 'V: anchor lives in our own CPSEBDB')
-	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
-		'V: default item macro2 keeps the exact [@cursor] string')
+	check(T.button.attrs.macroItem2 == ITEM2_TARGET,
+		'V: default item macro2 keeps the exact [@target] string')
 	G.SlashCmdList.CPSMART('spell 12345')
-	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
-		'V: default spell macro2 keeps the exact [@cursor] string')
+	check(T.button.attrs.macroSpell2 == SPELL2_TARGET,
+		'V: default spell macro2 keeps the exact [@target] string')
 	check(type(M.SetAnchor) == 'function', 'V: M.SetAnchor test handle exposed')
 
-	-- /cpsmart anchor target re-stamps BOTH modes.
-	G.SlashCmdList.CPSMART('anchor target')
-	check(db.anchor == 'target', 'V: /cpsmart anchor target persists target')
-	check(T.button.attrs.macroSpell2 == SPELL2_TARGET,
-		'V: anchor target re-stamps spell macro2 with [@target]')
-	check((T.prints[#T.prints] or ''):find('anchor -> target', 1, true) ~= nil,
-		'V: slash prints the new anchor')
-	G.SlashCmdList.CPSMART('item')
-	check(T.button.attrs.macroItem2 == ITEM2_TARGET,
-		'V: anchor target re-stamps item macro2 with [@target]')
-
-	-- Switching back restores the exact original strings.
+	-- /cpsmart anchor cursor re-stamps BOTH modes (target is default).
 	G.SlashCmdList.CPSMART('anchor cursor')
 	check(db.anchor == 'cursor', 'V: /cpsmart anchor cursor persists cursor')
+	check((T.prints[#T.prints] or ''):find('anchor -> cursor', 1, true) ~= nil,
+		'V: slash prints the new anchor')
+	G.SlashCmdList.CPSMART('item')
 	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: anchor cursor re-stamps item macro2 with [@cursor]')
+
+	-- Switching back to default target restores the original strings.
+	G.SlashCmdList.CPSMART('anchor target')
+	check(db.anchor == 'target', 'V: /cpsmart anchor target persists target')
+	check(T.button.attrs.macroItem2 == ITEM2_TARGET,
 		'V: switching back restores exact item macro2')
 	G.SlashCmdList.CPSMART('spell 12345')
-	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
+	check(T.button.attrs.macroSpell2 == SPELL2_TARGET,
 		'V: switching back restores exact spell macro2')
 
 	-- The secure PRE consumes the re-stamped macro on press 2.
+	G.SlashCmdList.CPSMART('anchor cursor')
 	G.SlashCmdList.CPSMART('target')
 	check(db.anchor == 'target', 'V: /cpsmart target short alias sets anchor')
 	T.button:Click()
@@ -894,12 +894,12 @@ do
 	check(T.button.attrs.macroSpell2 == SPELL2_TARGET and not M.IsPending(),
 		'V: PLAYER_REGEN_ENABLED re-stamps with the new anchor')
 
-	-- A persisted invalid value is normalized to cursor at load.
+	-- A persisted invalid value is normalized to target at load.
 	local seed = { mode = 'item', anchor = 'bogus' }
 	local T2, M2 = loadMod({ dbSeed = seed, eqbItem = 'item:12345' })
-	check(M2.GetDB().anchor == 'cursor', 'V: invalid persisted anchor -> cursor')
-	check(T2.button.attrs.macroItem2 == ITEM2_CURSOR,
-		'V: invalid persisted anchor keeps cursor macro')
+	check(M2.GetDB().anchor == 'target', 'V: invalid persisted anchor -> target')
+	check(T2.button.attrs.macroItem2 == ITEM2_TARGET,
+		'V: invalid persisted anchor keeps target macro')
 
 	-- Still ZERO forbidden writes in this new scenario: anchor changes never
 	-- add a CVar name beyond the two approved load-time targeting writes.
