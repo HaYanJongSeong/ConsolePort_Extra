@@ -17,6 +17,7 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 /cpsmart status            현재 모드 / 주문 / 아이템 / 단계 / 바인딩 + 앵커 + 커서 진단 출력
 /cpsmart diag              커서/십자선 진단 전체 출력 (읽기 전용)
 /cpsmart cursor            /cpsmart diag 와 동일 (진단 전용, 앵커를 바꾸지 않음)
+/cpsmart cvars             두 타게팅 CVar 의 현재값/목표값/기록 여부 출력 (읽기 전용)
 /cpsmart anchor cursor     두 번째 누름을 [@cursor] 에 시전 (기본값)
 /cpsmart anchor target     두 번째 누름을 [@target] 에 시전 (실험적)
 /cpsmart target            /cpsmart anchor target 의 짧은 별칭
@@ -39,7 +40,7 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 
 기본은 `@cursor` 다. 기존 동작과 문자열이 완전히 같으므로 아무것도 바꾸지 않으면 달라지는 것이 없다.
 
-`@target` 는 커서와 십자선이 어긋날 때(`/cpsmart diag` 의 `dx`/`dy` 가 큼) 시도하는 **실험 옵션**이다. 커서 좌표 대신 현재 대상을 기준으로 광역 주문을 시전한다. 지상 대상 주문에 따라 `@target` 를 거부할 수 있으므로 **반드시 게임에서 직접 확인**해야 한다. 이 애드온은 어떤 앵커에서도 설정이나 CVar 를 쓰지 않는다.
+`@target` 는 커서와 십자선이 어긋날 때(`/cpsmart diag` 의 `dx`/`dy` 가 큼) 시도하는 **실험 옵션**이다. 커서 좌표 대신 현재 대상을 기준으로 광역 주문을 시전한다. 지상 대상 주문에 따라 `@target` 를 거부할 수 있으므로 **반드시 게임에서 직접 확인**해야 한다. 앵커를 바꾸는 것 자체는 설정이나 CVar 를 쓰지 않는다(로드 시 적용되는 두 개의 타게팅 CVar 는 아래 절 참고).
 
 앵커 변경은 보호 속성 재기록이므로 **전투 밖에서만** 적용된다. 전투 중에 바꾸면 값은 저장되고 `pending` 으로 표시된 뒤 전투 종료(`PLAYER_REGEN_ENABLED`) 때 주문·아이템 매크로가 함께 다시 찍힌다.
 
@@ -60,16 +61,25 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 - `mac=` `ConsolePortSettings.mouseAlwaysCentered`(테이블이 있을 때)
 - 현재 모드 / 단계 / 해석된 아이템 / 주문 / `anchor=`(현재 두 번째 누름 앵커)
 
-`[@cursor]`가 십자선을 가리키려면 **게임 커서가 십자선 중앙에 고정**돼 있어야 한다. 사용자의 현재 설정(ConsolePort_CombatModeCrosshair / 게임패드 커서 중앙 고정)을 그대로 전제로 하며, 이 애드온은 커서 위치를 바꾸지 않는다. `diag`로 본 `dx`/`dy`가 크면 커서와 십자선이 어긋난 것이며, **이 정렬은 사용자의 게임/ConsolePort 설정에서 직접 고쳐야 한다.** 이 애드온은 값을 고치지 않는다.
+`[@cursor]`가 십자선을 가리키려면 **게임 커서가 십자선 중앙에 고정**돼 있어야 한다. `diag`로 본 `dx`/`dy`가 크면 커서와 십자선이 어긋난 것이다. 정렬에 필요한 두 CVar 는 아래 절처럼 이 애드온이 로드 시 맞춰 준다. `diag` 자체는 읽기 전용이다.
 
-## ConsolePort 설정은 절대 변경하지 않음
+## 두 개의 타게팅 CVar 영구 적용 (게임 재시작에도 유지)
 
-이 애드온은 ConsolePort API를 호출하지 않고, `SetCVar`로 카메라/커서를 건드리지 않으며, ConsolePort의 SavedVariables를 수정하지 않는다. 만드는 것은 오직 **자기 프레임 / 자기 `CPSEBDB` / 자기 키 오버라이드 바인딩**뿐이다. 중앙 커서 설정은 사용자 기존 값을 소비만 한다.
+사용자 요청으로, 이 애드온은 **오직 두 개의 게임 CVar** 만 로드 시 기록한다. 게임을 완전히 껐다 켜도 정렬이 유지되도록 하기 위해서다.
+
+| CVar | 기록값 | 이유 |
+|---|---|---|
+| `GamePadCursorCenteredEmulation` | `1` | 게임 커서를 숨겨 십자선이 가리키는 지점만 남긴다. |
+| `CursorCenteredYPos` | `0.52` | 시전 지점을 십자선 위에 놓는다. |
+
+게임에서 `/cpsmart diag` 로 확인한 값은 `dy=-16.6`, `emu=1`, `ypos=0.52` 이며 이때 `mouseAlwaysCentered=false` 였다. 애드온 로드 때, `PLAYER_LOGIN` 때, 전투가 끝난 뒤(`PLAYER_REGEN_ENABLED`) 적용한다. 이미 값이 맞으면 아무것도 쓰지 않는다. 전투 중에는 기록하지 않고 전투 종료 때까지 보류한다. 기록 내역은 `/cpsmart cvars` 로 확인할 수 있다(읽기 전용).
+
+**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort API도 호출하지 않는다. 이 애드온이 만드는 것은 오직 **자기 프레임 / 자기 `CPSEBDB` / 자기 키 오버라이드 바인딩 / 위 두 CVar** 뿐이다.
 
 ## 제한
 
 - 보호 환경 제약으로 대상 지정 중 여부를 알 수 없다. 두 번 연속 누르는 것이 자동 시전 제스처다. 지정 단계를 취소(ESC / 우클릭)했다면 다음 누름부터 주기가 이어진다.
-- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 커서 고정은 사용자 설정이다. 어긋남은 `/cpsmart diag`로 확인하고, 필요하면 `/cpsmart anchor target`(실험)를 시도해 게임에서 검증한다.
+- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar(`GamePadCursorCenteredEmulation=1`, `CursorCenteredYPos=0.52`)를 맞추지만, 게임 환경에 따라 어긋날 수 있다. `/cpsmart diag`로 확인하고, 필요하면 `/cpsmart anchor target`(실험)를 시도해 게임에서 검증한다.
 - `@target` 는 주문마다 동작이 다를 수 있다. 대상이 없거나 주문이 대상 조건을 거부하면 시전되지 않을 수 있다. 기본 `@cursor` 로 돌아가려면 `/cpsmart anchor cursor` 를 쓴다.
 - 퀘스트 아이템은 전투 중에 다시 읽을 수 없다. 아이템 변경 반영(`PLAYER_LOGIN`, `QUEST_LOG_UPDATE`, `QUEST_ACCEPTED`, `QUEST_TURNED_IN`, `ADDON_LOADED`, `ZONE_CHANGED`, 전투 종료)은 전투 밖에서만 일어난다.
 - 주문 지정(`/cpsmart spell`)과 초기화도 전투 중에는 보류되고 전투 종료 때 반영된다.

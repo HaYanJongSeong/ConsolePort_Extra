@@ -68,7 +68,7 @@ local function loadMod(opts)
 		combat = opts.combat or false,
 		createFrame = 0, frames = {}, createdList = {}, events = {}, scripts = {},
 		wrappedList = {}, wrapped = nil,
-		bindings = {}, setCVar = 0, setCVarCalls = {}, cvarReads = {},
+		bindings = {}, setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
 		forbidden = 0, prints = {}, questCalls = {},
 	}
 	ALL[#ALL + 1] = T
@@ -90,6 +90,7 @@ local function loadMod(opts)
 	G.SetCVar = function(name, value)
 		T.setCVar = T.setCVar + 1
 		T.setCVarCalls[name] = tostring(value)
+		T.setCVarLog[#T.setCVarLog + 1] = { name = name, value = tostring(value) }
 	end
 	G.GetCVar = function(name)
 		T.cvarReads[name] = (T.cvarReads[name] or 0) + 1
@@ -487,15 +488,17 @@ do
 		'M: status prints binding')
 end
 
--- N: HARD RULE -- no ConsolePort / CVar writes, in code and at runtime -------
+-- N: HARD RULE -- only the TWO approved CVars may be written; no CP writes ---
 do
 	local T = loadMod({ eqbItem = 'item:444' })
+	local writesAtLoad = T.setCVar
 	G.SlashCmdList.CPSMART('spell 12345')
 	G.SlashCmdList.CPSMART('item')
 	G.SlashCmdList.CPSMART('reset')
 	G.SlashCmdList.CPSMART('status')
 	G.SlashCmdList.CPSMART('diag')
 	G.SlashCmdList.CPSMART('cursor')
+	G.SlashCmdList.CPSMART('cvars')
 	T.button:Click(); T.button:Click()
 	T.fireEvent('PLAYER_LOGIN')
 	T.fireEvent('QUEST_LOG_UPDATE')
@@ -506,8 +509,15 @@ do
 	check(T.cvarReads.GamePadCursorCentering and T.cvarReads.GamePadCursorCenteredEmulation
 		and T.cvarReads.CursorCenteredYPos,
 		'N: diag reads the three cursor CVars (read-only)')
-	check(T.setCVar == 0, 'N: SetCVar called 0 times')
-	check(next(T.setCVarCalls) == nil, 'N: no CVar names touched at all')
+	-- Default CVars start '0'/'0', so load writes exactly the two approved keys.
+	check(writesAtLoad == 2, 'N: load writes exactly 2 CVars')
+	check(T.setCVarCalls.GamePadCursorCenteredEmulation == '1',
+		'N: writes GamePadCursorCenteredEmulation=1')
+	check(T.setCVarCalls.CursorCenteredYPos == '0.52',
+		'N: writes CursorCenteredYPos=0.52')
+	local writtenNames = 0
+	for _ in pairs(T.setCVarCalls) do writtenNames = writtenNames + 1 end
+	check(writtenNames == 2, 'N: no other CVar name was written')
 	check(T.forbidden == 0,
 		'N: no forbidden binding / ConsolePort / CPAPI calls')
 	for k, v in pairs(T.cpSettingsBefore) do
@@ -517,8 +527,12 @@ do
 	local n = 0
 	for _ in pairs(G.ConsolePort.Settings) do n = n + 1 end
 	check(n == 2, 'N: no keys added to ConsolePort.Settings')
-	check(SOURCE:find('SetCVar%s*%(') == nil,
-		'N: source contains no SetCVar( call')
+	check(SOURCE:find("SetCVar%s*%(%s*['\"]GamePadCursorCentering") == nil,
+		'N: source never writes GamePadCursorCentering')
+	check(SOURCE:find("SetCVar%s*%(%s*['\"]mouseAlwaysCentered") == nil,
+		'N: source never writes mouseAlwaysCentered')
+	check(SOURCE:find('ConsolePortSettings%s*%.%s*[%w_]+%s*=') == nil,
+		'N: source never assigns a ConsolePortSettings field')
 	check(SOURCE:find('GetData%s*%(') == nil and SOURCE:find('CPAPI%.') == nil,
 		'N: source contains no ConsolePort db / CPAPI usage')
 	check(SOURCE:find('SpellIsTargeting%s*%(') == nil,
@@ -816,14 +830,107 @@ do
 	check(T2.button.attrs.macroItem2 == ITEM2_CURSOR,
 		'V: invalid persisted anchor keeps cursor macro')
 
-	-- Still ZERO forbidden writes in this new scenario.
-	check(T.setCVar == 0 and next(T.setCVarCalls) == nil and T.forbidden == 0,
-		'V: no CVar / ConsolePort / CPAPI / binding writes for anchor changes')
+	-- Still ZERO forbidden writes in this new scenario: anchor changes never
+	-- add a CVar name beyond the two approved load-time targeting writes.
+	local onlyApproved = true
+	for name in pairs(T.setCVarCalls) do
+		if name ~= 'GamePadCursorCenteredEmulation' and name ~= 'CursorCenteredYPos' then
+			onlyApproved = false
+		end
+	end
+	check(onlyApproved and T.forbidden == 0,
+		'V: anchor changes never write other CVars / ConsolePort / bindings')
 
 	local T3 = loadMod({ dbSeed = { mode = 'spell', anchor = 'target',
 		spell = { id = 12345, name = 'Fake AoE Spell' } } })
 	check(T3.button.attrs.macroSpell2 == SPELL2_TARGET,
 		'V: persisted target anchor stamps spell macro on load')
+end
+
+-- W: user-approved persistence of exactly TWO targeting CVars ---------------
+do
+	-- Wrong starting values -> exactly two writes, correct keys/values.
+	local T, M = loadMod({
+		cvars = { GamePadCursorCenteredEmulation = '0', CursorCenteredYPos = '0.5' },
+	})
+	check(T.setCVar == 2, 'W: wrong CVars at load -> exactly 2 writes')
+	check(T.setCVarCalls.GamePadCursorCenteredEmulation == '1',
+		'W: writes GamePadCursorCenteredEmulation=1')
+	check(T.setCVarCalls.CursorCenteredYPos == '0.52',
+		'W: writes CursorCenteredYPos=0.52')
+	local w = M.GetCVarWrites()
+	check(#w == 2, 'W: GetCVarWrites reports exactly 2 writes')
+	check(w[1] and w[1].name == 'GamePadCursorCenteredEmulation' and w[1].value == '1',
+		'W: first recorded write is emu=1')
+	check(w[2] and w[2].name == 'CursorCenteredYPos' and w[2].value == '0.52',
+		'W: second recorded write is ypos=0.52')
+
+	-- /cpsmart cvars is read-only and prints current vs wanted with wrote= flag.
+	-- Call it before loading another module: the harness swaps the global print.
+	M.slash('cvars')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('emu=', 1, true) ~= nil and s:find('ypos=', 1, true) ~= nil,
+		'W: /cpsmart cvars prints emu= and ypos= labels')
+	check(s:find('want=1', 1, true) ~= nil
+		and s:find('want=0.52', 1, true) ~= nil,
+		'W: /cpsmart cvars prints wanted values')
+	check(s:find('wrote=yes', 1, true) ~= nil,
+		'W: /cpsmart cvars reports wrote=yes after a write')
+	check(T.setCVar == 2, 'W: /cpsmart cvars itself writes no CVars')
+
+	-- Already-matching values -> zero writes.
+	local T2, M2 = loadMod({
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+	})
+	check(T2.setCVar == 0, 'W: matching CVars at load -> zero writes')
+	check(#M2.GetCVarWrites() == 0, 'W: GetCVarWrites empty when values match')
+	T2.fireEvent('PLAYER_LOGIN')
+	check(T2.setCVar == 0, 'W: PLAYER_LOGIN writes nothing when values already match')
+	M2.slash('cvars')
+	local s2 = T2.prints[#T2.prints] or ''
+	check(s2:find('wrote=no', 1, true) ~= nil,
+		'W: /cpsmart cvars reports wrote=no when nothing was written')
+
+	-- Combat deferral: no writes in combat, applied on PLAYER_REGEN_ENABLED.
+	local T3, M3 = loadMod({
+		combat = true,
+		cvars = { GamePadCursorCenteredEmulation = '0', CursorCenteredYPos = '0.5' },
+	})
+	check(T3.setCVar == 0, 'W: no CVar writes at load while in combat')
+	T3.combat = false
+	T3.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T3.setCVar == 2, 'W: deferred targeting CVars applied after regen')
+	check(T3.setCVarCalls.GamePadCursorCenteredEmulation == '1'
+		and T3.setCVarCalls.CursorCenteredYPos == '0.52',
+		'W: regen applies the exact two approved values')
+	check(#M3.GetCVarWrites() == 2, 'W: GetCVarWrites reflects regen-applied writes')
+
+	-- PLAYER_LOGIN re-applies after a fresh login / load-order difference.
+	local T4 = loadMod({
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+	})
+	G.GetCVar = function(name)
+		if name == 'GamePadCursorCenteredEmulation' then return '0' end
+		if name == 'CursorCenteredYPos' then return '0.5' end
+		return '0'
+	end
+	T4.fireEvent('PLAYER_LOGIN')
+	check(T4.setCVar == 2, 'W: PLAYER_LOGIN re-applies targeting CVars')
+
+	-- Manual test handles exposed and functional.
+	local T5, M5 = loadMod({
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+	})
+	check(type(M5.ApplyCVars) == 'function' and type(M5.GetCVarWrites) == 'function',
+		'W: M.ApplyCVars and M.GetCVarWrites exposed')
+	G.GetCVar = function(name)
+		if name == 'GamePadCursorCenteredEmulation' then return '0' end
+		if name == 'CursorCenteredYPos' then return '0.5' end
+		return '0'
+	end
+	M5.ApplyCVars()
+	check(T5.setCVar == 2, 'W: M.ApplyCVars writes the two CVars')
+	check(#M5.GetCVarWrites() == 2, 'W: GetCVarWrites reflects manual apply')
 end
 
 local totalForbidden = 0

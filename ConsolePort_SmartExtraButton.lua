@@ -17,11 +17,19 @@
 -- stays a read-only DIAGNOSTIC alias, NOT an anchor setter.
 --
 -- HARD RULE (user): never write/modify ConsolePort settings.
---   This file does NOT call ConsolePort / CPAPI APIs, does NOT SetCVar
---   (camera/cursor), and does NOT touch ConsolePort SavedVariables. It only
---   creates its own frames, its own SavedVariablesPerCharacter (CPSEBDB), and
---   its own key override binding. The centered cursor is CONSUMED as-is from
---   the player's existing setup; we never change it.
+--   This file does NOT call ConsolePort / CPAPI APIs and does NOT touch
+--   ConsolePort SavedVariables. It creates its own frames, its own
+--   SavedVariablesPerCharacter (CPSEBDB), and its own key override binding.
+--
+--   USER-APPROVED EXCEPTION -- exactly TWO game CVars are written (at load,
+--   on PLAYER_LOGIN, and after combat) so the crosshair alignment survives a
+--   full game restart:
+--     GamePadCursorCenteredEmulation = '1'     (hide the game cursor)
+--     CursorCenteredYPos             = '0.52'  (cast point lands on the crosshair)
+--   Verified in-game via /cpsmart diag: dy=-16.6, emu=1, ypos=0.52 while
+--   mouseAlwaysCentered=false. NO other CVar is touched: NOT
+--   GamePadCursorCentering, NOT mouseAlwaysCentered, and NOT any
+--   ConsolePortSettings / ConsolePortSavedVariables value.
 --
 -- Why SecureHandlerWrapScript is REQUIRED (a bare '_onclick' does NOT work):
 --   On 'SecureActionButtonTemplate,SecureHandlerBaseTemplate' the OnClick script
@@ -44,10 +52,16 @@
 local M = {}
 _G.CPSEB = M
 
+-- The ONLY two game CVars this addon is allowed to write. Exact values were
+-- verified in-game (see header comment). Do not add a third.
+local WANT_CENTER_EMULATION = '1'
+local WANT_CROSSHAIR_Y = '0.52'
+
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events
 local wrapped, pending
 local currentItem = nil
+local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
 
 -- PRE runs in the restricted environment with `self` = the wrapped button.
 -- It must use only secure attributes (no secret-value reads, no protected API).
@@ -70,6 +84,25 @@ local PRE = table.concat({
 local function inCombat()
 	if inCombatOverride ~= nil then return inCombatOverride end
 	return (InCombatLockdown and InCombatLockdown()) or false
+end
+
+-- Persist the two targeting CVars so a full game restart keeps the cursor
+-- hidden and the cast point on the crosshair. Only these two keys are ever
+-- written; a matching value is left untouched. OUT OF COMBAT only: in combat
+-- we defer via `pending` and retry on PLAYER_REGEN_ENABLED.
+local function applyTargetingCVars()
+	if not (GetCVar and SetCVar) then return end
+	if inCombat() then pending = true; return end
+	local writes = {}
+	if GetCVar('GamePadCursorCenteredEmulation') ~= WANT_CENTER_EMULATION then
+		SetCVar('GamePadCursorCenteredEmulation', WANT_CENTER_EMULATION)
+		writes[#writes + 1] = { name = 'GamePadCursorCenteredEmulation', value = WANT_CENTER_EMULATION }
+	end
+	if GetCVar('CursorCenteredYPos') ~= WANT_CROSSHAIR_Y then
+		SetCVar('CursorCenteredYPos', WANT_CROSSHAIR_Y)
+		writes[#writes + 1] = { name = 'CursorCenteredYPos', value = WANT_CROSSHAIR_Y }
+	end
+	lastCVarWrites = writes
 end
 
 local function say(...)
@@ -483,8 +516,22 @@ local function slash(msg)
 		-- Diagnostic alias only: /cpsmart cursor prints read-only diagnostics,
 		-- it does NOT set the anchor. Use /cpsmart anchor cursor for that.
 		say(diag())
+	elseif cmd == 'cvars' then
+		-- Read-only report: current vs wanted values and whether this session
+		-- wrote them. Never calls SetCVar itself.
+		local function wrote(name)
+			for _, w in ipairs(lastCVarWrites) do
+				if w.name == name then return 'yes' end
+			end
+			return 'no'
+		end
+		say(('CP Smart cvars: emu=%s(want=%s,wrote=%s) ypos=%s(want=%s,wrote=%s)')
+			:format(cvarText('GamePadCursorCenteredEmulation'), WANT_CENTER_EMULATION,
+				wrote('GamePadCursorCenteredEmulation'),
+				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
+				wrote('CursorCenteredYPos')))
 	else
-		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag | anchor cursor|target | target')
+		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag | cvars | anchor cursor|target | target')
 	end
 end
 
@@ -505,6 +552,8 @@ local function ensureEvents()
 			return
 		end
 		if event == 'PLAYER_REGEN_ENABLED' then
+			-- Re-apply deferred targeting CVars before clearing `pending`.
+			applyTargetingCVars()
 			ensureButton()
 			applyWiring()
 			if button then button:SetAttribute('step', 1) end
@@ -512,14 +561,21 @@ local function ensureEvents()
 			pending = false
 			return
 		end
-		-- PLAYER_LOGIN / quest changes / ZONE_CHANGED: re-read the quest item
-		-- out of combat only (refreshItemMacro defers in combat).
+		if event == 'PLAYER_LOGIN' then
+			-- Re-assert after a fresh login in case load order differs.
+			applyTargetingCVars()
+			refreshItemMacro()
+			return
+		end
+		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
+		-- only (refreshItemMacro defers in combat).
 		refreshItemMacro()
 	end)
 end
 
 ensureEvents()
 ensureButton()
+applyTargetingCVars()
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
@@ -534,6 +590,8 @@ M.IsPending = function() return pending end
 M.slash = slash
 M.Diag = diag
 M.SetAnchor = setAnchor
+M.ApplyCVars = applyTargetingCVars
+M.GetCVarWrites = function() return lastCVarWrites end
 
 _G.SLASH_CPSMART1 = '/cpsmart'
 _G.SLASH_CPSMART2 = '/cpsb'
