@@ -46,6 +46,8 @@ local GLOBALS_TO_CLEAR = {
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
 	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
 	'ConsolePortForeverModCrosshairFrame', 'CPSEBCrosshairFrame',
+	-- Crosshair (merged child addon) host globals.
+	'UnitExists', 'UnitGUID', 'UnitReaction', 'UnitIsGameObject', 'GetScreenHeight',
 }
 
 local SPELL_NAME_MAP = {
@@ -70,6 +72,7 @@ local function loadMod(opts)
 		wrappedList = {}, wrapped = nil,
 		bindings = {}, setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
 		forbidden = 0, prints = {}, questCalls = {},
+		crosshairFrame = nil, tooltipCreations = 0,
 	}
 	ALL[#ALL + 1] = T
 
@@ -119,9 +122,11 @@ local function loadMod(opts)
 
 	G.CreateFrame = function(kind, name, parent, template)
 		T.createFrame = T.createFrame + 1
+		if kind == 'GameTooltip' then T.tooltipCreations = T.tooltipCreations + 1 end
 		local fr = {
 			kind = kind, name = name, parent = parent, template = template,
 			attrs = {}, _events = {}, _scripts = {}, clicks = nil,
+			textures = {}, animGroups = {}, points = {}, _shown = true,
 		}
 		function fr:RegisterEvent(e) self._events[e] = true; T.events[e] = true end
 		function fr:SetScript(k, fn) self._scripts[k] = fn; T.scripts[k] = fn end
@@ -130,6 +135,50 @@ local function loadMod(opts)
 			if v == nil then self.attrs[k] = nil else self.attrs[k] = v end
 		end
 		function fr:GetAttribute(k) return self.attrs[k] end
+		-- Texture stub (crosshair).
+		function fr:CreateTexture(layer, subtype)
+			local tex = {
+				layer = layer, subtype = subtype, path = nil,
+				vertexColor = nil, blendMode = nil, allPoints = nil, _shown = true,
+			}
+			function tex:SetTexture(p) self.path = p end
+			function tex:SetVertexColor(r, g, b, a) self.vertexColor = { r, g, b, a } end
+			function tex:SetBlendMode(m) self.blendMode = m end
+			function tex:SetAllPoints(target) self.allPoints = target end
+			function tex:Show() self._shown = true end
+			function tex:Hide() self._shown = false end
+			self.textures[#self.textures + 1] = tex
+			return tex
+		end
+		-- Animation group stub (crosshair scale 1 -> 0.9).
+		function fr:CreateAnimationGroup()
+			local grp = { kind = 'AnimationGroup', _scripts = {}, plays = {}, anims = {} }
+			function grp:SetScript(k, fn) self._scripts[k] = fn end
+			function grp:Play(reverse) self.plays[#self.plays + 1] = reverse end
+			function grp:CreateAnimation(kindAnim)
+				local anim = {
+					kind = kindAnim, duration = nil, scaleFrom = nil,
+					scaleTo = nil, smoothProgress = nil, smoothing = nil,
+				}
+				function anim:SetDuration(v) self.duration = v end
+				function anim:SetScaleFrom(x, y) self.scaleFrom = { x, y } end
+				function anim:SetScaleTo(x, y) self.scaleTo = { x, y } end
+				function anim:SetSmoothProgress(v) self.smoothProgress = v end
+				function anim:SetSmoothing(v) self.smoothing = v end
+				grp.anims[#grp.anims + 1] = anim
+				return anim
+			end
+			self.animGroups[#self.animGroups + 1] = grp
+			return grp
+		end
+		-- Geometry / visibility stubs (crosshair placement).
+		function fr:SetPoint(...) self.points[#self.points + 1] = { ... }; self.point = self.points[#self.points] end
+		function fr:SetSize(w, h) self.size = { w, h } end
+		function fr:SetAlpha(a) self.alpha = a end
+		function fr:SetScale(s) self.scale = s end
+		function fr:SetFrameStrata(s) self.strata = s end
+		function fr:Show() self._shown = true end
+		function fr:Hide() self._shown = false end
 		function fr:Click()
 			local snip
 			if T.wrapped and T.wrapped.frame == self then snip = T.wrapped.body end
@@ -145,11 +194,33 @@ local function loadMod(opts)
 		if name then T.frames[name] = fr end
 		if name == 'CPSEBSmartButton' then T.button = fr
 		elseif name == 'CPSEBHeader' then T.header = fr
-		elseif name == 'CPSEBEvents' then T.eventsFrame = fr end
+		elseif name == 'CPSEBEvents' then T.eventsFrame = fr
+		elseif name == 'CPSEBCrosshairFrame' then T.crosshairFrame = fr end
 		return fr
 	end
 
 	G.UIParent = { GetEffectiveScale = function() return 1 end }
+
+	-- Crosshair host globals (overridable per scenario via opts).
+	G.GetScreenHeight = function() return opts.screenHeight or 1000 end
+	G.UnitExists = function(target)
+		return (opts.units and opts.units[target] and opts.units[target].exists) or false
+	end
+	G.UnitGUID = function(target)
+		if opts.units and opts.units[target] and opts.units[target].guid then
+			return 'guid-' .. target
+		end
+		return nil
+	end
+	G.UnitReaction = function(_, target)
+		if opts.reactions and opts.reactions[target] ~= nil then
+			return opts.reactions[target]
+		end
+		return nil
+	end
+	G.UnitIsGameObject = function(target)
+		return (opts.objects and opts.objects[target]) or false
+	end
 
 	-- Spell lookup stubs (ID -> fake name; name -> fake id).
 	local lookup = opts.spellNameLookup or nameFor
@@ -931,6 +1002,206 @@ do
 	M5.ApplyCVars()
 	check(T5.setCVar == 2, 'W: M.ApplyCVars writes the two CVars')
 	check(#M5.GetCVarWrites() == 2, 'W: GetCVarWrites reflects manual apply')
+end
+
+-- X1: merged crosshair frame identity, our asset path, geometry, animation ----
+do
+	local T, M = loadMod({ cvars = { CursorCenteredYPos = '0.5' } })
+	local f = T.crosshairFrame
+	check(f ~= nil, 'X1: CPSEBCrosshairFrame created at load')
+	check(f and f.name == 'CPSEBCrosshairFrame', 'X1: crosshair uses OUR frame name')
+	check(M.GetCrosshair() == f, 'X1: M.GetCrosshair returns our frame')
+	check(T.frames.ConsolePort_CombatModeCrosshairFrame == nil,
+		'X1: no frame named ConsolePort_CombatModeCrosshairFrame')
+	check(f.kind == 'Frame' and f.parent == G.UIParent,
+		'X1: crosshair is a Frame parented to UIParent')
+	local tex = f.textures[1]
+	check(tex ~= nil, 'X1: crosshair texture created')
+	local base = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault.blp'
+	check(tex.path == base, 'X1: base texture uses OUR addon asset path')
+	check(tex.path:find('ConsolePort_CombatModeCrosshair', 1, true) == nil,
+		'X1: texture path never references the old addon folder')
+	check(tex.blendMode == 'BLEND' and tex.allPoints == f, 'X1: texture BLEND + SetAllPoints')
+	check(f.strata == 'LOW' and f.size[1] == 64 and f.size[2] == 64 and f.alpha == 0.8,
+		'X1: frame strata LOW, size 64, alpha 0.8')
+	check(f.scale == 1, 'X1: starting scale 1')
+	local grp = f.animGroups[1]
+	check(grp ~= nil and grp.anims[1] ~= nil, 'X1: animation group + scale animation created')
+	local a = grp.anims[1]
+	check(a.kind == 'Scale' and a.duration == 0.15
+		and a.scaleFrom[1] == 1 and a.scaleFrom[2] == 1
+		and a.scaleTo[1] == 0.9 and a.scaleTo[2] == 0.9
+		and a.smoothProgress == 0.15 and a.smoothing == 'IN_OUT',
+		'X1: scale animation 1->0.9 params preserved')
+	check(grp._scripts.OnFinished ~= nil, 'X1: OnFinished script installed on group')
+	check(#grp.plays == 1, 'X1: base appearance plays animation once at init')
+	check(f._shown == true and tex._shown == true, 'X1: default enabled -> visible')
+	check(M.GetDB().xhair == true, 'X1: db.xhair defaults to true')
+end
+
+-- X2: position uses CVar Y and the 0.6 fallback guard ------------------------
+do
+	local T = loadMod({ cvars = { CursorCenteredYPos = '0.4' }, screenHeight = 1000 })
+	local p = T.crosshairFrame.point
+	check(p and p[1] == 'CENTER' and p[2] == G.UIParent and p[3] == 'BOTTOM' and p[4] == 0,
+		'X2: SetPoint CENTER of UIParent at BOTTOM, x=0')
+	check(p and p[5] == 400, 'X2: Y offset = screenHeight * CVar 0.4 = 400')
+	local T2 = loadMod({ cvars = { CursorCenteredYPos = '0' }, screenHeight = 1000 })
+	check(T2.crosshairFrame.point[5] == 600,
+		'X2: zero/invalid CVar falls back to 0.6 -> Y=600')
+	local T3 = loadMod({ cvars = { CursorCenteredYPos = '1.4' }, screenHeight = 1000 })
+	check(T3.crosshairFrame.point[5] == 600,
+		'X2: out-of-range CVar falls back to 0.6 -> Y=600')
+end
+
+-- X3: soft-enemy / soft-interact events change texture + color ---------------
+do
+	local hit = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault-hit.blp'
+	local T = loadMod({
+		units = { softenemy = { exists = true, guid = true } },
+		reactions = { softenemy = 2 },
+		objects = { softinteract = true },
+	})
+	local tex = T.crosshairFrame.textures[1]
+	local grp = T.crosshairFrame.animGroups[1]
+	T.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	check(tex.path == hit, 'X3: soft enemy -> -hit texture')
+	check(tex.vertexColor[1] == 1 and math.abs(tex.vertexColor[2] - 0.2) < 1e-9
+		and math.abs(tex.vertexColor[3] - 0.3) < 1e-9,
+		'X3: soft enemy hostile -> red vertex color')
+	check(grp.plays[2] == false, 'X3: hostile appearance plays forward (reverse=false)')
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED')
+	check(tex.path == hit, 'X3: soft interact object -> -hit texture')
+	check(tex.vertexColor[1] == 1 and math.abs(tex.vertexColor[2] - 0.8) < 1e-9
+		and math.abs(tex.vertexColor[3] - 0.2) < 1e-9,
+		'X3: soft interact object -> yellow vertex color')
+
+	local T2 = loadMod({
+		units = { softenemy = { exists = true, guid = true } },
+		reactions = { softenemy = 6 },
+	})
+	T2.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	local c2 = T2.crosshairFrame.textures[1].vertexColor
+	check(c2[2] == 1 and math.abs(c2[3] - 0.3) < 1e-9,
+		'X3: friendly reaction -> green vertex color')
+
+	local T3 = loadMod()
+	local tex3 = T3.crosshairFrame.textures[1]
+	T3.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	check(tex3.path:find('crosshairDefault.blp', 1, true) ~= nil,
+		'X3: no soft target -> base/default texture')
+	check(tex3.vertexColor[1] == 1 and tex3.vertexColor[2] == 1 and tex3.vertexColor[3] == 1,
+		'X3: no soft target -> white base color')
+end
+
+-- X4: /cpsmart xhair on|off hides/shows + persists in CPSEBDB ----------------
+do
+	local T, M = loadMod()
+	local f = T.crosshairFrame
+	local tex = f.textures[1]
+	G.SlashCmdList.CPSMART('xhair off')
+	check(M.GetDB().xhair == false, 'X4: xhair off persists false in CPSEBDB')
+	check(f._shown == false and tex._shown == false, 'X4: off hides frame + texture')
+	check(M.Diag():find('xhair=off', 1, true) ~= nil, 'X4: diag reports xhair=off')
+	G.SlashCmdList.CPSMART('xhair on')
+	check(M.GetDB().xhair == true, 'X4: xhair on restores true in DB')
+	check(f._shown == true and tex._shown == true, 'X4: on shows frame + texture')
+	check(M.Diag():find('xhair=on', 1, true) ~= nil, 'X4: diag reports xhair=on')
+	G.SlashCmdList.CPSMART('xhair bogus')
+	check(M.GetDB().xhair == true, 'X4: invalid xhair value ignored')
+	check((T.prints[#T.prints] or ''):find('usage: /cpsmart xhair on|off', 1, true) ~= nil,
+		'X4: invalid xhair prints usage')
+	check(M.SetCrosshairEnabled(false) == false and M.GetDB().xhair == false,
+		'X4: M.SetCrosshairEnabled(false) handle works')
+	check(M.SetCrosshairEnabled(true) == true and M.GetDB().xhair == true,
+		'X4: M.SetCrosshairEnabled(true) handle works')
+
+	local T2 = loadMod({ dbSeed = { mode = 'item', xhair = false } })
+	check(T2.crosshairFrame._shown == false
+		and T2.crosshairFrame.textures[1]._shown == false,
+		'X4: persisted xhair=false hides frame + texture at load')
+
+	local T3, M3 = loadMod({
+		units = { softenemy = { exists = true, guid = true } },
+		reactions = { softenemy = 2 },
+	})
+	M3.SetCrosshairEnabled(false)
+	local tex3 = T3.crosshairFrame.textures[1]
+	tex3.path = 'sentinel'
+	T3.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	check(tex3.path == 'sentinel', 'X4: soft events ignored while crosshair disabled')
+end
+
+-- X5: /cpsmart y writes ONLY CursorCenteredYPos and repositions --------------
+do
+	local T, M = loadMod({
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+		screenHeight = 1000,
+	})
+	check(T.setCVar == 0, 'X5: load writes no CVars when values already correct')
+	G.SlashCmdList.CPSMART('y 0.4')
+	check(T.setCVar == 1, 'X5: /cpsmart y writes exactly one CVar')
+	check(T.setCVarCalls.CursorCenteredYPos == '0.4', 'X5: writes CursorCenteredYPos=0.4')
+	check(T.setCVarCalls.GamePadCursorCenteredEmulation == nil,
+		'X5: does NOT touch GamePadCursorCenteredEmulation')
+	local names = 0
+	for _ in pairs(T.setCVarCalls) do names = names + 1 end
+	check(names == 1, 'X5: only the CursorCenteredYPos name was written')
+	local p = T.crosshairFrame.point
+	check(p and p[5] == 400, 'X5: crosshair repositioned to Y=400 after y command')
+	check((T.prints[#T.prints] or ''):find('0.4', 1, true) ~= nil, 'X5: prints new value')
+	check(T.forbidden == 0, 'X5: no forbidden ConsolePort / binding / CPAPI calls')
+	G.SlashCmdList.CPSMART('y 1.5')
+	G.SlashCmdList.CPSMART('y 0')
+	G.SlashCmdList.CPSMART('y abc')
+	check(T.setCVar == 1, 'X5: out-of-range / non-numeric y rejected without CVar write')
+	check(M.SetCrosshairY('0.9') == true
+		and T.setCVarCalls.CursorCenteredYPos == '0.9',
+		'X5: M.SetCrosshairY handle works')
+	check(T.crosshairFrame.point[5] == 900, 'X5: M.SetCrosshairY repositions immediately')
+end
+
+-- X6: NO GameTooltip / tooltip frame is ever created --------------------------
+do
+	local T = loadMod()
+	check(T.tooltipCreations == 0, 'X6: CreateFrame never asked for a GameTooltip')
+	check(T.frames.GameTooltip == nil, 'X6: no GameTooltip frame registered')
+	local tooltips = 0
+	for _, fr in ipairs(T.createdList) do
+		if fr.kind == 'GameTooltip' then tooltips = tooltips + 1 end
+	end
+	check(tooltips == 0, 'X6: zero tooltip frames in created list')
+	check(SOURCE:find("CreateFrame%s*%(%s*['\"]GameTooltip", 1) == nil,
+		'X6: source contains no CreateFrame("GameTooltip") call')
+	check(SOURCE:find('NO GameTooltip / tooltip frame', 1, true) ~= nil,
+		'X6: explicit no-tooltip code comment present')
+end
+
+-- X7: soft events reused on OUR frame; no second unnamed event frame ---------
+do
+	local T = loadMod()
+	check(T.events.PLAYER_SOFT_ENEMY_CHANGED and T.events.PLAYER_SOFT_INTERACT_CHANGED,
+		'X7: both soft-target events registered')
+	check(T.eventsFrame._events.PLAYER_SOFT_ENEMY_CHANGED
+		and T.eventsFrame._events.PLAYER_SOFT_INTERACT_CHANGED,
+		'X7: soft events registered on CPSEBEvents (our frame)')
+	local unnamed = 0
+	for _, fr in ipairs(T.createdList) do
+		if fr.kind == 'Frame' and fr.name == nil then unnamed = unnamed + 1 end
+	end
+	check(unnamed == 0, 'X7: no second unnamed event frame created')
+end
+
+-- X8: diag / status expose xhair= and ypos= ----------------------------------
+do
+	local T, M = loadMod({ cvars = { CursorCenteredYPos = '0.5' } })
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('xhair=on', 1, true) ~= nil, 'X8: status prints xhair=')
+	check(s:find('ypos=', 1, true) ~= nil, 'X8: status prints ypos=')
+	local d = M.Diag()
+	check(d:find('xhair=on', 1, true) ~= nil, 'X8: diag prints xhair=')
+	check(d:find('ypos=', 1, true) ~= nil, 'X8: diag prints ypos=')
 end
 
 local totalForbidden = 0

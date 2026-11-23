@@ -121,6 +121,8 @@ if db.mode == nil then db.mode = 'item' end
 -- falls back to 'cursor'. Stored in OUR db, never a ConsolePort setting.
 if db.anchor == nil then db.anchor = 'cursor' end
 if db.anchor ~= 'target' then db.anchor = 'cursor' end
+-- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
+if db.xhair == nil then db.xhair = true end
 
 -- Build the second-press macro for either mode. Every stamp goes through here
 -- so changing db.anchor re-stamps both the spell and the item macro.
@@ -462,11 +464,165 @@ local function diag()
 			cvarText('GamePadCursorCentering'),
 			cvarText('GamePadCursorCenteredEmulation'),
 			cvarText('CursorCenteredYPos'), mac),
-		(' mode=%s step=%s item=%s spell=%s anchor=%s'):format(
+		(' mode=%s step=%s item=%s spell=%s anchor=%s xhair=%s'):format(
 			tostring(db.mode),
 			button and tostring(button:GetAttribute('step')) or 'none',
-			tostring(currentItem), tostring(sp.name), tostring(db.anchor)),
+			tostring(currentItem), tostring(sp.name), tostring(db.anchor),
+			db.xhair == false and 'off' or 'on'),
 	}, '\n')
+end
+
+--------------------------------------------------------------------------------
+-- CROSSHAIR (merged from ConsolePort_CombatModeCrosshair; local copy only)     --
+--------------------------------------------------------------------------------
+-- IMPORTANT: this section deliberately creates NO GameTooltip / tooltip frame.
+-- ConsolePort already owns the soft-target tooltip; duplicating it here caused
+-- two tooltips in-game. We ONLY draw the crosshair texture and recolor it from
+-- the soft-target reaction events. Do not add a tooltip here.
+local CROSSHAIR_SIZE = 64
+local CROSSHAIR_ALPHA = 0.8
+local STARTING_SCALE = 1
+local ENDING_SCALE = 0.9
+local SCALE_DURATION = 0.15
+local CROSSHAIR_TEXTURE_BASE =
+	'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault'
+local REACTION_COLORS = {
+	hostile  = { 1, 0.2, 0.3, 1 },   -- red
+	friendly = { 0, 1, 0.3, 0.8 },   -- green
+	object   = { 1, 0.8, 0.2, 0.8 }, -- yellow
+	base     = { 1, 1, 1, 0.5 },     -- white
+}
+
+local crosshairFrame, crosshairTexture, crosshairAnim, scaleAnim
+local crosshairY = nil   -- cached Y fraction; set by InitCrosshair / y command
+local crosshairScale = STARTING_SCALE
+
+-- Same 0.6 fallback guard as the source addon: out-of-range / missing values
+-- fall back instead of parking the crosshair off screen.
+local function readCrosshairY()
+	local v = safeCall(GetCVar, 'CursorCenteredYPos')
+	local y = tonumber(v)
+	if not y or y <= 0 or y > 1 then y = 0.6 end
+	return y
+end
+
+local function getCrosshairYPos()
+	local h = safeCall(GetScreenHeight)
+	if type(h) ~= 'number' then h = 0 end
+	return h * crosshairY
+end
+
+local function setCrosshairPosition(scale)
+	if not crosshairFrame then return end
+	crosshairFrame:SetPoint('CENTER', UIParent, 'BOTTOM', 0, getCrosshairYPos() / scale)
+end
+
+local function setCrosshairAppearance(state)
+	if not crosshairTexture then return end
+	local c = REACTION_COLORS[state] or REACTION_COLORS.base
+	-- base -> default texture; hostile / friendly / object -> -hit texture.
+	local textureToUse = CROSSHAIR_TEXTURE_BASE
+		.. (state == 'base' and '' or '-hit') .. '.blp'
+	local reverseAnimation = (state == 'base')
+	if crosshairAnim then
+		crosshairAnim:SetScript('OnFinished', function()
+			local targetScale = (state == 'base') and STARTING_SCALE or ENDING_SCALE
+			crosshairScale = targetScale
+			if crosshairFrame then crosshairFrame:SetScale(targetScale) end
+			setCrosshairPosition(targetScale)
+		end)
+	end
+	crosshairTexture:SetTexture(textureToUse)
+	crosshairTexture:SetVertexColor(c[1], c[2], c[3], c[4])
+	if crosshairAnim then crosshairAnim:Play(reverseAnimation) end
+	-- Set position immediately for base state to avoid animation delay.
+	if state == 'base' then
+		crosshairScale = STARTING_SCALE
+		if crosshairFrame then crosshairFrame:SetScale(STARTING_SCALE) end
+		setCrosshairPosition(STARTING_SCALE)
+	end
+end
+
+local function handleCrosshairReaction(target)
+	local exists = safeCall(UnitExists, target)
+	local guid = safeCall(UnitGUID, target)
+	local reaction = safeCall(UnitReaction, 'player', target)
+	local isHostile = reaction and reaction <= 4
+	local isFriendly = reaction and reaction >= 5
+	local isObject = safeCall(UnitIsGameObject, target)
+	local state = 'base'
+	if exists and guid then
+		state = isHostile and 'hostile' or (isFriendly and 'friendly' or 'base')
+	elseif isObject then
+		state = 'object'
+	end
+	setCrosshairAppearance(state)
+end
+
+-- Toggle persisted in OUR CPSEBDB. No CVar / ConsolePort write here.
+local function setCrosshairEnabled(enabled)
+	local on = enabled and true or false
+	db.xhair = on
+	if crosshairFrame then
+		if on then
+			crosshairFrame:Show()
+			if crosshairTexture then crosshairTexture:Show() end
+		else
+			crosshairFrame:Hide()
+			if crosshairTexture then crosshairTexture:Hide() end
+		end
+	end
+	return on
+end
+
+local function initCrosshair()
+	if crosshairFrame then return crosshairFrame end
+	if not CreateFrame then return nil end
+	crosshairY = readCrosshairY()
+	crosshairFrame = CreateFrame('Frame', 'CPSEBCrosshairFrame', UIParent)
+	if crosshairFrame.CreateTexture then
+		crosshairTexture = crosshairFrame:CreateTexture(nil, 'OVERLAY')
+	end
+	if crosshairFrame.CreateAnimationGroup then
+		crosshairAnim = crosshairFrame:CreateAnimationGroup()
+		if crosshairAnim and crosshairAnim.CreateAnimation then
+			scaleAnim = crosshairAnim:CreateAnimation('Scale')
+		end
+	end
+	if scaleAnim then
+		scaleAnim:SetDuration(SCALE_DURATION)
+		scaleAnim:SetScaleFrom(STARTING_SCALE, STARTING_SCALE)
+		scaleAnim:SetScaleTo(ENDING_SCALE, ENDING_SCALE)
+		scaleAnim:SetSmoothProgress(SCALE_DURATION)
+		scaleAnim:SetSmoothing('IN_OUT')
+	end
+	if crosshairTexture then
+		crosshairTexture:SetAllPoints(crosshairFrame)
+		crosshairTexture:SetBlendMode('BLEND')
+	end
+	crosshairFrame:SetFrameStrata('LOW')
+	crosshairFrame:SetPoint('CENTER', UIParent, 'BOTTOM', 0, getCrosshairYPos())
+	crosshairFrame:SetSize(CROSSHAIR_SIZE, CROSSHAIR_SIZE)
+	crosshairFrame:SetAlpha(CROSSHAIR_ALPHA)
+	crosshairScale = STARTING_SCALE
+	crosshairFrame:SetScale(STARTING_SCALE)
+	setCrosshairAppearance('base')
+	return crosshairFrame
+end
+
+-- /cpsmart y writes ONLY the already-approved CursorCenteredYPos CVar and
+-- repositions immediately. Never touches any other CVar or ConsolePort setting.
+local function setCrosshairY(value)
+	local n = tonumber(value)
+	if not n or n < 0.01 or n > 0.99 then
+		say('CP Smart: usage: /cpsmart y <0.01..0.99>')
+		return false
+	end
+	if SetCVar then SetCVar('CursorCenteredYPos', tostring(n)) end
+	crosshairY = n
+	setCrosshairPosition(crosshairScale or STARTING_SCALE)
+	say('CP Smart: CursorCenteredYPos -> ' .. tostring(n))
+	return true
 end
 
 local function slash(msg)
@@ -496,12 +652,14 @@ local function slash(msg)
 		end
 	elseif cmd == 'status' then
 		local sp = db.spell or {}
-		local line = ('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s anchor=%s'):format(
+		local line = ('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s'):format(
 			tostring(db.mode), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem),
 			button and tostring(button:GetAttribute('step')) or 'none',
 			wrapped and 'ALT-PAD4->CPSEBSmartButton' or 'none',
-			tostring(db.anchor))
+			tostring(db.anchor),
+			db.xhair == false and 'off' or 'on',
+			cvarText('CursorCenteredYPos'))
 		say(line .. '\n' .. diag())
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
@@ -512,6 +670,15 @@ local function slash(msg)
 		end
 	elseif cmd == 'target' then
 		setAnchor('target')
+	elseif cmd == 'xhair' then
+		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if v == 'on' or v == 'off' then
+			setCrosshairEnabled(v == 'on')
+		else
+			say('CP Smart: usage: /cpsmart xhair on|off')
+		end
+	elseif cmd == 'y' then
+		setCrosshairY(rest)
 	elseif cmd == 'diag' or cmd == 'cursor' then
 		-- Diagnostic alias only: /cpsmart cursor prints read-only diagnostics,
 		-- it does NOT set the anchor. Use /cpsmart anchor cursor for that.
@@ -531,7 +698,7 @@ local function slash(msg)
 				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
 				wrote('CursorCenteredYPos')))
 	else
-		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag | cvars | anchor cursor|target | target')
+		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag | cvars | anchor cursor|target | target | xhair on|off | y <0.01..0.99>')
 	end
 end
 
@@ -545,7 +712,18 @@ local function ensureEvents()
 	events:RegisterEvent('ADDON_LOADED')
 	events:RegisterEvent('ZONE_CHANGED')
 	events:RegisterEvent('PLAYER_REGEN_ENABLED')
+	-- Soft-target events for the merged crosshair. Reused on OUR event frame;
+	-- no second (unnamed) event frame is created for the crosshair.
+	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	events:RegisterEvent('PLAYER_SOFT_INTERACT_CHANGED')
 	events:SetScript('OnEvent', function(_, event, arg1)
+		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
+			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
+			if db.xhair == false then return end
+			handleCrosshairReaction(event == 'PLAYER_SOFT_ENEMY_CHANGED'
+				and 'softenemy' or 'softinteract')
+			return
+		end
 		if event == 'ADDON_LOADED' then
 			-- Pick up an addon that loads after ours. Read-only: never Enable/Load.
 			if arg1 == 'ExtraQuestButton' then refreshItemMacro() end
@@ -576,6 +754,9 @@ end
 ensureEvents()
 ensureButton()
 applyTargetingCVars()
+-- Crosshair is built after the CVars are applied so it reads the persisted Y.
+initCrosshair()
+if db.xhair == false then setCrosshairEnabled(false) end
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
@@ -592,6 +773,11 @@ M.Diag = diag
 M.SetAnchor = setAnchor
 M.ApplyCVars = applyTargetingCVars
 M.GetCVarWrites = function() return lastCVarWrites end
+-- Crosshair test handles (merged child addon).
+M.InitCrosshair = initCrosshair
+M.GetCrosshair = function() return crosshairFrame end
+M.SetCrosshairEnabled = setCrosshairEnabled
+M.SetCrosshairY = setCrosshairY
 
 _G.SLASH_CPSMART1 = '/cpsmart'
 _G.SLASH_CPSMART2 = '/cpsb'

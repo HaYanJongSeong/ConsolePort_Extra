@@ -2,6 +2,8 @@
 
 ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 모두 처리한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
+`ConsolePort_CombatModeCrosshair`의 십자선 기능을 이 애드온 하나로 합병했다. 자체 십자선 프레임(`CPSEBCrosshairFrame`)과 전용 블프 파일(`assets/crosshairDefault*.blp`)을 포함하며, 소프트 타깃 반응에 따라 색이 바뀐다. 툴팁은 만들지 않는다(아래 참고).
+
 ## 설치 / 바인딩
 
 - `Interface/AddOns/ConsolePort_SmartExtraButton/`에 넣고 활성화한다.
@@ -21,6 +23,8 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 /cpsmart anchor cursor     두 번째 누름을 [@cursor] 에 시전 (기본값)
 /cpsmart anchor target     두 번째 누름을 [@target] 에 시전 (실험적)
 /cpsmart target            /cpsmart anchor target 의 짧은 별칭
+/cpsmart xhair on|off      십자선 표시 켜기/끄기 (기본 on, CPSEBDB 에 저장)
+/cpsmart y <0.01..0.99>    CursorCenteredYPos CVar 를 즉시 변경하고 십자선 재배치
 ```
 
 `/cpsb` 도 같은 명령의 별칭이다. 설정은 `CPSEBDB`(캐릭터별 SavedVariables)에 저장된다. 앵커도 여기에 `anchor` 값으로 저장되며 `cursor` / `target` 외의 값은 `cursor` 로 처리된다.
@@ -62,6 +66,24 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 - 현재 모드 / 단계 / 해석된 아이템 / 주문 / `anchor=`(현재 두 번째 누름 앵커)
 
 `[@cursor]`가 십자선을 가리키려면 **게임 커서가 십자선 중앙에 고정**돼 있어야 한다. `diag`로 본 `dx`/`dy`가 크면 커서와 십자선이 어긋난 것이다. 정렬에 필요한 두 CVar 는 아래 절처럼 이 애드온이 로드 시 맞춰 준다. `diag` 자체는 읽기 전용이다.
+
+## 십자선 (ConsolePort_CombatModeCrosshair 합병)
+
+- 이 애드온이 **자기 십자선 프레임**(`CPSEBCrosshairFrame`)을 만든다. 프레임 이름이 원본과 다르므로 옛 애드온과 충돌하지 않는다.
+- 텍스처는 이 애드온 폴더의 `assets/crosshairDefault.blp` / `assets/crosshairDefault-hit.blp` 를 쓴다(크기 64, 알파 0.8, 배율 1 → 0.9 애니메이션 유지).
+- Y 위치는 `CursorCenteredYPos` CVar 에서 읽는다. 값이 없거나 `0` 이하 / `1` 초과면 `0.6` 으로 폴백한다.
+- 색은 소프트 타깃 이벤트(`PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`)로 결정한다. 적은 빨강, 아군은 초록, 오브젝트는 노랑, 대상 없음은 흰색(기본 텍스처)이다. 이 이벤트는 **기존 이벤트 프레임**(`CPSEBEvents`)에 등록하며 별도 이벤트 프레임을 만들지 않는다.
+- `/cpsmart xhair off` 는 십자선을 숨기고 `CPSEBDB.xhair = false` 로 저장한다. `on` 은 다시 보이게 한다. 기본값은 `on` 이다.
+- `/cpsmart y 0.4` 는 `CursorCenteredYPos` CVar 만 `0.4` 로 바꾸고 십자선을 즉시 재배치한 뒤 새 값을 출력한다. `0.01..0.99` 밖의 값은 거부한다. **다른 CVar 나 ConsolePort 설정은 건드리지 않는다.** 이 값은 현재 세션에 적용되며, 다음 로그인에는 아래 두 개의 타게팅 CVar 영구 적용 값(`0.52`)으로 되돌아간다.
+- `status` / `diag` 출력에 `xhair=`(on/off)가 추가됐고 `ypos=` 도 그대로 표시된다.
+
+### 툴팁은 만들지 않는다
+
+소프트 타깃 툴팁은 **ConsolePort 가 이미 제공**한다. 이 애드온은 십자선만 그리며 `GameTooltip` 이나 어떤 툴팁 프레임도 생성하지 않는다. 예전에 툴팁이 중복된다는 보고가 있어 명시적으로 제외했다.
+
+### 배포 후 옛 애드온 비활성화 (중요)
+
+`ConsolePort_CombatModeCrosshair` 를 배포한 뒤에는 **애드온 목록에서 이 애드온의 체크를 반드시 해제**해야 한다. 켜 두면 십자선이 두 개 겹쳐 표시된다. 이 애드온(`ConsolePort_SmartExtraButton`)만 켜져 있으면 된다.
 
 ## 두 개의 타게팅 CVar 영구 적용 (게임 재시작에도 유지)
 
