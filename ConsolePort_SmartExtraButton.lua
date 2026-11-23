@@ -25,8 +25,10 @@
 --   on PLAYER_LOGIN, and after combat) so the crosshair alignment survives a
 --   full game restart:
 --     GamePadCursorCenteredEmulation = '1'     (hide the game cursor)
---     CursorCenteredYPos             = '0.52'  (cast point lands on the crosshair)
---   Verified in-game via /cpsmart diag: dy=-16.6, emu=1, ypos=0.52 while
+--     CursorCenteredYPos             = '0.675' (crosshair at its original height)
+--   User found 0.52 too low; restored to the original 0.675. Adjust with
+--   /cpsmart y <0.01..0.99> if needed. Previously verified via /cpsmart diag:
+--   dy=-16.6, emu=1, ypos=0.52 while
 --   mouseAlwaysCentered=false. NO other CVar is touched: NOT
 --   GamePadCursorCentering, NOT mouseAlwaysCentered, and NOT any
 --   ConsolePortSettings / ConsolePortSavedVariables value.
@@ -55,7 +57,7 @@ _G.CPSEB = M
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
 local WANT_CENTER_EMULATION = '1'
-local WANT_CROSSHAIR_Y = '0.52'
+local WANT_CROSSHAIR_Y = '0.675'
 
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events

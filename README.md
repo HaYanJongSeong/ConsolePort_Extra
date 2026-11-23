@@ -74,7 +74,7 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 - Y 위치는 `CursorCenteredYPos` CVar 에서 읽는다. 값이 없거나 `0` 이하 / `1` 초과면 `0.6` 으로 폴백한다.
 - 색은 소프트 타깃 이벤트(`PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`)로 결정한다. 적은 빨강, 아군은 초록, 오브젝트는 노랑, 대상 없음은 흰색(기본 텍스처)이다. 이 이벤트는 **기존 이벤트 프레임**(`CPSEBEvents`)에 등록하며 별도 이벤트 프레임을 만들지 않는다.
 - `/cpsmart xhair off` 는 십자선을 숨기고 `CPSEBDB.xhair = false` 로 저장한다. `on` 은 다시 보이게 한다. 기본값은 `on` 이다.
-- `/cpsmart y 0.4` 는 `CursorCenteredYPos` CVar 만 `0.4` 로 바꾸고 십자선을 즉시 재배치한 뒤 새 값을 출력한다. `0.01..0.99` 밖의 값은 거부한다. **다른 CVar 나 ConsolePort 설정은 건드리지 않는다.** 이 값은 현재 세션에 적용되며, 다음 로그인에는 아래 두 개의 타게팅 CVar 영구 적용 값(`0.52`)으로 되돌아간다.
+- `/cpsmart y 0.4` 는 `CursorCenteredYPos` CVar 만 `0.4` 로 바꾸고 십자선을 즉시 재배치한 뒤 새 값을 출력한다. `0.01..0.99` 밖의 값은 거부한다. **다른 CVar 나 ConsolePort 설정은 건드리지 않는다.** 이 값은 현재 세션에 적용되며, 다음 로그인에는 아래 두 개의 타게팅 CVar 영구 적용 값(`0.675`)으로 되돌아간다.
 - `status` / `diag` 출력에 `xhair=`(on/off)가 추가됐고 `ypos=` 도 그대로 표시된다.
 
 ### 툴팁은 만들지 않는다
@@ -92,16 +92,16 @@ ConsolePort 자식 애드온. **RB+Y**(= `ALT-PAD4`) 한 버튼으로 퀘스트 
 | CVar | 기록값 | 이유 |
 |---|---|---|
 | `GamePadCursorCenteredEmulation` | `1` | 게임 커서를 숨겨 십자선이 가리키는 지점만 남긴다. |
-| `CursorCenteredYPos` | `0.52` | 시전 지점을 십자선 위에 놓는다. |
+| `CursorCenteredYPos` | `0.675` | 십자선을 원래 높이에 둔다. `0.52`는 사용자가 너무 낮다고 해서 되돌렸다. |
 
-게임에서 `/cpsmart diag` 로 확인한 값은 `dy=-16.6`, `emu=1`, `ypos=0.52` 이며 이때 `mouseAlwaysCentered=false` 였다. 애드온 로드 때, `PLAYER_LOGIN` 때, 전투가 끝난 뒤(`PLAYER_REGEN_ENABLED`) 적용한다. 이미 값이 맞으면 아무것도 쓰지 않는다. 전투 중에는 기록하지 않고 전투 종료 때까지 보류한다. 기록 내역은 `/cpsmart cvars` 로 확인할 수 있다(읽기 전용).
+`0.52` 상태에서 `/cpsmart diag` 로 확인한 값은 `dy=-16.6`, `emu=1` 이었고, 사용자가 십자선이 너무 낮다고 해서 원래 높이인 `0.675` 로 복귀했다. `mouseAlwaysCentered=false` 는 그대로다. 애드온 로드 때, `PLAYER_LOGIN` 때, 전투가 끝난 뒤(`PLAYER_REGEN_ENABLED`) 적용한다. 이미 값이 맞으면 아무것도 쓰지 않는다. 전투 중에는 기록하지 않고 전투 종료 때까지 보류한다. 기록 내역은 `/cpsmart cvars` 로 확인할 수 있다(읽기 전용).
 
 **그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort API도 호출하지 않는다. 이 애드온이 만드는 것은 오직 **자기 프레임 / 자기 `CPSEBDB` / 자기 키 오버라이드 바인딩 / 위 두 CVar** 뿐이다.
 
 ## 제한
 
 - 보호 환경 제약으로 대상 지정 중 여부를 알 수 없다. 두 번 연속 누르는 것이 자동 시전 제스처다. 지정 단계를 취소(ESC / 우클릭)했다면 다음 누름부터 주기가 이어진다.
-- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar(`GamePadCursorCenteredEmulation=1`, `CursorCenteredYPos=0.52`)를 맞추지만, 게임 환경에 따라 어긋날 수 있다. `/cpsmart diag`로 확인하고, 필요하면 `/cpsmart anchor target`(실험)를 시도해 게임에서 검증한다.
+- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar(`GamePadCursorCenteredEmulation=1`, `CursorCenteredYPos=0.675`)를 맞추지만, 게임 환경에 따라 어긋날 수 있다. `/cpsmart diag`로 확인하고, 필요하면 `/cpsmart anchor target`(실험)를 시도해 게임에서 검증한다.
 - `@target` 는 주문마다 동작이 다를 수 있다. 대상이 없거나 주문이 대상 조건을 거부하면 시전되지 않을 수 있다. 기본 `@cursor` 로 돌아가려면 `/cpsmart anchor cursor` 를 쓴다.
 - 퀘스트 아이템은 전투 중에 다시 읽을 수 없다. 아이템 변경 반영(`PLAYER_LOGIN`, `QUEST_LOG_UPDATE`, `QUEST_ACCEPTED`, `QUEST_TURNED_IN`, `ADDON_LOADED`, `ZONE_CHANGED`, 전투 종료)은 전투 밖에서만 일어난다.
 - 주문 지정(`/cpsmart spell`)과 초기화도 전투 중에는 보류되고 전투 종료 때 반영된다.

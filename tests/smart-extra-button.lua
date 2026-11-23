@@ -584,7 +584,7 @@ do
 	check(writesAtLoad == 2, 'N: load writes exactly 2 CVars')
 	check(T.setCVarCalls.GamePadCursorCenteredEmulation == '1',
 		'N: writes GamePadCursorCenteredEmulation=1')
-	check(T.setCVarCalls.CursorCenteredYPos == '0.52',
+	check(T.setCVarCalls.CursorCenteredYPos == '0.675',
 		'N: writes CursorCenteredYPos=0.52')
 	local writtenNames = 0
 	for _ in pairs(T.setCVarCalls) do writtenNames = writtenNames + 1 end
@@ -927,14 +927,14 @@ do
 	check(T.setCVar == 2, 'W: wrong CVars at load -> exactly 2 writes')
 	check(T.setCVarCalls.GamePadCursorCenteredEmulation == '1',
 		'W: writes GamePadCursorCenteredEmulation=1')
-	check(T.setCVarCalls.CursorCenteredYPos == '0.52',
+	check(T.setCVarCalls.CursorCenteredYPos == '0.675',
 		'W: writes CursorCenteredYPos=0.52')
 	local w = M.GetCVarWrites()
 	check(#w == 2, 'W: GetCVarWrites reports exactly 2 writes')
 	check(w[1] and w[1].name == 'GamePadCursorCenteredEmulation' and w[1].value == '1',
 		'W: first recorded write is emu=1')
-	check(w[2] and w[2].name == 'CursorCenteredYPos' and w[2].value == '0.52',
-		'W: second recorded write is ypos=0.52')
+	check(w[2] and w[2].name == 'CursorCenteredYPos' and w[2].value == '0.675',
+		'W: second recorded write is ypos=0.675')
 
 	-- /cpsmart cvars is read-only and prints current vs wanted with wrote= flag.
 	-- Call it before loading another module: the harness swaps the global print.
@@ -943,7 +943,7 @@ do
 	check(s:find('emu=', 1, true) ~= nil and s:find('ypos=', 1, true) ~= nil,
 		'W: /cpsmart cvars prints emu= and ypos= labels')
 	check(s:find('want=1', 1, true) ~= nil
-		and s:find('want=0.52', 1, true) ~= nil,
+		and s:find('want=0.675', 1, true) ~= nil,
 		'W: /cpsmart cvars prints wanted values')
 	check(s:find('wrote=yes', 1, true) ~= nil,
 		'W: /cpsmart cvars reports wrote=yes after a write')
@@ -951,7 +951,7 @@ do
 
 	-- Already-matching values -> zero writes.
 	local T2, M2 = loadMod({
-		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.675' },
 	})
 	check(T2.setCVar == 0, 'W: matching CVars at load -> zero writes')
 	check(#M2.GetCVarWrites() == 0, 'W: GetCVarWrites empty when values match')
@@ -972,13 +972,13 @@ do
 	T3.fireEvent('PLAYER_REGEN_ENABLED')
 	check(T3.setCVar == 2, 'W: deferred targeting CVars applied after regen')
 	check(T3.setCVarCalls.GamePadCursorCenteredEmulation == '1'
-		and T3.setCVarCalls.CursorCenteredYPos == '0.52',
+		and T3.setCVarCalls.CursorCenteredYPos == '0.675',
 		'W: regen applies the exact two approved values')
 	check(#M3.GetCVarWrites() == 2, 'W: GetCVarWrites reflects regen-applied writes')
 
 	-- PLAYER_LOGIN re-applies after a fresh login / load-order difference.
 	local T4 = loadMod({
-		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.675' },
 	})
 	G.GetCVar = function(name)
 		if name == 'GamePadCursorCenteredEmulation' then return '0' end
@@ -990,7 +990,7 @@ do
 
 	-- Manual test handles exposed and functional.
 	local T5, M5 = loadMod({
-		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.675' },
 	})
 	check(type(M5.ApplyCVars) == 'function' and type(M5.GetCVarWrites) == 'function',
 		'W: M.ApplyCVars and M.GetCVarWrites exposed')
@@ -1135,7 +1135,7 @@ end
 -- X5: /cpsmart y writes ONLY CursorCenteredYPos and repositions --------------
 do
 	local T, M = loadMod({
-		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.52' },
+		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.675' },
 		screenHeight = 1000,
 	})
 	check(T.setCVar == 0, 'X5: load writes no CVars when values already correct')
