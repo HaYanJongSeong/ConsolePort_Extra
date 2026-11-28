@@ -116,3 +116,16 @@ luac -p ConsolePort_SmartExtraButton.lua tests/smart-extra-button.lua
 lua tests/smart-extra-button.lua
 luajit tests/smart-extra-button.lua
 ```
+
+## 저장소 안내
+
+이 저장소만 읽고 다른 세션이 이어서 개발할 수 있도록 문서를 함께 둔다.
+
+- `AGENTS.md` — 개발 루프, 배포 경로, 금지 규칙(승인 CVar 2개, 전역 툴팁 금지 등)
+- `docs/design.md` — 시퀀스·앵커·아이템 해석 결정과 폐기한 대안
+- `CHANGELOG.md` — 커밋 이력과 미검증 항목
+- `tests/smart-extra-button.lua` — `lua`·`luajit` 모두 실행, 게임 없이 검증
+
+설치 경로(스팀덱):
+`/home/deck/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`
+런타임 파일은 `lua`, `toc`, `assets/`만 복사한다.
