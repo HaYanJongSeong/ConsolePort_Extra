@@ -1,7 +1,0 @@
-## Interface: 120105, 120107, 16001
-## Title: ConsolePort Smart Extra Button
-## Notes: RB+Y smart button: quest item or assigned AoE spell; double-press casts at crosshair.
-## SavedVariablesPerCharacter: CPSEBDB
-## X-Dependency: ConsolePort, ExtraQuestButton
-
-ConsolePort_SmartExtraButton.lua

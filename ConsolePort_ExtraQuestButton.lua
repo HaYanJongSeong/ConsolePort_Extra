@@ -1,36 +1,44 @@
--- ConsolePort_SmartExtraButton
--- Standalone child addon. Owns ONE smart secure button bound to RB+Y (ALT-PAD4).
--- It replaces the "bind ALT-PAD4 EXTRAQUESTBUTTON" override with a /click of
--- OUR OWN button, so the same press can do two-stage ground targeting:
+-- ConsolePort_ExtraQuestButton
+-- Standalone child addon. Owns ONE smart secure button bound to Y (PAD4).
+-- It replaces the default "Y = ExtraActionButton1" bind with a /click of OUR
+-- OWN button, so the same press can do two-stage ground targeting:
 --   press 1: /cast (or /use) the ability  -> starts targeting / shows reticle
 --   press 2: /stopspelltarget + [@cursor] (default) -> casts instantly at the cursor
 --
--- SECOND-PRESS ANCHOR (db.anchor, our own CPSEBDB, default 'target'):
+-- EXTRA ACTION (ExtraActionButton1) INTEGRATION:
+--   Y alone is normally EXTRAACTIONBUTTON1, so the extra action must keep
+--   working while the bar is up. We do NOT poll IsShown and we do NOT swap
+--   protected attributes in combat. Instead press 1 carries the SECURE macro
+--   conditional [extrabar], which the client evaluates at execution time, in
+--   or out of combat:
+--     /click [extrabar] ExtraActionButton1
+--     /stopmacro [extrabar]
+--     <normal press-1 command (targeting start)>
+--   db.extra: 'auto' (default, the [extrabar] conditional), 'on' (always click
+--   ExtraActionButton1 then stop), 'off' (no extra branch).
+--
+-- SECOND-PRESS ANCHOR (db.anchor, our own CPEQDB, default 'cursor'):
 --   'cursor': /stopspelltarget .. /cast (or /use) [@cursor] <spell|item>
 --   'target': /stopspelltarget .. /cast (or /use) [@target] <spell|item>
--- '@target' is an EXPERIMENT for setups where the game cursor and the
--- crosshair are misaligned (diag reports a large dx/dy): it casts at the
--- current target instead of the cursor for ground-targeted spells. Some
--- spells may reject it; verify in-game. Switch with
--- /cpsmart anchor cursor|target (or the /cpsmart target shortcut). Neither
--- anchor writes any ConsolePort setting or CVar. Note: /cpsmart cursor alone
--- stays a read-only DIAGNOSTIC alias, NOT an anchor setter.
+--   SoftTip draws the crosshair at CursorCenteredYPos, so the game cursor and
+--   the crosshair coincide: [@cursor] is the default now. A stored 'target'
+--   from an older build is migrated to 'cursor' once (db.anchorMigrated).
+--   'target' remains a manual option for setups where the cursor is offset.
+--   Switch with /cpeq anchor cursor|target. Neither anchor writes any
+--   ConsolePort setting or CVar.
 --
 -- HARD RULE (user): never write/modify ConsolePort settings.
 --   This file does NOT call ConsolePort / CPAPI APIs and does NOT touch
 --   ConsolePort SavedVariables. It creates its own frames, its own
---   SavedVariablesPerCharacter (CPSEBDB), and its own key override binding.
+--   SavedVariablesPerCharacter (CPEQDB), and its own key override binding.
 --
 --   USER-APPROVED EXCEPTION -- exactly TWO game CVars are written (at load,
 --   on PLAYER_LOGIN, and after combat) so the crosshair alignment survives a
 --   full game restart:
 --     GamePadCursorCenteredEmulation = '1'     (hide the game cursor)
 --     CursorCenteredYPos             = '0.675' (crosshair at its original height)
---   User found 0.52 too low; restored to the original 0.675. Adjust with
---   /cpsmart y <0.01..0.99> if needed. Previously verified via /cpsmart diag:
---   dy=-16.6, emu=1, ypos=0.52 while
---   mouseAlwaysCentered=false. NO other CVar is touched: NOT
---   GamePadCursorCentering, NOT mouseAlwaysCentered, and NOT any
+--   Adjust with /cpeq y <0.01..0.99> if needed. NO other CVar is touched:
+--   NOT GamePadCursorCentering, NOT mouseAlwaysCentered, and NOT any
 --   ConsolePortSettings / ConsolePortSavedVariables value.
 --
 -- Why SecureHandlerWrapScript is REQUIRED (a bare '_onclick' does NOT work):
@@ -52,32 +60,45 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-_G.CPSEB = M
+_G.CPEQ = M
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
 local WANT_CENTER_EMULATION = '1'
 local WANT_CROSSHAIR_Y = '0.675'
 
+local BUTTON_NAME = 'CPEQButton'
+
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events
 local wrapped, pending
 local currentItem = nil
+local currentSource = 'fallback'
 local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
+
+-- PRES-1 extra-action branches (secure macro conditionals). [extrabar] is a
+-- protected macro condition the client evaluates even during combat, so no
+-- IsShown polling or in-combat attribute swap is needed.
+local EXTRA_AUTO_PREFIX = '/click [extrabar] ExtraActionButton1\n/stopmacro [extrabar]\n'
+local EXTRA_ON_PREFIX = '/click ExtraActionButton1\n/stopmacro\n'
+local EXTRA_OFF_PREFIX = ''
+
+-- Item fallbacks. '/click ExtraQuestButton' is only ever put into a macro when
+-- the third-party addon reports loaded (see isAddonLoaded below); when it is
+-- absent only the native ExtraActionButton1 click is used.
+local FALLBACK_CLICK = '/click ExtraQuestButton'
+local EXTRA_CLICK = '/click ExtraActionButton1'
 
 -- PRE runs in the restricted environment with `self` = the wrapped button.
 -- It must use only secure attributes (no secret-value reads, no protected API).
-local FALLBACK_CLICK = '/click ExtraQuestButton'
-local SECONDARY_CLICK = '/click ExtraActionButton1'
-
 local PRE = table.concat({
 	"local mode = self:GetAttribute('mode') or 'item'",
 	"local s = self:GetAttribute('step') or 1",
 	"local key = (mode == 'spell' and 'macroSpell' or 'macroItem') .. s",
 	"local macro = self:GetAttribute(key)",
-	"local alt = self:GetAttribute('macroItemSecondary')",
-	"if mode == 'item' and alt and macro == '" .. FALLBACK_CLICK .. "' then",
-	"  macro = macro .. '\\n' .. alt",
+	"if mode == 'item' and self:GetAttribute('hasSecondary') then",
+	"  local alt = self:GetAttribute('macroItemSecondary')",
+	"  if alt then macro = macro .. '\\n' .. alt end",
 	"end",
 	"self:SetAttribute('macrotext', macro)",
 	"self:SetAttribute('step', (s % 2) + 1)",
@@ -112,25 +133,64 @@ local function say(...)
 end
 
 -- db is OUR OWN SavedVariablesPerCharacter. Never a ConsolePort db.
-local db = rawget(_G, 'CPSEBDB')
+-- One-time migration from the previous name (CPSEBDB -> CPEQDB): inherit the
+-- old table on first load, then drop the old global so only CPEQDB is saved.
+local db = rawget(_G, 'CPEQDB')
 if type(db) ~= 'table' then
-	db = {}
-	_G.CPSEBDB = db
+	local legacy = rawget(_G, 'CPSEBDB')
+	if type(legacy) == 'table' then
+		db = legacy
+	else
+		db = {}
+	end
+	_G.CPEQDB = db
 end
+_G.CPSEBDB = nil
+
 if db.mode == nil then db.mode = 'item' end
--- Second-press cast anchor. 'target' is the DEFAULT (user asked to switch):
--- the crosshair sits at its original height, so @cursor misses by ~140px and
--- @target is the chosen workaround. 'cursor' is still accepted for fallback.
--- Stored in OUR db, never a ConsolePort setting. Invalid values -> 'target'.
-if db.anchor ~= 'cursor' and db.anchor ~= 'target' then db.anchor = 'target' end
+-- Second-press cast anchor. SoftTip draws the crosshair at CursorCenteredYPos,
+-- so the cursor and the crosshair line up and 'cursor' is the default.
+-- A stored 'target' from an older build is migrated to 'cursor' exactly once
+-- (db.anchorMigrated); after that '/cpeq anchor target' is kept as the user's
+-- explicit manual choice.
+local anchorWasMigrated = false
+if db.anchor == nil then
+	db.anchor = 'cursor'
+elseif db.anchor ~= 'cursor' and db.anchor ~= 'target' then
+	db.anchor = 'cursor'
+end
+if not db.anchorMigrated then
+	if db.anchor == 'target' then
+		db.anchor = 'cursor'
+		anchorWasMigrated = true
+	end
+	db.anchorMigrated = true
+end
+
+-- ExtraActionButton1 branch: 'auto' | 'on' | 'off'. Stored in OUR db only.
+if db.extra ~= 'on' and db.extra ~= 'off' and db.extra ~= 'auto' then
+	db.extra = 'auto'
+end
+-- PAD4 override owned by this addon (true) or released (false).
+if db.bind == nil then db.bind = true end
 -- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
 if db.xhair == nil then db.xhair = true end
+-- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
+if db.icon == nil then db.icon = true end
 
 -- Build the second-press macro for either mode. Every stamp goes through here
 -- so changing db.anchor re-stamps both the spell and the item macro.
 local function secondCast(verb, subject)
 	local anchor = (db.anchor == 'target') and '@target' or '@cursor'
 	return '/stopspelltarget\n' .. verb .. ' [' .. anchor .. '] ' .. subject
+end
+
+-- Step-1 extra-action branch. Baked into the macro text so the [extrabar]
+-- conditional is resolved by the client at execution time (works in combat).
+local function extraPrefix()
+	if db.extra == 'on' then return EXTRA_ON_PREFIX end
+	if db.extra == 'off' then return EXTRA_OFF_PREFIX end
+	return EXTRA_AUTO_PREFIX
 end
 
 -- Resolve a spell given a name or an ID. For an ID we prefer
@@ -179,7 +239,7 @@ local function resolveSpell(input)
 end
 
 local function stampSpell(id, name)
-	button:SetAttribute('macroSpell1', '/cast ' .. name)
+	button:SetAttribute('macroSpell1', extraPrefix() .. '/cast ' .. name)
 	button:SetAttribute('macroSpell2', secondCast('/cast', name))
 end
 
@@ -201,6 +261,25 @@ local function safeCall(fn, a, b)
 	if not ok then return nil end
 	return r1, r2, r3, r4, r5, r6
 end
+
+-- ExtraQuestButton is OPTIONAL. Detect whether it is loaded without touching
+-- its state. C_AddOns.IsAddOnLoaded is preferred; the legacy global is a
+-- fallback for older clients.
+local function isAddonLoaded(name)
+	local C_AddOns = rawget(_G, 'C_AddOns')
+	if C_AddOns and type(C_AddOns.IsAddOnLoaded) == 'function' then
+		local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, name)
+		if ok then return loaded and true or false end
+	end
+	local fn = rawget(_G, 'IsAddOnLoaded')
+	if type(fn) == 'function' then
+		local ok, loaded = pcall(fn, name)
+		if ok then return loaded and true or false end
+	end
+	return false
+end
+
+local eqbLoaded = false
 
 -- Scan the quest log ourself when ExtraQuestButton is absent/disabled.
 -- Supports the retail (questID) and classic (index) signatures. Collect every
@@ -263,41 +342,276 @@ local function itemFromQuestLog()
 	return nil
 end
 
--- OUT OF COMBAT only. Priority: ExtraQuestButton's `item` attribute, then our
--- own read-only quest-log scan, then the harmless fallback. Never writes a
--- setting to make an item appear.
+-- OUT OF COMBAT only (the SECURE attributes are rewritten here). Resolution
+-- priority, so the addon works with ExtraQuestButton absent:
+--   1. our own read-only quest-log scan
+--   2. ExtraQuestButton's 'item' attribute, only when it is loaded
+--   3. '/click ExtraQuestButton' as the item fallback, only when loaded
+--   4. '/click ExtraActionButton1' as the native fallback
+-- Never writes a setting or another addon's state.
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
-	local eqb = rawget(_G, 'ExtraQuestButton')
-	local itemAttr
-	if eqb and type(eqb.GetAttribute) == 'function' then
-		itemAttr = eqb:GetAttribute('item')
-	end
+	-- ADDON_LOADED for ExtraQuestButton is authoritative; an addon that has
+	-- loaded once stays loaded, so never flip this back to false here.
+	if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
+	local prefix = extraPrefix()
 
-	local resolved
-	if type(itemAttr) == 'string' and itemAttr ~= '' then
-		resolved = itemAttr
-	else
-		local id = itemFromQuestLog()
-		if id then resolved = 'item:' .. id end
+	local resolved, source
+	local id = itemFromQuestLog()
+	if id then
+		resolved = 'item:' .. id
+		source = 'questlog'
+	end
+	if not resolved and eqbLoaded then
+		local eqb = rawget(_G, 'ExtraQuestButton')
+		if eqb and type(eqb.GetAttribute) == 'function' then
+			local ok, attr = pcall(eqb.GetAttribute, eqb, 'item')
+			if ok and readable(attr) and type(attr) == 'string' and attr ~= '' then
+				resolved = attr
+				source = 'eqb'
+			end
+		end
 	end
 
 	if resolved then
-		button:SetAttribute('macroItem1', '/use ' .. resolved)
+		button:SetAttribute('macroItem1', prefix .. '/use ' .. resolved)
 		button:SetAttribute('macroItem2', secondCast('/use', resolved))
 		button:SetAttribute('macroItemSecondary', nil)
-		currentItem = resolved
+		button:SetAttribute('hasSecondary', false)
+		currentItem, currentSource = resolved, source
 	else
-		button:SetAttribute('macroItem1', FALLBACK_CLICK)
-		button:SetAttribute('macroItem2', FALLBACK_CLICK)
-		-- Secondary fallback is only attempted when the global button is absent.
-		if eqb then
-			button:SetAttribute('macroItemSecondary', nil)
+		local primary, secondary
+		if eqbLoaded then
+			primary = FALLBACK_CLICK
+			secondary = EXTRA_CLICK
 		else
-			button:SetAttribute('macroItemSecondary', SECONDARY_CLICK)
+			primary = EXTRA_CLICK
+			secondary = nil
 		end
-		currentItem = nil
+		button:SetAttribute('macroItem1', prefix .. primary)
+		button:SetAttribute('macroItem2', primary)
+		button:SetAttribute('macroItemSecondary', secondary)
+		button:SetAttribute('hasSecondary', secondary ~= nil)
+		currentItem, currentSource = nil, 'fallback'
+	end
+end
+
+--------------------------------------------------------------------------------
+-- CROSSBAR Y-SLOT ICON OVERLAY                                                 --
+--------------------------------------------------------------------------------
+-- Shows what the Y (PAD4) press will actually run on the ConsolePort gamepad
+-- bar slot. Slot discovery follows ConsolePort itself:
+--   Model/Game/Actionbar.lua:52  Widget = 'ConsolePortGamepadBar%dSlot%d'
+--   Controller/GamepadActions.lua CreateActionSlotHandler(bar, index) creates
+--   the protected button with that name, and OnNewBindings sees the binding
+--   table where the PAD4 set maps to a 'CLICK ConsolePortGamepadBar%dSlot%d...'
+-- binding. We read that table READ-ONLY through the public
+-- ConsolePort:GetCurrentBindings() and only ever inspect it.
+-- If the gamepad bindings are unavailable we probe known frame names and, if
+-- none exist, draw nothing and report iconSlot=missing. No guessing.
+--
+-- TOOLTIP EXCEPTION: the earlier "never create a GameTooltip" rule was about
+-- SoftTip OWNERSHIP (ConsolePort already owns the soft-target tooltip). Here we
+-- deliberately use BLIZZARD'S EXISTING GLOBAL GameTooltip for this overlay --
+-- we never create a tooltip frame and only show/hide the shared one on hover.
+-- This is intended and does not duplicate the SoftTip tooltip.
+local ICON_SLOT_FALLBACKS = {
+	'ConsolePortGamepadBar1Slot4',
+	'ConsolePortGamepadBar2Slot4',
+}
+local iconOverlay, iconTexture, iconKeyText
+local iconSlotName, iconSource, iconTextureID
+local iconItemID, iconSpellID
+
+local function slotNameFromConsolePort()
+	local cp = rawget(_G, 'ConsolePort')
+	if not cp then return nil end
+	local getter = cp.GetCurrentBindings or cp.GetBindings
+	if type(getter) ~= 'function' then return nil end
+	local ok, bindings = pcall(getter, cp)
+	if not ok or type(bindings) ~= 'table' then return nil end
+	local set = bindings['PAD4']
+	if type(set) ~= 'table' then return nil end
+	for _, binding in pairs(set) do
+		if type(binding) == 'string' then
+			local bar, index = binding:match('ConsolePortGamepadBar(%d+)Slot(%d+)')
+			if bar and index then
+				return ('ConsolePortGamepadBar%sSlot%s'):format(bar, index)
+			end
+		end
+	end
+	return nil
+end
+
+local function findIconSlot()
+	local name = slotNameFromConsolePort()
+	if name and rawget(_G, name) then return name, rawget(_G, name) end
+	for _, cand in ipairs(ICON_SLOT_FALLBACKS) do
+		local f = rawget(_G, cand)
+		if f then return cand, f end
+	end
+	return nil
+end
+
+local function hideIconTooltip()
+	local tip = rawget(_G, 'GameTooltip')
+	if tip and type(tip.Hide) == 'function' then pcall(tip.Hide, tip) end
+end
+
+local function showIconTooltip(owner)
+	local tip = rawget(_G, 'GameTooltip')
+	if not tip or type(tip.SetOwner) ~= 'function' then return end
+	pcall(function()
+		tip:SetOwner(owner, 'ANCHOR_RIGHT')
+		if iconSource == 'item' and iconItemID then
+			if type(tip.SetItemByID) == 'function' then
+				tip:SetItemByID(iconItemID)
+			end
+		elseif iconSource == 'spell' and iconSpellID then
+			if type(tip.SetSpellByID) == 'function' then
+				tip:SetSpellByID(iconSpellID)
+			end
+		elseif iconSource == 'extra' and type(tip.SetText) == 'function' then
+			tip:SetText('Extra Action')
+		end
+	end)
+end
+
+local function extraActionShown()
+	local f = rawget(_G, 'ExtraActionButton1')
+	if not f or type(f.IsShown) ~= 'function' then return false end
+	local ok, shown = pcall(f.IsShown, f)
+	if not ok or not readable(shown) then return false end
+	return shown and true or false
+end
+
+local function extraActionTexture()
+	local f = rawget(_G, 'ExtraActionButton1')
+	if not f then return nil end
+	if type(f.icon) == 'string' then return f.icon end
+	if f.icon and type(f.icon.GetTexture) == 'function' then
+		local ok, tex = pcall(f.icon.GetTexture, f.icon)
+		if ok and tex then return tex end
+	end
+	return nil
+end
+
+local function itemTexture(item)
+	local id = tonumber(tostring(item or ''):match('(%d+)'))
+	if not id then return nil end
+	local fn = rawget(_G, 'GetItemIcon') or rawget(_G, 'GetItemIconByID')
+	if type(fn) == 'function' then
+		local ok, tex = pcall(fn, id)
+		if ok and tex then return tex end
+	end
+	local C_Item = rawget(_G, 'C_Item')
+	if C_Item and type(C_Item.GetItemIconByID) == 'function' then
+		local ok, tex = pcall(C_Item.GetItemIconByID, id)
+		if ok and tex then return tex end
+	end
+	return nil
+end
+
+local function spellTexture(id)
+	if type(id) ~= 'number' then return nil end
+	local C_Spell = rawget(_G, 'C_Spell')
+	if C_Spell and type(C_Spell.GetSpellTexture) == 'function' then
+		local ok, tex = pcall(C_Spell.GetSpellTexture, id)
+		if ok and tex then return tex end
+	end
+	local fn = rawget(_G, 'GetSpellTexture')
+	if type(fn) == 'function' then
+		local ok, tex = pcall(fn, id)
+		if ok and tex then return tex end
+	end
+	return nil
+end
+
+local function ensureIconOverlay()
+	if not db.icon then
+		if iconOverlay then iconOverlay:Hide() end
+		return false
+	end
+	if not iconOverlay then
+		local name, slot = findIconSlot()
+		if not slot then iconSlotName = nil; return false end
+		iconSlotName = name
+		if not CreateFrame then return false end
+		iconOverlay = CreateFrame('Frame', 'CPEQIconOverlay', UIParent)
+		iconOverlay:SetPoint('CENTER', slot, 'CENTER')
+		iconOverlay:SetSize(32, 32)
+		if iconOverlay.SetFrameStrata then iconOverlay:SetFrameStrata('MEDIUM') end
+		if iconOverlay.EnableMouse then iconOverlay:EnableMouse(true) end
+		if iconOverlay.CreateTexture then
+			iconTexture = iconOverlay:CreateTexture(nil, 'ARTWORK')
+			iconTexture:SetAllPoints(iconOverlay)
+		end
+		if iconOverlay.CreateFontString then
+			iconKeyText = iconOverlay:CreateFontString(nil, 'OVERLAY')
+			if iconKeyText then
+				iconKeyText:SetPoint('BOTTOMRIGHT', iconOverlay, 'BOTTOMRIGHT', 2, -2)
+				iconKeyText:SetText('Y')
+			end
+		end
+		iconOverlay:SetScript('OnEnter', function(self) showIconTooltip(self) end)
+		iconOverlay:SetScript('OnLeave', hideIconTooltip)
+		iconOverlay:Show()
+	end
+	return true
+end
+
+-- Refresh the overlay texture + source. OUT OF COMBAT only: the overlay is an
+-- insecure frame anchored to a secure ConsolePort slot, so we do not re-anchor
+-- in combat. Icons therefore update after combat ends.
+local function refreshIcon()
+	if inCombat() then pending = true; return false end
+	if not ensureIconOverlay() then
+		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
+		return false
+	end
+
+	local src, tex, itemID, spellID
+	local useExtra = (db.extra == 'on')
+		or (db.extra == 'auto' and extraActionShown())
+	if useExtra then
+		tex = extraActionTexture()
+		if tex then src = 'extra' end
+	end
+	if not tex and db.mode == 'spell' and db.spell then
+		spellID = tonumber(db.spell.id)
+		tex = spellTexture(spellID)
+		if tex then src = 'spell' end
+	end
+	if not tex and currentItem then
+		itemID = tonumber(tostring(currentItem):match('(%d+)'))
+		tex = itemTexture(currentItem)
+		if tex then src = 'item' end
+	end
+
+	if tex then
+		iconSource, iconTextureID = src or 'none', tex
+		iconItemID, iconSpellID = itemID, spellID
+		if iconTexture then iconTexture:SetTexture(tex) end
+		iconOverlay:Show()
+	else
+		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
+		if iconTexture then iconTexture:SetTexture(nil) end
+		iconOverlay:Hide()
+	end
+	return true
+end
+
+-- The PAD4 override is OUR OWN. Clear anything our button owned before, then
+-- bind only PAD4 -- this removes the old ALT-PAD4 override on install. When
+-- '/cpeq bind off' is used we clear our overrides and do not re-add PAD4, so
+-- the game's / ConsolePort's / ExtraQuestButton's own bindings take over again
+-- (we never edit those bindings ourselves).
+local function applyBinding()
+	if not button then return end
+	if ClearOverrideBindings then pcall(ClearOverrideBindings, button) end
+	if db.bind and SetOverrideBindingClick then
+		SetOverrideBindingClick(button, true, 'PAD4', BUTTON_NAME)
 	end
 end
 
@@ -309,11 +623,7 @@ local function applyWiring()
 		SecureHandlerWrapScript(button, 'OnClick', header, PRE)
 		wrapped = true
 	end
-	-- The override binding is OUR OWN. Re-asserting it is idempotent and repairs
-	-- an override the game may have cleared (e.g. on spec change).
-	if SetOverrideBindingClick then
-		SetOverrideBindingClick(button, true, 'ALT-PAD4', 'CPSEBSmartButton')
-	end
+	applyBinding()
 end
 
 local function stampCurrent()
@@ -329,9 +639,9 @@ local function ensureButton()
 	if button then return button end
 	if inCombat() then pending = true; return nil end
 	if not header then
-		header = CreateFrame('Frame', 'CPSEBHeader', nil, 'SecureHandlerBaseTemplate')
+		header = CreateFrame('Frame', 'CPEQHeader', nil, 'SecureHandlerBaseTemplate')
 	end
-	button = CreateFrame('Button', 'CPSEBSmartButton', UIParent,
+	button = CreateFrame('Button', BUTTON_NAME, UIParent,
 		'SecureActionButtonTemplate,SecureHandlerBaseTemplate')
 	button:RegisterForClicks('AnyUp')
 	button:SetAttribute('type', 'macro')
@@ -346,7 +656,7 @@ end
 local function setSpell(input)
 	local id, name = resolveSpell(input)
 	if not name or name == '' then
-		say('CP Smart: unknown spell: ' .. tostring(input))
+		say('CPEQ: unknown spell: ' .. tostring(input))
 		return false
 	end
 	db.spell = { id = id, name = name }
@@ -358,9 +668,10 @@ local function setSpell(input)
 			button:SetAttribute('mode', 'spell')
 			button:SetAttribute('step', 1)
 			stampSpell(id, name)
+			refreshIcon()
 		end
 	end
-	say('CP Smart: spell mode -> ' .. name .. (id and (' (' .. id .. ')') or ''))
+	say('CPEQ: spell mode -> ' .. name .. (id and (' (' .. id .. ')') or ''))
 	return true
 end
 
@@ -383,7 +694,7 @@ local function setAnchor(value)
 			stampCurrent()
 		end
 	end
-	say('CP Smart: anchor -> ' .. anchor
+	say('CPEQ: anchor -> ' .. anchor
 		.. ((button and inCombat()) and ' (applies after combat)' or ''))
 	return anchor
 end
@@ -422,7 +733,7 @@ local function crosshairXY()
 	local names = {
 		'ConsolePort_CombatModeCrosshairFrame',
 		'ConsolePortForeverModCrosshairFrame',
-		'CPSEBCrosshairFrame',
+		'CPEQCrosshairFrame',
 	}
 	for _, name in ipairs(names) do
 		local x, y = frameCenter(rawget(_G, name))
@@ -461,15 +772,16 @@ local function diag()
 	end
 	local sp = db.spell or {}
 	return table.concat({
-		'CP Smart diag: ' .. cur .. ' ' .. xh .. ' ' .. delta,
+		'CPEQ diag: ' .. cur .. ' ' .. xh .. ' ' .. delta,
 		(' ctr=%s emu=%s ypos=%s %s'):format(
 			cvarText('GamePadCursorCentering'),
 			cvarText('GamePadCursorCenteredEmulation'),
 			cvarText('CursorCenteredYPos'), mac),
-		(' mode=%s step=%s item=%s spell=%s anchor=%s xhair=%s'):format(
+		(' mode=%s step=%s item=%s spell=%s anchor=%s extra=%s xhair=%s'):format(
 			tostring(db.mode),
 			button and tostring(button:GetAttribute('step')) or 'none',
 			tostring(currentItem), tostring(sp.name), tostring(db.anchor),
+			tostring(db.extra),
 			db.xhair == false and 'off' or 'on'),
 	}, '\n')
 end
@@ -487,7 +799,7 @@ local STARTING_SCALE = 1
 local ENDING_SCALE = 0.9
 local SCALE_DURATION = 0.15
 local CROSSHAIR_TEXTURE_BASE =
-	'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault'
+	'Interface\\AddOns\\ConsolePort_ExtraQuestButton\\assets\\crosshairDefault'
 local REACTION_COLORS = {
 	hostile  = { 1, 0.2, 0.3, 1 },   -- red
 	friendly = { 0, 1, 0.3, 0.8 },   -- green
@@ -561,7 +873,7 @@ local function handleCrosshairReaction(target)
 	setCrosshairAppearance(state)
 end
 
--- Toggle persisted in OUR CPSEBDB. No CVar / ConsolePort write here.
+-- Toggle persisted in OUR CPEQDB. No CVar / ConsolePort write here.
 local function setCrosshairEnabled(enabled)
 	local on = enabled and true or false
 	db.xhair = on
@@ -581,7 +893,7 @@ local function initCrosshair()
 	if crosshairFrame then return crosshairFrame end
 	if not CreateFrame then return nil end
 	crosshairY = readCrosshairY()
-	crosshairFrame = CreateFrame('Frame', 'CPSEBCrosshairFrame', UIParent)
+	crosshairFrame = CreateFrame('Frame', 'CPEQCrosshairFrame', UIParent)
 	if crosshairFrame.CreateTexture then
 		crosshairTexture = crosshairFrame:CreateTexture(nil, 'OVERLAY')
 	end
@@ -612,18 +924,18 @@ local function initCrosshair()
 	return crosshairFrame
 end
 
--- /cpsmart y writes ONLY the already-approved CursorCenteredYPos CVar and
+-- /cpeq y writes ONLY the already-approved CursorCenteredYPos CVar and
 -- repositions immediately. Never touches any other CVar or ConsolePort setting.
 local function setCrosshairY(value)
 	local n = tonumber(value)
 	if not n or n < 0.01 or n > 0.99 then
-		say('CP Smart: usage: /cpsmart y <0.01..0.99>')
+		say('CPEQ: usage: /cpeq y <0.01..0.99>')
 		return false
 	end
 	if SetCVar then SetCVar('CursorCenteredYPos', tostring(n)) end
 	crosshairY = n
 	setCrosshairPosition(crosshairScale or STARTING_SCALE)
-	say('CP Smart: CursorCenteredYPos -> ' .. tostring(n))
+	say('CPEQ: CursorCenteredYPos -> ' .. tostring(n))
 	return true
 end
 
@@ -634,7 +946,7 @@ local function slash(msg)
 		if rest and rest ~= '' then
 			setSpell(rest)
 		else
-			say('CP Smart: usage: /cpsmart spell <name|id>')
+			say('CPEQ: usage: /cpeq spell <name|id>')
 		end
 	elseif cmd == 'item' then
 		db.mode = 'item'
@@ -645,45 +957,92 @@ local function slash(msg)
 			pending = true
 		end
 		refreshItemMacro()
-		say('CP Smart: item mode')
+		refreshIcon()
+		say('CPEQ: item mode')
 	elseif cmd == 'reset' then
 		if resetStep() then
-			say('CP Smart: step reset')
+			say('CPEQ: step reset')
 		else
-			say('CP Smart: cannot reset while in combat')
+			say('CPEQ: cannot reset while in combat')
 		end
 	elseif cmd == 'status' then
 		local sp = db.spell or {}
-		local line = ('CP Smart: mode=%s spell=%s(id=%s) item=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s'):format(
+		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
+		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
+		local iconSlotText = iconSlotName or 'missing'
+		local line = ('CPEQ: mode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s'):format(
 			tostring(db.mode), tostring(sp.name), tostring(sp.id),
-			tostring(currentItem),
+			tostring(currentItem or 'none'), tostring(currentSource),
+			eqbLoaded and 'loaded' or 'absent',
 			button and tostring(button:GetAttribute('step')) or 'none',
-			wrapped and 'ALT-PAD4->CPSEBSmartButton' or 'none',
-			tostring(db.anchor),
+			db.bind and 'PAD4' or 'off',
+			anchorText,
 			db.xhair == false and 'off' or 'on',
-			cvarText('CursorCenteredYPos'))
-		say(line .. '\n' .. diag())
+			cvarText('CursorCenteredYPos'),
+			tostring(db.extra),
+			iconSlotText, tostring(iconSource), tostring(iconTextureID or 'none'),
+			db.icon and 'on' or 'off')
+		say(line .. ' macro conditional=extrabar\n' .. diag())
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if a == 'cursor' or a == 'target' then
 			setAnchor(a)
 		else
-			say('CP Smart: usage: /cpsmart anchor cursor|target')
+			say('CPEQ: usage: /cpeq anchor cursor|target')
 		end
 	elseif cmd == 'target' then
 		setAnchor('target')
+	elseif cmd == 'extra' then
+		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if v == 'auto' or v == 'on' or v == 'off' then
+			db.extra = v
+			if button and inCombat() then
+				pending = true
+				say('CPEQ: extra -> ' .. v .. ' (applies after combat)')
+			else
+				stampCurrent()
+				refreshIcon()
+				say('CPEQ: extra -> ' .. v)
+			end
+		else
+			say('CPEQ: usage: /cpeq extra auto|on|off')
+		end
+	elseif cmd == 'bind' then
+		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if v == 'on' or v == 'off' then
+			db.bind = (v == 'on')
+			if button and inCombat() then
+				pending = true
+				say('CPEQ: bind ' .. v .. ' (applies after combat)')
+			else
+				applyWiring()
+				say('CPEQ: bind ' .. v)
+			end
+		else
+			say('CPEQ: usage: /cpeq bind on|off')
+		end
+	elseif cmd == 'icon' then
+		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if v == 'on' or v == 'off' then
+			db.icon = (v == 'on')
+			if not db.icon and iconOverlay then iconOverlay:Hide() end
+			refreshIcon()
+			say('CPEQ: icon ' .. v)
+		else
+			say('CPEQ: usage: /cpeq icon on|off')
+		end
 	elseif cmd == 'xhair' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if v == 'on' or v == 'off' then
 			setCrosshairEnabled(v == 'on')
 		else
-			say('CP Smart: usage: /cpsmart xhair on|off')
+			say('CPEQ: usage: /cpeq xhair on|off')
 		end
 	elseif cmd == 'y' then
 		setCrosshairY(rest)
 	elseif cmd == 'diag' or cmd == 'cursor' then
-		-- Diagnostic alias only: /cpsmart cursor prints read-only diagnostics,
-		-- it does NOT set the anchor. Use /cpsmart anchor cursor for that.
+		-- Diagnostic alias only: /cpeq cursor prints read-only diagnostics,
+		-- it does NOT set the anchor. Use /cpeq anchor cursor for that.
 		say(diag())
 	elseif cmd == 'cvars' then
 		-- Read-only report: current vs wanted values and whether this session
@@ -694,19 +1053,21 @@ local function slash(msg)
 			end
 			return 'no'
 		end
-		say(('CP Smart cvars: emu=%s(want=%s,wrote=%s) ypos=%s(want=%s,wrote=%s)')
+		say(('CPEQ cvars: emu=%s(want=%s,wrote=%s) ypos=%s(want=%s,wrote=%s)')
 			:format(cvarText('GamePadCursorCenteredEmulation'), WANT_CENTER_EMULATION,
 				wrote('GamePadCursorCenteredEmulation'),
 				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
 				wrote('CursorCenteredYPos')))
 	else
-		say('CP Smart: /cpsmart spell <name|id> | item | reset | status | diag | cvars | anchor cursor|target | target | xhair on|off | y <0.01..0.99>')
+		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
+			.. ' anchor cursor|target | target | extra auto|on|off | bind on|off |'
+			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
 	end
 end
 
 local function ensureEvents()
 	if events then return events end
-	events = CreateFrame('Frame', 'CPSEBEvents')
+	events = CreateFrame('Frame', 'CPEQEvents')
 	events:RegisterEvent('PLAYER_LOGIN')
 	events:RegisterEvent('QUEST_LOG_UPDATE')
 	events:RegisterEvent('QUEST_ACCEPTED')
@@ -714,6 +1075,9 @@ local function ensureEvents()
 	events:RegisterEvent('ADDON_LOADED')
 	events:RegisterEvent('ZONE_CHANGED')
 	events:RegisterEvent('PLAYER_REGEN_ENABLED')
+	events:RegisterEvent('ACTIONBAR_UPDATE_STATE')
+	events:RegisterEvent('SPELLS_CHANGED')
+	events:RegisterEvent('PLAYER_ENTERING_WORLD')
 	-- Soft-target events for the merged crosshair. Reused on OUR event frame;
 	-- no second (unnamed) event frame is created for the crosshair.
 	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
@@ -727,8 +1091,21 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ADDON_LOADED' then
-			-- Pick up an addon that loads after ours. Read-only: never Enable/Load.
-			if arg1 == 'ExtraQuestButton' then refreshItemMacro() end
+			-- ExtraQuestButton is optional. Only re-read it when it actually
+			-- loads; never Enable/Load it ourselves.
+			if arg1 == 'ExtraQuestButton' then
+				eqbLoaded = true
+				refreshItemMacro()
+				refreshIcon()
+			elseif arg1 == 'ConsolePort' then
+				-- Slot frames may only exist after ConsolePort finishes loading.
+				refreshIcon()
+			end
+			return
+		end
+		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
+			or event == 'PLAYER_ENTERING_WORLD' then
+			refreshIcon()
 			return
 		end
 		if event == 'PLAYER_REGEN_ENABLED' then
@@ -738,6 +1115,7 @@ local function ensureEvents()
 			applyWiring()
 			if button then button:SetAttribute('step', 1) end
 			stampCurrent()
+			refreshIcon()
 			pending = false
 			return
 		end
@@ -745,11 +1123,13 @@ local function ensureEvents()
 			-- Re-assert after a fresh login in case load order differs.
 			applyTargetingCVars()
 			refreshItemMacro()
+			refreshIcon()
 			return
 		end
 		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
 		-- only (refreshItemMacro defers in combat).
 		refreshItemMacro()
+		refreshIcon()
 	end)
 end
 
@@ -759,6 +1139,8 @@ applyTargetingCVars()
 -- Crosshair is built after the CVars are applied so it reads the persisted Y.
 initCrosshair()
 if db.xhair == false then setCrosshairEnabled(false) end
+-- Icon overlay last: it needs currentItem/mode from the initial stamp.
+refreshIcon()
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
@@ -767,6 +1149,7 @@ M.RefreshItemMacro = refreshItemMacro
 M.GetButton = function() return button end
 M.GetDB = function() return db end
 M.GetHeader = function() return header end
+M.GetItemSource = function() return currentSource end
 M.SetInCombat = function(v) inCombatOverride = v end
 M.ResetStep = resetStep
 M.IsPending = function() return pending end
@@ -780,10 +1163,18 @@ M.InitCrosshair = initCrosshair
 M.GetCrosshair = function() return crosshairFrame end
 M.SetCrosshairEnabled = setCrosshairEnabled
 M.SetCrosshairY = setCrosshairY
+-- Crossbar icon overlay test handles.
+M.RefreshIcon = refreshIcon
+M.GetIconOverlay = function() return iconOverlay end
+M.GetIconState = function()
+	return iconSlotName, iconSource, iconTextureID
+end
 
+_G.SLASH_CPEQ1 = '/cpeq'
 _G.SLASH_CPSMART1 = '/cpsmart'
 _G.SLASH_CPSMART2 = '/cpsb'
 _G.SlashCmdList = _G.SlashCmdList or {}
+_G.SlashCmdList.CPEQ = slash
 _G.SlashCmdList.CPSMART = slash
 
 return M

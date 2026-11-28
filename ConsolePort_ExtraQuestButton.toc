@@ -1,0 +1,7 @@
+## Interface: 120105, 120107, 16001
+## Title: ConsolePort Extra Quest Button
+## Notes: Y (PAD4) smart button: quest item / assigned AoE spell at the crosshair, plus ExtraActionButton1 while the extra bar is up (secure [extrabar] conditional, auto by default). Double-press casts/uses at the crosshair.
+## SavedVariablesPerCharacter: CPEQDB
+## X-Dependency: ConsolePort, ExtraQuestButton
+
+ConsolePort_ExtraQuestButton.lua

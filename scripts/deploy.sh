@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Deploy ConsolePort_SmartExtraButton from this repository to the WoW AddOns folder.
+# Deploy ConsolePort_ExtraQuestButton from this repository to the WoW AddOns folder.
 # Usage: scripts/deploy.sh [--force]
 #   --force  deploy even when the luajit test run fails
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NAME="ConsolePort_SmartExtraButton"
+NAME="ConsolePort_ExtraQuestButton"
 ADDONS="${WOW_ADDONS:-/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns}"
 DEST="$ADDONS/$NAME"
-FILES=(ConsolePort_SmartExtraButton.lua ConsolePort_SmartExtraButton.toc)
+FILES=(ConsolePort_ExtraQuestButton.lua ConsolePort_ExtraQuestButton.toc)
 ASSETS=(crosshairDefault.blp crosshairDefault-hit.blp)
 
 FORCE=0
@@ -17,32 +17,32 @@ FORCE=0
 cd "$REPO"
 
 echo "== syntax"
-luajit -b ConsolePort_SmartExtraButton.lua /dev/null
+luajit -b ConsolePort_ExtraQuestButton.lua /dev/null
 echo "ok"
 
 echo "== tests"
-if luajit tests/smart-extra-button.lua; then
-  echo "tests ok"
+if luajit tests/extra-quest-button.lua; then
+	echo "tests ok"
 elif [ "$FORCE" -eq 1 ]; then
-  echo "tests failed, continuing because --force" >&2
+	echo "tests failed, continuing because --force" >&2
 else
-  echo "tests failed, aborting (use --force to override)" >&2
-  exit 1
+	echo "tests failed, aborting (use --force to override)" >&2
+	exit 1
 fi
 
 mkdir -p "$DEST/assets"
 
 backup() {
-  local path="$1" dir f ext base
-  dir="$(dirname "$path")"
-  f="$(basename "$path")"
-  ext="${f##*.}"
-  base="${f%.*}"
-  [ -f "$path" ] || return 0
-  rm -f "$dir/.${base}_백업3.bak.${ext}"
-  [ -f "$dir/.${base}_백업2.bak.${ext}" ] && mv -f "$dir/.${base}_백업2.bak.${ext}" "$dir/.${base}_백업3.bak.${ext}" || true
-  [ -f "$dir/.${base}_백업1.bak.${ext}" ] && mv -f "$dir/.${base}_백업1.bak.${ext}" "$dir/.${base}_백업2.bak.${ext}" || true
-  cp -p "$path" "$dir/.${base}_백업1.bak.${ext}"
+	local path="$1" dir f ext base
+	dir="$(dirname "$path")"
+	f="$(basename "$path")"
+	ext="${f##*.}"
+	base="${f%.*}"
+	[ -f "$path" ] || return 0
+	rm -f "$dir/.${base}_백업3.bak.${ext}"
+	[ -f "$dir/.${base}_백업2.bak.${ext}" ] && mv -f "$dir/.${base}_백업2.bak.${ext}" "$dir/.${base}_백업3.bak.${ext}" || true
+	[ -f "$dir/.${base}_백업1.bak.${ext}" ] && mv -f "$dir/.${base}_백업1.bak.${ext}" "$dir/.${base}_백업2.bak.${ext}" || true
+	cp -p "$path" "$dir/.${base}_백업1.bak.${ext}"
 }
 
 echo "== backup"
@@ -56,14 +56,20 @@ for f in "${ASSETS[@]}"; do cp -p "$REPO/assets/$f" "$DEST/assets/$f"; done
 echo "== verify"
 fail=0
 for f in "${FILES[@]}"; do
-  a=$(sha256sum "$REPO/$f" | cut -d' ' -f1)
-  b=$(sha256sum "$DEST/$f" | cut -d' ' -f1)
-  if [ "$a" = "$b" ]; then echo "ok  $f $a"; else echo "MISMATCH $f"; fail=1; fi
+	a=$(sha256sum "$REPO/$f" | cut -d' ' -f1)
+	b=$(sha256sum "$DEST/$f" | cut -d' ' -f1)
+	if [ "$a" = "$b" ]; then echo "ok  $f $a"; else
+		echo "MISMATCH $f"
+		fail=1
+	fi
 done
 for f in "${ASSETS[@]}"; do
-  a=$(sha256sum "$REPO/assets/$f" | cut -d' ' -f1)
-  b=$(sha256sum "$DEST/assets/$f" | cut -d' ' -f1)
-  if [ "$a" = "$b" ]; then echo "ok  assets/$f $a"; else echo "MISMATCH assets/$f"; fail=1; fi
+	a=$(sha256sum "$REPO/assets/$f" | cut -d' ' -f1)
+	b=$(sha256sum "$DEST/assets/$f" | cut -d' ' -f1)
+	if [ "$a" = "$b" ]; then echo "ok  assets/$f $a"; else
+		echo "MISMATCH assets/$f"
+		fail=1
+	fi
 done
 [ "$fail" -eq 0 ] || exit 1
 echo "deployed to $DEST"

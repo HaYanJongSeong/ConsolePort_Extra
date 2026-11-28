@@ -1,6 +1,6 @@
--- Offline host-stub harness for ConsolePort_SmartExtraButton.
--- Run from anywhere:  lua tests/smart-extra-button.lua
---                     luajit tests/smart-extra-button.lua
+-- Offline host-stub harness for ConsolePort_ExtraQuestButton.
+-- Run from anywhere:  lua tests/extra-quest-button.lua
+--                     luajit tests/extra-quest-button.lua
 -- No game, no ConsolePort install, no WTF, no bindings, no real frames.
 -- Stubs CreateFrame (attrs / scripts / events), SecureHandlerWrapScript,
 -- SetOverrideBindingClick, InCombatLockdown, C_Spell / GetSpellInfo, a fake
@@ -10,10 +10,10 @@
 local realPrint = print
 
 local src = debug.getinfo and debug.getinfo(1, 'S').source or nil
-local file = (src and src:match('^@(.+)$')) or 'tests/smart-extra-button.lua'
+local file = (src and src:match('^@(.+)$')) or 'tests/extra-quest-button.lua'
 local testsDir = file:match('^(.*)/[^/]*$') or '.'
 local root = testsDir:match('^(.*)/[^/]*$') or '.'
-local ADDON_FILE = root .. '/ConsolePort_SmartExtraButton.lua'
+local ADDON_FILE = root .. '/ConsolePort_ExtraQuestButton.lua'
 
 local fh = io.open(ADDON_FILE, 'r')
 if not fh then error('cannot open addon source: ' .. ADDON_FILE) end
@@ -36,19 +36,31 @@ local G = _G
 local ALL = {}
 
 local GLOBALS_TO_CLEAR = {
-	'CPSEB', 'CPSEBDB', 'CPSEBSmartButton', 'CPSEBHeader', 'CPSEBEvents',
+	'CPEQ', 'CPEQDB', 'CPEQButton', 'CPEQHeader', 'CPEQEvents',
+	'CPSEBDB', -- legacy SavedVariables name (migration test)
 	'ExtraQuestButton', 'UIParent', 'InCombatLockdown', 'CreateFrame',
 	'SecureHandlerWrapScript', 'SetOverrideBindingClick', 'SetOverrideBinding',
-	'SetBinding', 'SetCVar', 'GetCVar', 'ConsolePort', 'CPAPI',
+	'ClearOverrideBindings', 'SetBinding', 'SetCVar', 'GetCVar', 'ConsolePort', 'CPAPI',
+	'C_AddOns', 'IsAddOnLoaded',
 	'C_Spell', 'GetSpellInfo', 'print', 'self',
-	'SlashCmdList', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
+	'SlashCmdList', 'SLASH_CPEQ1', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
 	'C_QuestLog', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
 	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
-	'ConsolePortForeverModCrosshairFrame', 'CPSEBCrosshairFrame',
+	'ConsolePortForeverModCrosshairFrame',
+	'CPEQCrosshairFrame', 'CPEQIconOverlay',
 	-- Crosshair (merged child addon) host globals.
 	'UnitExists', 'UnitGUID', 'UnitReaction', 'UnitIsGameObject', 'GetScreenHeight',
+	-- Icon overlay host globals.
+	'GameTooltip', 'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
+	'GetSpellTexture', 'C_Item',
+	'ConsolePortGamepadBar1Slot4', 'ConsolePortGamepadBar2Slot4',
 }
+
+-- Press-1 ExtraActionButton1 branch baked into item/spell macro1 (db.extra=auto).
+local EXTRA_AUTO = '/click [extrabar] ExtraActionButton1\n/stopmacro [extrabar]\n'
+local EXTRA_ON = '/click ExtraActionButton1\n/stopmacro\n'
+
 
 local SPELL_NAME_MAP = {
 	[12345] = 'Fake AoE Spell',
@@ -64,17 +76,25 @@ end
 local function loadMod(opts)
 	opts = opts or {}
 	for _, k in ipairs(GLOBALS_TO_CLEAR) do G[k] = nil end
-	if opts.dbSeed then G.CPSEBDB = opts.dbSeed end
+	if opts.legacyDB then G.CPSEBDB = opts.legacyDB end
+	if opts.dbSeed then G.CPEQDB = opts.dbSeed end
 
 	local T = {
 		combat = opts.combat or false,
 		createFrame = 0, frames = {}, createdList = {}, events = {}, scripts = {},
 		wrappedList = {}, wrapped = nil,
-		bindings = {}, setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
-		forbidden = 0, prints = {}, questCalls = {},
-		crosshairFrame = nil, tooltipCreations = 0,
+		bindings = {}, clearBindings = 0,
+		setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
+		forbidden = 0, prints = {}, questCalls = {}, tooltip = {},
+		crosshairFrame = nil, iconOverlay = nil, tooltipCreations = 0,
 	}
 	ALL[#ALL + 1] = T
+	-- ExtraQuestButton load state; fake global present unless noEqb is set.
+	if opts.eqbLoaded ~= nil then
+		T.eqbLoaded = opts.eqbLoaded
+	else
+		T.eqbLoaded = not opts.noEqb
+	end
 
 	-- Forbidden API traps: the addon must never call these.
 	G.SetBinding = function() T.forbidden = T.forbidden + 1 end
@@ -84,12 +104,21 @@ local function loadMod(opts)
 		GetData = function() T.forbidden = T.forbidden + 1 end,
 	}
 	-- ConsolePort table with a settings subtable we snapshot and later compare.
+	-- GetCurrentBindings is the read-only public API used for icon slot lookup.
 	T.cpSettingsBefore = { GamePadCursorCentering = '1', mouseAlwaysCentered = true }
 	G.ConsolePort = {
 		Settings = { GamePadCursorCentering = '1', mouseAlwaysCentered = true },
 		GetData = function() T.forbidden = T.forbidden + 1 end,
 		SetBinding = function() T.forbidden = T.forbidden + 1 end,
+		GetCurrentBindings = function() return opts.cpBindings end,
 	}
+	G.C_AddOns = {
+		IsAddOnLoaded = function(name)
+			if name == 'ExtraQuestButton' then return T.eqbLoaded end
+			return false
+		end,
+	}
+	G.ClearOverrideBindings = function() T.clearBindings = T.clearBindings + 1 end
 	G.SetCVar = function(name, value)
 		T.setCVar = T.setCVar + 1
 		T.setCVarCalls[name] = tostring(value)
@@ -179,23 +208,35 @@ local function loadMod(opts)
 		function fr:SetFrameStrata(s) self.strata = s end
 		function fr:Show() self._shown = true end
 		function fr:Hide() self._shown = false end
+		function fr:EnableMouse(v) self.mouseEnabled = v end
+		function fr:CreateFontString(layer, subtype)
+			local fs = { layer = layer, subtype = subtype, text = nil, points = {}, _shown = true }
+			function fs:SetPoint(...) self.points[#self.points + 1] = { ... } end
+			function fs:SetText(t) self.text = t end
+			function fs:Show() self._shown = true end
+			function fs:Hide() self._shown = false end
+			self.fontStrings = self.fontStrings or {}
+			self.fontStrings[#self.fontStrings + 1] = fs
+			return fs
+		end
 		function fr:Click()
 			local snip
 			if T.wrapped and T.wrapped.frame == self then snip = T.wrapped.body end
 			if not snip then return end
 			local prev = G.self
 			G.self = self
-			local fn, err = loadchunk(snip, 'CPSEB_PRE')
+			local fn, err = loadchunk(snip, 'CPEQ_PRE')
 			if not fn then error('PRE compile error: ' .. tostring(err)) end
 			fn()
 			G.self = prev
 		end
 		T.createdList[#T.createdList + 1] = fr
 		if name then T.frames[name] = fr end
-		if name == 'CPSEBSmartButton' then T.button = fr
-		elseif name == 'CPSEBHeader' then T.header = fr
-		elseif name == 'CPSEBEvents' then T.eventsFrame = fr
-		elseif name == 'CPSEBCrosshairFrame' then T.crosshairFrame = fr end
+		if name == 'CPEQButton' then T.button = fr
+		elseif name == 'CPEQHeader' then T.header = fr
+		elseif name == 'CPEQEvents' then T.eventsFrame = fr
+		elseif name == 'CPEQCrosshairFrame' then T.crosshairFrame = fr
+		elseif name == 'CPEQIconOverlay' then T.iconOverlay = fr; T.iconFrame = fr end
 		return fr
 	end
 
@@ -232,10 +273,47 @@ local function loadMod(opts)
 			end
 			return { name = x, spellID = lookup(x) }
 		end,
+		GetSpellTexture = function(id)
+			if opts.spellTexture ~= nil then return opts.spellTexture end
+			return 134400
+		end,
 	}
 	G.GetSpellInfo = function(x)
 		if type(x) == 'number' then return lookup(x) end
 		return x, nil, nil, nil, nil, nil, lookup(x)
+	end
+
+	-- Icon overlay host stubs.
+	G.GetItemIcon = function(id)
+		T.lastItemIconID = id
+		if opts.itemTexture ~= nil then return opts.itemTexture end
+		return 134400
+	end
+	if opts.iconSlot then
+		for _, slotName in ipairs({ 'ConsolePortGamepadBar1Slot4',
+			'ConsolePortGamepadBar2Slot4' }) do
+			if opts.iconSlot == slotName then
+				G[slotName] = { GetName = function() return slotName end }
+			end
+		end
+	end
+	if opts.extraFrame then
+		local icon = { texture = opts.extraTexture or 555666 }
+		function icon:GetTexture() return self.texture end
+		local f = { icon = icon, shown = opts.extraShown and true or false }
+		function f:IsShown() return self.shown end
+		G.ExtraActionButton1 = f
+		T.extraFrame = f
+	end
+	if opts.tooltip ~= false then
+		G.GameTooltip = {
+			owner = nil, itemID = nil, spellID = nil, text = nil, hidden = 0,
+		}
+		function G.GameTooltip:SetOwner(owner, anchor) self.owner = owner; self.anchor = anchor end
+		function G.GameTooltip:SetItemByID(id) self.itemID = id end
+		function G.GameTooltip:SetSpellByID(id) self.spellID = id end
+		function G.GameTooltip:SetText(t) self.text = t end
+		function G.GameTooltip:Hide() self.hidden = self.hidden + 1 end
 	end
 
 	-- Fake global ExtraQuestButton button (p3lim style: item = 'item:ID').
@@ -312,7 +390,7 @@ local function loadMod(opts)
 
 	local chunk, err = loadchunk(opts.source or SOURCE, ADDON_FILE)
 	if not chunk then error('addon load error: ' .. tostring(err)) end
-	local M = chunk('ConsolePort_SmartExtraButton')
+	local M = chunk('ConsolePort_ExtraQuestButton')
 	T.M = M
 	T.fireEvent = function(event, arg1)
 		local ef = T.eventsFrame
@@ -327,8 +405,8 @@ end
 do
 	local T, M = loadMod()
 	local b = T.button
-	check(b ~= nil, 'A: CPSEBSmartButton created out of combat')
-	check(b and b.kind == 'Button' and b.name == 'CPSEBSmartButton'
+	check(b ~= nil, 'A: CPEQButton created out of combat')
+	check(b and b.kind == 'Button' and b.name == 'CPEQButton'
 		and b.parent == G.UIParent, 'A: named Button parented to UIParent')
 	check(b and b.template == 'SecureActionButtonTemplate,SecureHandlerBaseTemplate',
 		'A: exact secure templates requested')
@@ -338,51 +416,65 @@ do
 	check(b and b.attrs.mode == 'item', "A: initial mode from db ('item')")
 	check(b and b.attrs._onclick == nil, 'A: no dead _onclick attribute stamped')
 	check(M.PRE and type(M.PRE) == 'string', 'A: PRE exposed as string')
-	check(T.header ~= nil and T.header.kind == 'Frame' and T.header.name == 'CPSEBHeader'
+	check(T.header ~= nil and T.header.kind == 'Frame' and T.header.name == 'CPEQHeader'
 		and T.header.parent == nil
 		and T.header.template == 'SecureHandlerBaseTemplate',
-		'A: CPSEBHeader created once with SecureHandlerBaseTemplate')
+		'A: CPEQHeader created once with SecureHandlerBaseTemplate')
 	check(#T.wrappedList == 1, 'A: exactly one SecureHandlerWrapScript call')
 	local w = T.wrapped
 	check(w and w.frame == b, 'A: wrap targets our button')
 	check(w and w.script == 'OnClick', 'A: wrap is on OnClick')
-	check(w and w.header == T.header, 'A: wrap uses CPSEBHeader')
+	check(w and w.header == T.header, 'A: wrap uses CPEQHeader')
 	check(w and w.body == M.PRE, 'A: wrap body is exactly M.PRE')
 	check(#T.bindings == 1, 'A: exactly one binding override call')
+	check(T.clearBindings == 1,
+		'A: ClearOverrideBindings ran before rebinding (drops old ALT-PAD4)')
 	local bd = T.bindings[1]
 	check(bd and bd.owner == b and bd.isPriority == true
-		and bd.key == 'ALT-PAD4' and bd.button == 'CPSEBSmartButton',
-		'A: SetOverrideBindingClick(button,true,ALT-PAD4,CPSEBSmartButton)')
+		and bd.key == 'PAD4' and bd.button == 'CPEQButton',
+		'A: SetOverrideBindingClick(button,true,PAD4,CPEQButton)')
 	check(T.events.PLAYER_LOGIN and T.events.QUEST_LOG_UPDATE
 		and T.events.ZONE_CHANGED and T.events.PLAYER_REGEN_ENABLED,
 		'A: all four events registered')
 	check(T.events.QUEST_ACCEPTED and T.events.QUEST_TURNED_IN
 		and T.events.ADDON_LOADED,
 		'A: QUEST_ACCEPTED / QUEST_TURNED_IN / ADDON_LOADED also registered')
-	check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSMART2 == '/cpsb'
-		and G.SlashCmdList.CPSMART ~= nil, 'A: slash /cpsmart + /cpsb registered')
+	check(G.SLASH_CPEQ1 == '/cpeq' and G.SLASH_CPSMART1 == '/cpsmart'
+		and G.SLASH_CPSMART2 == '/cpsb' and G.SlashCmdList.CPEQ ~= nil
+		and G.SlashCmdList.CPSMART == G.SlashCmdList.CPEQ,
+		'A: /cpeq primary + /cpsmart + /cpsb aliases registered')
 end
 
 -- B: item macros stamped from ExtraQuestButton's item attribute ----------------
 do
 	local T = loadMod({ eqbItem = 'item:987654' , dbSeed = { anchor = 'cursor' } })
 	local a = T.button.attrs
-	check(a.macroItem1 == '/use item:987654', 'B: macroItem1 = /use item:987654')
+	check(a.macroItem1 == EXTRA_AUTO .. '/use item:987654',
+		'B: macroItem1 = [extrabar] branch + /use item:987654')
 	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:987654',
 		'B: macroItem2 = /stopspelltarget + /use [@cursor] at crosshair')
 	check(a.macroSpell1 == nil, 'B: no spell macro in item mode')
 end
 
--- C: fallback when ExtraQuestButton has no item -------------------------------
+-- C: no item + ExtraQuestButton absent -> native ExtraActionButton1 fallback --
 do
 	local T = loadMod({ noEqb = true })
-	check(T.button.attrs.macroItem1 == '/click ExtraQuestButton',
-		'C: fallback macroItem1 forwards via /click ExtraQuestButton')
-	check(T.button.attrs.macroItem2 == '/click ExtraQuestButton',
-		'C: fallback macroItem2 forwards via /click ExtraQuestButton')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraActionButton1',
+		'C: absent EQB fallback uses native /click ExtraActionButton1')
+	check(T.button.attrs.macroItem2 == '/click ExtraActionButton1',
+		'C: step-2 fallback is the native click too')
+	check(T.button.attrs.macroItem1:find('/click ExtraQuestButton', 1, true) == nil,
+		'C: absent EQB never puts /click ExtraQuestButton in macrotext')
+	check(T.button.attrs.hasSecondary == false,
+		'C: no secondary fallback when EQB is absent')
+
 	local T2 = loadMod({ eqbItem = '' })
-	check(T2.button.attrs.macroItem1 == '/click ExtraQuestButton',
-		'C: empty item also falls back')
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraQuestButton',
+		'C: empty item with EQB loaded falls back to /click ExtraQuestButton')
+	check(T2.button.attrs.macroItemSecondary == '/click ExtraActionButton1',
+		'C: EQB fallback keeps the native secondary click')
+	check(T2.button.attrs.hasSecondary == true,
+		'C: secondary fallback flagged for the PRE body')
 end
 
 -- D: /cpsmart spell <id> resolves name and stamps spell macros ---------------
@@ -394,7 +486,8 @@ do
 	check(db.spell and db.spell.id == 12345 and db.spell.name == 'Fake AoE Spell',
 		'D: db.spell = {id=12345, name=Fake AoE Spell}')
 	local a = T.button.attrs
-	check(a.macroSpell1 == '/cast Fake AoE Spell', 'D: macroSpell1 = /cast <name>')
+	check(a.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'D: macroSpell1 = [extrabar] branch + /cast <name>')
 	check(a.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'D: macroSpell2 = /stopspelltarget + /cast [@cursor] <name>')
 	check(a.mode == 'spell' and a.step == 1, 'D: mode=spell and step reset to 1')
@@ -405,7 +498,7 @@ do
 	local T, M = loadMod()
 	G.SlashCmdList.CPSMART('spell Second Spell')
 	check(M.GetDB().spell.name == 'Second Spell', 'E: name input resolves to name')
-	check(T.button.attrs.macroSpell1 == '/cast Second Spell',
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Second Spell',
 		'E: name input stamps /cast with the given name')
 end
 
@@ -414,14 +507,14 @@ do
 	local T = loadMod({ eqbItem = 'item:111' , dbSeed = { anchor = 'cursor' } })
 	local b = T.button
 	b:Click()
-	check(b.attrs.macrotext == '/use item:111', 'F: click1 applies macroItem1')
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/use item:111', 'F: click1 applies macroItem1')
 	check(b.attrs.step == 2, 'F: click1 advances step to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/use [@cursor] item:111',
 		'F: click2 applies macroItem2 (auto-cast at crosshair)')
 	check(b.attrs.step == 1, 'F: click2 wraps step to 1')
 	b:Click()
-	check(b.attrs.macrotext == '/use item:111', 'F: click3 applies macroItem1 again')
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/use item:111', 'F: click3 applies macroItem1 again')
 	check(b.attrs.step == 2, 'F: click3 advances step to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/use [@cursor] item:111'
@@ -434,14 +527,15 @@ do
 	G.SlashCmdList.CPSMART('spell 12345')
 	local b = T.button
 	b:Click()
-	check(b.attrs.macrotext == '/cast Fake AoE Spell', 'G: click1 applies macroSpell1')
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'G: click1 applies macroSpell1')
 	check(b.attrs.step == 2, 'G: click1 advances step to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'G: click2 applies macroSpell2 (auto-cast at crosshair)')
 	check(b.attrs.step == 1, 'G: click2 wraps step to 1')
 	b:Click()
-	check(b.attrs.macrotext == '/cast Fake AoE Spell' and b.attrs.step == 2,
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Fake AoE Spell' and b.attrs.step == 2,
 		'G: click3 applies macroSpell1 and advances to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell'
@@ -454,15 +548,18 @@ do
 	G.SlashCmdList.CPSMART('spell 12345')
 	local b = T.button
 	b:Click()
-	check(b.attrs.macrotext == '/cast Fake AoE Spell', 'H: spell mode before switch')
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'H: spell mode before switch')
 	G.SlashCmdList.CPSMART('item')
 	check(M.GetDB().mode == 'item' and b.attrs.mode == 'item' and b.attrs.step == 1,
 		'H: /cpsmart item switches mode + resets step')
 	b:Click()
-	check(b.attrs.macrotext == '/use item:222', 'H: click after switch uses item macro')
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/use item:222',
+		'H: click after switch uses item macro')
 	G.SlashCmdList.CPSMART('spell 67890')
 	b:Click()
-	check(b.attrs.macrotext == '/cast Second Spell', 'H: switch back to spell works')
+	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Second Spell',
+		'H: switch back to spell works')
 end
 
 -- I: reset (out of combat) and combat no-op ----------------------------------
@@ -502,10 +599,10 @@ do
 	check(T.button ~= nil and T.header ~= nil, 'J: button + header created on regen')
 	check(T.button.attrs.type == 'macro' and T.button.attrs.step == 1,
 		'J: deferred button stamped type=macro, step=1')
-	check(T.button.attrs.macroItem1 == '/use item:12345',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:12345',
 		'J: deferred item macro re-stamped on regen')
 	check(#T.wrappedList == 1, 'J: exactly one wrap after regen (no double-wrapping)')
-	check(#T.bindings >= 1 and T.bindings[#T.bindings].key == 'ALT-PAD4',
+	check(#T.bindings >= 1 and T.bindings[#T.bindings].key == 'PAD4',
 		'J: binding re-applied on regen')
 	T.fireEvent('PLAYER_REGEN_ENABLED')
 	check(#T.wrappedList == 1, 'J: still one wrap after a second regen')
@@ -514,16 +611,16 @@ end
 -- K: setting change events re-stamp item macros ------------------------------
 do
 	local T = loadMod({ eqbItem = 'item:AAA' , dbSeed = { anchor = 'cursor' } })
-	check(T.button.attrs.macroItem1 == '/use item:AAA', 'K: initial item = item:AAA')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:AAA', 'K: initial item = item:AAA')
 	T.eqb.attrs.item = 'item:BBB'
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(T.button.attrs.macroItem1 == '/use item:BBB',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:BBB',
 		'K: QUEST_LOG_UPDATE re-stamps from changed ExtraQuestButton item')
 	check(T.button.attrs.macroItem2 == '/stopspelltarget\n/use [@cursor] item:BBB',
 		'K: QUEST_LOG_UPDATE re-stamps [@cursor] macro too')
 	T.eqb.attrs.item = nil
 	T.fireEvent('ZONE_CHANGED')
-	check(T.button.attrs.macroItem1 == '/click ExtraQuestButton',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraQuestButton',
 		'K: ZONE_CHANGED with no item falls back')
 end
 
@@ -531,7 +628,7 @@ end
 do
 	local T, M = loadMod()
 	check(M.GetButton() == T.button, 'L: M.GetButton returns our button')
-	check(M.GetDB() == rawget(_G, 'CPSEBDB'), 'L: M.GetDB returns CPSEBDB')
+	check(M.GetDB() == rawget(_G, 'CPEQDB'), 'L: M.GetDB returns CPEQDB')
 	check(type(M.EnsureButton) == 'function' and type(M.SetSpell) == 'function'
 		and type(M.RefreshItemMacro) == 'function' and type(M.SetInCombat) == 'function'
 		and type(M.ResetStep) == 'function', 'L: all required test handles exposed')
@@ -555,8 +652,20 @@ do
 		'M: status prints spell name + id')
 	check(s:find('item=item:333') ~= nil, 'M: status prints current item attr')
 	check(s:find('step=') ~= nil, 'M: status prints step')
-	check(s:find('ALT-PAD4->CPSEBSmartButton', 1, true) ~= nil,
-		'M: status prints binding')
+	check(s:find('binding=PAD4', 1, true) ~= nil,
+		'M: status prints binding=PAD4')
+	check(s:find('extra=auto', 1, true) ~= nil
+		and s:find('anchor=cursor', 1, true) ~= nil,
+		'M: status prints extra=auto and anchor=cursor')
+	check(s:find('macro conditional=extrabar', 1, true) ~= nil,
+		'M: status prints macro conditional=extrabar')
+	check(s:find('extraQuestButton=loaded', 1, true) ~= nil
+		and s:find('itemSource=eqb', 1, true) ~= nil,
+		'M: status prints extraQuestButton/itemSource')
+	check(s:find('iconSlot=', 1, true) ~= nil
+		and s:find('iconSource=', 1, true) ~= nil
+		and s:find('iconTexture=', 1, true) ~= nil,
+		'M: status prints icon fields')
 end
 
 -- N: HARD RULE -- only the TWO approved CVars may be written; no CP writes ---
@@ -639,7 +748,7 @@ do
 		},
 	})
 	local a = T.button.attrs
-	check(a.macroItem1 == '/use item:556677',
+	check(a.macroItem1 == EXTRA_AUTO .. '/use item:556677',
 		'P: C_QuestLog item link discovered without ExtraQuestButton')
 	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:556677',
 		'P: C_QuestLog item stamps [@cursor] macro')
@@ -661,7 +770,7 @@ do
 			{ '|Hitem:777888:0|h[Classic Quest Item]|h' },
 		} },
 	})
-	check(T.button.attrs.macroItem1 == '/use item:777888',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:777888',
 		'Q: classic GetQuestLogSpecialItemInfo item link discovered')
 	check((T.questCalls.classicInfo or 0) >= 2,
 		'Q: classic signature iterated quest log indices')
@@ -673,7 +782,7 @@ do
 			{ 88888, 'numeric item id' },
 		} },
 	})
-	check(T2.button.attrs.macroItem1 == '/use item:88888',
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:88888',
 		'Q: numeric item return used directly')
 end
 
@@ -688,31 +797,41 @@ do
 			{ 'item:123456' },
 		} },
 	})
-	check(T.button.attrs.macroItem1 == '/use item:123456',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:123456',
 		'Q2: secret value ignored, next valid item chosen')
 end
 
--- R: fallback macro + secondary /click ExtraActionButton1 --------------------
+-- R: fallback priority with and without the ExtraQuestButton addon -----------
 do
 	local T = loadMod({ noEqb = true })
-	check(T.button.attrs.macroItem1 == '/click ExtraQuestButton',
-		'R: primary fallback unchanged when global button is absent')
-	check(T.button.attrs.macroItemSecondary == '/click ExtraActionButton1',
-		'R: secondary fallback set only when ExtraQuestButton global absent')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraActionButton1',
+		'R: absent EQB -> native ExtraActionButton1 fallback')
+	check(T.button.attrs.macroItemSecondary == nil
+		and T.button.attrs.hasSecondary == false,
+		'R: absent EQB has no secondary fallback')
 	T.button:Click()
-	check(T.button.attrs.macrotext == '/click ExtraQuestButton\n/click ExtraActionButton1',
-		'R: click replays both fallback clicks')
+	check(T.button.attrs.macrotext == EXTRA_AUTO .. '/click ExtraActionButton1',
+		'R: click1 replays the native fallback')
 	T.button:Click()
-	check(T.button.attrs.macrotext == '/click ExtraQuestButton\n/click ExtraActionButton1'
+	check(T.button.attrs.macrotext == '/click ExtraActionButton1'
 		and T.button.attrs.step == 1,
-		'R: secondary fallback applies to both steps')
+		'R: click2 replays the native fallback and wraps to 1')
 
 	local T2 = loadMod({ eqbItem = '' })
-	check(T2.button.attrs.macroItemSecondary == nil,
-		'R: no secondary fallback when ExtraQuestButton global exists')
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraQuestButton',
+		'R: loaded EQB falls back to /click ExtraQuestButton')
+	check(T2.button.attrs.macroItemSecondary == '/click ExtraActionButton1'
+		and T2.button.attrs.hasSecondary == true,
+		'R: loaded EQB keeps the native secondary click')
 	T2.button:Click()
-	check(T2.button.attrs.macrotext == '/click ExtraQuestButton',
-		'R: existing-button fallback stays a single click')
+	check(T2.button.attrs.macrotext
+		== EXTRA_AUTO .. '/click ExtraQuestButton\n/click ExtraActionButton1',
+		'R: click replays both fallback clicks')
+	T2.button:Click()
+	check(T2.button.attrs.macrotext
+		== '/click ExtraQuestButton\n/click ExtraActionButton1'
+		and T2.button.attrs.step == 1,
+		'R: secondary fallback applies to both steps')
 end
 
 -- S: ADDON_LOADED picks up a later-loading ExtraQuestButton ------------------
@@ -721,27 +840,40 @@ do
 		noEqb = true,
 		questModern = { ids = { 5 }, items = { [5] = { 'item:50505' } } },
 	})
-	check(T.button.attrs.macroItem1 == '/use item:50505',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:50505',
 		'S: initial item from our own quest-log scan')
+	check(M.GetItemSource() == 'questlog',
+		'S: quest-log scan wins when present')
+
 	local eqb = { attrs = { item = 'item:60606' } }
 	function eqb:GetAttribute(k) return self.attrs[k] end
 	G.ExtraQuestButton = eqb
 
 	T.fireEvent('ADDON_LOADED', 'SomeOtherAddon')
-	check(T.button.attrs.macroItem1 == '/use item:50505',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:50505',
 		'S: unrelated ADDON_LOADED is ignored')
 	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
-	check(T.button.attrs.macroItem1 == '/use item:60606',
-		'S: ADDON_LOADED ExtraQuestButton triggers read-only refresh')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:50505',
+		'S: quest-log item still has priority after EQB loads')
+	G.SlashCmdList.CPSMART('status')
+	check((T.prints[#T.prints] or ''):find('extraQuestButton=loaded', 1, true) ~= nil,
+		'S: status reports ExtraQuestButton loaded')
+
+	-- Empty quest log now: fall through to ExtraQuestButton's item attribute.
+	G.C_QuestLog.GetNumQuestLogEntries = function() return 0 end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:60606'
+		and M.GetItemSource() == 'eqb',
+		'S: EQB item used when the quest log has none')
 
 	T.combat = true
 	eqb.attrs.item = 'item:70707'
 	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
-	check(T.button.attrs.macroItem1 == '/use item:60606' and M.IsPending(),
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:60606' and M.IsPending(),
 		'S: in-combat addon load defers and sets pending')
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T.button.attrs.macroItem1 == '/use item:70707' and not M.IsPending(),
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:70707' and not M.IsPending(),
 		'S: deferred refresh applies on PLAYER_REGEN_ENABLED')
 end
 
@@ -818,7 +950,7 @@ do
 		'U: edge-coordinate fallback computes frame center')
 end
 
--- V: selectable second-press anchor (default @target, @cursor fallback) --
+-- V: selectable second-press anchor (default @cursor, target migration) ------
 do
 	local SPELL2_CURSOR = '/stopspelltarget\n/cast [@cursor] Fake AoE Spell'
 	local SPELL2_TARGET = '/stopspelltarget\n/cast [@target] Fake AoE Spell'
@@ -827,49 +959,48 @@ do
 
 	local T, M = loadMod()
 	local db = M.GetDB()
-	check(db.anchor == 'target', 'V: default anchor is target')
-	check(db == rawget(_G, 'CPSEBDB'), 'V: anchor lives in our own CPSEBDB')
-	check(T.button.attrs.macroItem2 == ITEM2_TARGET,
-		'V: default item macro2 keeps the exact [@target] string')
+	check(db.anchor == 'cursor', 'V: default anchor is cursor')
+	check(db == rawget(_G, 'CPEQDB'), 'V: anchor lives in our own CPEQDB')
+	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: default item macro2 keeps the exact [@cursor] string')
 	G.SlashCmdList.CPSMART('spell 12345')
-	check(T.button.attrs.macroSpell2 == SPELL2_TARGET,
-		'V: default spell macro2 keeps the exact [@target] string')
+	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
+		'V: default spell macro2 keeps the exact [@cursor] string')
 	check(type(M.SetAnchor) == 'function', 'V: M.SetAnchor test handle exposed')
 
-	-- /cpsmart anchor cursor re-stamps BOTH modes (target is default).
-	G.SlashCmdList.CPSMART('anchor cursor')
-	check(db.anchor == 'cursor', 'V: /cpsmart anchor cursor persists cursor')
-	check((T.prints[#T.prints] or ''):find('anchor -> cursor', 1, true) ~= nil,
+	-- /cpeq anchor target is the manual fallback and re-stamps BOTH modes.
+	G.SlashCmdList.CPSMART('anchor target')
+	check(db.anchor == 'target', 'V: /cpeq anchor target persists target')
+	check((T.prints[#T.prints] or ''):find('anchor -> target', 1, true) ~= nil,
 		'V: slash prints the new anchor')
 	G.SlashCmdList.CPSMART('item')
-	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
-		'V: anchor cursor re-stamps item macro2 with [@cursor]')
-
-	-- Switching back to default target restores the original strings.
-	G.SlashCmdList.CPSMART('anchor target')
-	check(db.anchor == 'target', 'V: /cpsmart anchor target persists target')
 	check(T.button.attrs.macroItem2 == ITEM2_TARGET,
+		'V: anchor target re-stamps item macro2 with [@target]')
+
+	-- Switching back to default cursor restores the original strings.
+	G.SlashCmdList.CPSMART('anchor cursor')
+	check(db.anchor == 'cursor', 'V: /cpeq anchor cursor persists cursor')
+	check(T.button.attrs.macroItem2 == ITEM2_CURSOR,
 		'V: switching back restores exact item macro2')
 	G.SlashCmdList.CPSMART('spell 12345')
-	check(T.button.attrs.macroSpell2 == SPELL2_TARGET,
+	check(T.button.attrs.macroSpell2 == SPELL2_CURSOR,
 		'V: switching back restores exact spell macro2')
 
 	-- The secure PRE consumes the re-stamped macro on press 2.
-	G.SlashCmdList.CPSMART('anchor cursor')
 	G.SlashCmdList.CPSMART('target')
-	check(db.anchor == 'target', 'V: /cpsmart target short alias sets anchor')
+	check(db.anchor == 'target', 'V: /cpeq target short alias sets anchor')
 	T.button:Click()
 	T.button:Click()
 	check(T.button.attrs.macrotext == SPELL2_TARGET,
 		'V: click2 applies the [@target] macrotext')
 
-	-- /cpsmart cursor stays a DIAGNOSTIC alias; invalid values are rejected.
+	-- /cpeq cursor stays a DIAGNOSTIC alias; invalid values are rejected.
 	G.SlashCmdList.CPSMART('anchor bogus')
 	check(db.anchor == 'target', 'V: invalid anchor value is ignored')
 	G.SlashCmdList.CPSMART('cursor')
-	check(db.anchor == 'target', 'V: /cpsmart cursor does NOT set the anchor')
+	check(db.anchor == 'target', 'V: /cpeq cursor does NOT set the anchor')
 	check((T.prints[#T.prints] or ''):find('cur=', 1, true) ~= nil,
-		'V: /cpsmart cursor still prints read-only diagnostics')
+		'V: /cpeq cursor still prints read-only diagnostics')
 	G.SlashCmdList.CPSMART('anchor CURSOR')
 	check(db.anchor == 'cursor', 'V: anchor command accepts case-insensitive input')
 
@@ -878,10 +1009,10 @@ do
 		'V: M.Diag reports anchor=')
 	G.SlashCmdList.CPSMART('status')
 	check((T.prints[#T.prints] or ''):find('anchor=cursor', 1, true) ~= nil,
-		'V: /cpsmart status reports anchor=')
+		'V: /cpeq status reports anchor=')
 	G.SlashCmdList.CPSMART('diag')
 	check((T.prints[#T.prints] or ''):find('anchor=cursor', 1, true) ~= nil,
-		'V: /cpsmart diag reports anchor=')
+		'V: /cpeq diag reports anchor=')
 
 	-- Anchor changes are insecure: defer in combat, re-stamp on regen.
 	T.combat = true
@@ -894,15 +1025,38 @@ do
 	check(T.button.attrs.macroSpell2 == SPELL2_TARGET and not M.IsPending(),
 		'V: PLAYER_REGEN_ENABLED re-stamps with the new anchor')
 
-	-- A persisted invalid value is normalized to target at load.
-	local seed = { mode = 'item', anchor = 'bogus' }
-	local T2, M2 = loadMod({ dbSeed = seed, eqbItem = 'item:12345' })
-	check(M2.GetDB().anchor == 'target', 'V: invalid persisted anchor -> target')
-	check(T2.button.attrs.macroItem2 == ITEM2_TARGET,
-		'V: invalid persisted anchor keeps target macro')
+	-- A persisted invalid value is normalized to cursor at load.
+	local T2, M2 = loadMod({ dbSeed = { mode = 'item', anchor = 'bogus' },
+		eqbItem = 'item:12345' })
+	check(M2.GetDB().anchor == 'cursor', 'V: invalid persisted anchor -> cursor')
+	check(T2.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: invalid persisted anchor keeps cursor macro')
 
-	-- Still ZERO forbidden writes in this new scenario: anchor changes never
-	-- add a CVar name beyond the two approved load-time targeting writes.
+	-- One-time migration: a stored 'target' becomes 'cursor' and is reported.
+	local T3, M3 = loadMod({ dbSeed = { mode = 'item', anchor = 'target' },
+		eqbItem = 'item:12345' })
+	check(M3.GetDB().anchor == 'cursor' and M3.GetDB().anchorMigrated == true,
+		'V: stored target migrated to cursor once')
+	check(T3.button.attrs.macroItem2 == ITEM2_CURSOR,
+		'V: migrated anchor stamps [@cursor]')
+	G.SlashCmdList.CPSMART('status')
+	check((T3.prints[#T3.prints] or ''):find('anchor=cursor (migrated)', 1, true) ~= nil,
+		'V: status reports anchor=cursor (migrated)')
+
+	-- After migration is recorded, an explicit target is NOT migrated again.
+	local T4, M4 = loadMod({ dbSeed = { mode = 'item', anchor = 'target',
+		anchorMigrated = true }, eqbItem = 'item:12345' })
+	check(M4.GetDB().anchor == 'target', 'V: explicit target after migration kept')
+	check(T4.button.attrs.macroItem2 == ITEM2_TARGET,
+		'V: explicit target stamps [@target]')
+	G.SlashCmdList.CPSMART('status')
+	local s4 = T4.prints[#T4.prints] or ''
+	check(s4:find('anchor=target', 1, true) ~= nil
+		and s4:find('(migrated)', 1, true) == nil,
+		'V: status does not claim a migration for an explicit target')
+
+	-- Still ZERO forbidden writes: anchor changes never add a CVar name
+	-- beyond the two approved load-time targeting writes.
 	local onlyApproved = true
 	for name in pairs(T.setCVarCalls) do
 		if name ~= 'GamePadCursorCenteredEmulation' and name ~= 'CursorCenteredYPos' then
@@ -912,10 +1066,10 @@ do
 	check(onlyApproved and T.forbidden == 0,
 		'V: anchor changes never write other CVars / ConsolePort / bindings')
 
-	local T3 = loadMod({ dbSeed = { mode = 'spell', anchor = 'target',
-		spell = { id = 12345, name = 'Fake AoE Spell' } } })
-	check(T3.button.attrs.macroSpell2 == SPELL2_TARGET,
-		'V: persisted target anchor stamps spell macro on load')
+	local T5 = loadMod({ dbSeed = { mode = 'spell', anchor = 'target',
+		anchorMigrated = true, spell = { id = 12345, name = 'Fake AoE Spell' } } })
+	check(T5.button.attrs.macroSpell2 == SPELL2_TARGET,
+		'V: persisted explicit target anchor stamps spell macro on load')
 end
 
 -- W: user-approved persistence of exactly TWO targeting CVars ---------------
@@ -1008,8 +1162,8 @@ end
 do
 	local T, M = loadMod({ cvars = { CursorCenteredYPos = '0.5' } })
 	local f = T.crosshairFrame
-	check(f ~= nil, 'X1: CPSEBCrosshairFrame created at load')
-	check(f and f.name == 'CPSEBCrosshairFrame', 'X1: crosshair uses OUR frame name')
+	check(f ~= nil, 'X1: CPEQCrosshairFrame created at load')
+	check(f and f.name == 'CPEQCrosshairFrame', 'X1: crosshair uses OUR frame name')
 	check(M.GetCrosshair() == f, 'X1: M.GetCrosshair returns our frame')
 	check(T.frames.ConsolePort_CombatModeCrosshairFrame == nil,
 		'X1: no frame named ConsolePort_CombatModeCrosshairFrame')
@@ -1017,7 +1171,7 @@ do
 		'X1: crosshair is a Frame parented to UIParent')
 	local tex = f.textures[1]
 	check(tex ~= nil, 'X1: crosshair texture created')
-	local base = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault.blp'
+	local base = 'Interface\\AddOns\\ConsolePort_ExtraQuestButton\\assets\\crosshairDefault.blp'
 	check(tex.path == base, 'X1: base texture uses OUR addon asset path')
 	check(tex.path:find('ConsolePort_CombatModeCrosshair', 1, true) == nil,
 		'X1: texture path never references the old addon folder')
@@ -1056,7 +1210,7 @@ end
 
 -- X3: soft-enemy / soft-interact events change texture + color ---------------
 do
-	local hit = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault-hit.blp'
+	local hit = 'Interface\\AddOns\\ConsolePort_ExtraQuestButton\\assets\\crosshairDefault-hit.blp'
 	local T = loadMod({
 		units = { softenemy = { exists = true, guid = true } },
 		reactions = { softenemy = 2 },
@@ -1094,13 +1248,13 @@ do
 		'X3: no soft target -> white base color')
 end
 
--- X4: /cpsmart xhair on|off hides/shows + persists in CPSEBDB ----------------
+-- X4: /cpsmart xhair on|off hides/shows + persists in CPEQDB ----------------
 do
 	local T, M = loadMod()
 	local f = T.crosshairFrame
 	local tex = f.textures[1]
 	G.SlashCmdList.CPSMART('xhair off')
-	check(M.GetDB().xhair == false, 'X4: xhair off persists false in CPSEBDB')
+	check(M.GetDB().xhair == false, 'X4: xhair off persists false in CPEQDB')
 	check(f._shown == false and tex._shown == false, 'X4: off hides frame + texture')
 	check(M.Diag():find('xhair=off', 1, true) ~= nil, 'X4: diag reports xhair=off')
 	G.SlashCmdList.CPSMART('xhair on')
@@ -1109,7 +1263,7 @@ do
 	check(M.Diag():find('xhair=on', 1, true) ~= nil, 'X4: diag reports xhair=on')
 	G.SlashCmdList.CPSMART('xhair bogus')
 	check(M.GetDB().xhair == true, 'X4: invalid xhair value ignored')
-	check((T.prints[#T.prints] or ''):find('usage: /cpsmart xhair on|off', 1, true) ~= nil,
+	check((T.prints[#T.prints] or ''):find('usage: /cpeq xhair on|off', 1, true) ~= nil,
 		'X4: invalid xhair prints usage')
 	check(M.SetCrosshairEnabled(false) == false and M.GetDB().xhair == false,
 		'X4: M.SetCrosshairEnabled(false) handle works')
@@ -1184,7 +1338,7 @@ do
 		'X7: both soft-target events registered')
 	check(T.eventsFrame._events.PLAYER_SOFT_ENEMY_CHANGED
 		and T.eventsFrame._events.PLAYER_SOFT_INTERACT_CHANGED,
-		'X7: soft events registered on CPSEBEvents (our frame)')
+		'X7: soft events registered on CPEQEvents (our frame)')
 	local unnamed = 0
 	for _, fr in ipairs(T.createdList) do
 		if fr.kind == 'Frame' and fr.name == nil then unnamed = unnamed + 1 end
@@ -1202,6 +1356,341 @@ do
 	local d = M.Diag()
 	check(d:find('xhair=on', 1, true) ~= nil, 'X8: diag prints xhair=')
 	check(d:find('ypos=', 1, true) ~= nil, 'X8: diag prints ypos=')
+end
+
+
+-- Y1: extra-action branch via the secure [extrabar] macro conditional --------
+do
+	local T, M = loadMod()
+	local db = M.GetDB()
+	check(db.extra == 'auto', 'Y1: default extra mode is auto')
+	local a = T.button.attrs
+	check(a.macroItem1 == EXTRA_AUTO .. '/use item:12345',
+		'Y1: auto press-1 carries the [extrabar] branch')
+	check(a.macroItem1:find('/click [extrabar] ExtraActionButton1', 1, true) ~= nil
+		and a.macroItem1:find('/stopmacro [extrabar]', 1, true) ~= nil,
+		'Y1: exact [extrabar] click + stopmacro lines')
+	check(a.macroItem2:find('[extrabar]', 1, true) == nil,
+		'Y1: press-2 does not carry the extra branch')
+
+	G.SlashCmdList.CPEQ('extra on')
+	check(db.extra == 'on', 'Y1: /cpeq extra on persists')
+	check(T.button.attrs.macroItem1 == EXTRA_ON .. '/use item:12345',
+		'Y1: on press-1 clicks ExtraActionButton1 unconditionally then stops')
+	check(T.button.attrs.macroItem1:find('[extrabar]', 1, true) == nil,
+		'Y1: on mode has no conditional')
+
+	G.SlashCmdList.CPEQ('extra off')
+	check(db.extra == 'off', 'Y1: /cpeq extra off persists')
+	check(T.button.attrs.macroItem1 == '/use item:12345',
+		'Y1: off press-1 is the plain targeting command')
+	check(T.button.attrs.macroItem1:find('ExtraActionButton1', 1, true) == nil,
+		'Y1: off mode has no extra-action branch')
+
+	-- Spell mode gets the same press-1 prefix.
+	G.SlashCmdList.CPEQ('extra auto')
+	G.SlashCmdList.CPEQ('spell 12345')
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'Y1: spell press-1 carries the [extrabar] branch')
+	check(T.button.attrs.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
+		'Y1: spell press-2 is unchanged')
+
+	-- Invalid value is ignored, usage printed.
+	G.SlashCmdList.CPEQ('extra bogus')
+	check(db.extra == 'auto', 'Y1: invalid extra value ignored')
+	check((T.prints[#T.prints] or ''):find('usage: /cpeq extra auto|on|off', 1, true) ~= nil,
+		'Y1: invalid extra prints usage')
+
+	-- Changing macrotext is insecure: defer in combat, apply on regen.
+	T.combat = true
+	G.SlashCmdList.CPEQ('extra on')
+	check(db.extra == 'on' and M.IsPending(), 'Y1: in-combat extra change defers')
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'Y1: no secure attribute write while in combat')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T.button.attrs.macroSpell1 == EXTRA_ON .. '/cast Fake AoE Spell'
+		and not M.IsPending(),
+		'Y1: regen applies the deferred extra mode')
+end
+
+-- Y2: PAD4 override ownership and /cpeq bind on|off --------------------------
+do
+	local T, M = loadMod({ noEqb = true })
+	check(M.GetDB().bind == true, 'Y2: binding enabled by default')
+	G.SlashCmdList.CPEQ('status')
+	check((T.prints[#T.prints] or ''):find('binding=PAD4', 1, true) ~= nil,
+		'Y2: status reports binding=PAD4')
+
+	local bindCount = #T.bindings
+	G.SlashCmdList.CPEQ('bind off')
+	check(M.GetDB().bind == false, 'Y2: /cpeq bind off persists false')
+	check(T.clearBindings >= 2, 'Y2: bind off clears our overrides')
+	check(#T.bindings == bindCount, 'Y2: bind off adds no new PAD4 override')
+	G.SlashCmdList.CPEQ('status')
+	check((T.prints[#T.prints] or ''):find('binding=off', 1, true) ~= nil,
+		'Y2: status reports binding=off')
+
+	G.SlashCmdList.CPEQ('bind on')
+	check(M.GetDB().bind == true, 'Y2: /cpeq bind on persists true')
+	local last = T.bindings[#T.bindings]
+	check(last and last.key == 'PAD4' and last.button == 'CPEQButton',
+		'Y2: bind on re-adds the PAD4 override only')
+
+	G.SlashCmdList.CPEQ('bind bogus')
+	check((T.prints[#T.prints] or ''):find('usage: /cpeq bind on|off', 1, true) ~= nil,
+		'Y2: invalid bind prints usage')
+
+	-- In combat the override cannot be touched; defer to regen.
+	local clears = T.clearBindings
+	T.combat = true
+	G.SlashCmdList.CPEQ('bind off')
+	check(M.GetDB().bind == false and M.IsPending() and T.clearBindings == clears,
+		'Y2: in-combat bind change defers without touching the override')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T.clearBindings > clears, 'Y2: regen applies the bind change')
+end
+
+-- Y3: /cpeq primary command and both legacy aliases share one handler --------
+do
+	local T, M = loadMod()
+	check(G.SlashCmdList.CPEQ == G.SlashCmdList.CPSMART,
+		'Y3: CPEQ and CPSMART slash keys share the handler')
+	for _, key in ipairs({ 'CPEQ', 'CPSMART' }) do
+		G.SlashCmdList[key]('status')
+		check((T.prints[#T.prints] or ''):find('CPEQ:', 1, true) ~= nil,
+			'Y3: ' .. key .. ' runs the shared handler')
+	end
+	check(G.SLASH_CPEQ1 == '/cpeq' and G.SLASH_CPSMART1 == '/cpsmart'
+		and G.SLASH_CPSMART2 == '/cpsb', 'Y3: all three slash strings registered')
+end
+
+-- Y4: ExtraQuestButton is optional; quest log only works without it ---------
+do
+	local T, M = loadMod({ noEqb = true })
+	check(M.GetItemSource() == 'fallback', 'Y4: absent EQB reports fallback source')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraActionButton1',
+		'Y4: absent EQB uses the native ExtraActionButton1 fallback')
+	check(T.button.attrs.macroItem1:find('/click ExtraQuestButton', 1, true) == nil,
+		'Y4: absent EQB never references the third-party button')
+	G.SlashCmdList.CPEQ('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('extraQuestButton=absent', 1, true) ~= nil,
+		'Y4: status reports extraQuestButton=absent')
+	check(s:find('itemSource=fallback', 1, true) ~= nil
+		and s:find('item=none', 1, true) ~= nil,
+		'Y4: status reports itemSource=fallback and item=none')
+
+	local T2, M2 = loadMod({
+		noEqb = true,
+		questModern = { ids = { 77 }, items = { [77] = { 'item:556677' } } },
+	})
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:556677',
+		'Y4: quest log alone resolves the item without EQB')
+	check(M2.GetItemSource() == 'questlog', 'Y4: source is questlog')
+	G.SlashCmdList.CPEQ('status')
+	check((T2.prints[#T2.prints] or ''):find('item=item:556677', 1, true) ~= nil,
+		'Y4: status prints the quest-log item')
+end
+
+-- Y5: SavedVariables migration from CPSEBDB to CPEQDB -----------------------
+do
+	local legacy = { mode = 'spell', anchor = 'cursor',
+		spell = { id = 12345, name = 'Fake AoE Spell' } }
+	local T, M = loadMod({ legacyDB = legacy, eqbItem = 'item:900' })
+	check(M.GetDB() == legacy, 'Y5: legacy CPSEBDB table inherited')
+	check(rawget(_G, 'CPEQDB') == legacy, 'Y5: CPEQDB points at the legacy table')
+	check(rawget(_G, 'CPSEBDB') == nil, 'Y5: old CPSEBDB global cleared')
+	check(M.GetDB().mode == 'spell', 'Y5: inherited mode preserved')
+	check(T.button.attrs.macroSpell2
+		== '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
+		'Y5: inherited spell re-stamped')
+end
+
+-- Z1: icon overlay slot discovery via ConsolePort bindings -------------------
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		eqbItem = 'item:98765',
+	})
+	local slot, src, tex = M.GetIconState()
+	check(slot == 'ConsolePortGamepadBar1Slot4',
+		'Z1: PAD4 binding resolves to ConsolePortGamepadBar1Slot4')
+	check(src == 'item' and tex == 134400,
+		'Z1: item icon source + fixed stub texture')
+	check(T.lastItemIconID == 98765, 'Z1: GetItemIcon called with the item id')
+	check(T.iconOverlay ~= nil and T.iconOverlay._shown == true,
+		'Z1: overlay created and shown')
+	check(T.iconOverlay and T.iconOverlay.point
+		and T.iconOverlay.point[1] == 'CENTER'
+		and T.iconOverlay.point[2] == G.ConsolePortGamepadBar1Slot4,
+		'Z1: overlay anchored to the discovered slot')
+	check(T.iconOverlay.fontStrings and T.iconOverlay.fontStrings[1].text == 'Y',
+		'Z1: key hint text is Y')
+	G.SlashCmdList.CPEQ('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('iconSlot=ConsolePortGamepadBar1Slot4', 1, true) ~= nil,
+		'Z1: status prints iconSlot')
+	check(s:find('iconSource=item', 1, true) ~= nil
+		and s:find('iconTexture=134400', 1, true) ~= nil,
+		'Z1: status prints iconSource + iconTexture')
+end
+
+-- Z2: slot discovery failure draws nothing and reports missing --------------
+do
+	local T, M = loadMod({ noEqb = true })
+	check(T.iconOverlay == nil, 'Z2: no overlay when the slot cannot be found')
+	local slot, src, tex = M.GetIconState()
+	check(slot == nil and src == 'none' and tex == nil,
+		'Z2: icon state degrades to missing/none')
+	G.SlashCmdList.CPEQ('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('iconSlot=missing', 1, true) ~= nil
+		and s:find('iconSource=none', 1, true) ~= nil
+		and s:find('iconTexture=none', 1, true) ~= nil,
+		'Z2: status reports iconSlot=missing / iconSource=none')
+end
+
+-- Z3: known-name fallback when ConsolePort bindings are unavailable ---------
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar2Slot4',
+		dbSeed = { mode = 'spell', anchor = 'cursor',
+			spell = { id = 12345, name = 'Fake AoE Spell' } },
+		spellTexture = 777888,
+	})
+	local slot, src, tex = M.GetIconState()
+	check(slot == 'ConsolePortGamepadBar2Slot4',
+		'Z3: fallback candidate ConsolePortGamepadBar2Slot4 found')
+	check(src == 'spell' and tex == 777888,
+		'Z3: spell icon source uses the spell texture')
+	check(T.iconOverlay.textures[1].path == 777888,
+		'Z3: overlay texture set to the spell texture')
+end
+
+-- Z4: extra-action icon takes priority while ExtraActionButton1 is shown ----
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		extraFrame = true, extraShown = true, extraTexture = 555666,
+		eqbItem = 'item:444',
+	})
+	local slot, src, tex = M.GetIconState()
+	check(src == 'extra' and tex == 555666,
+		'Z4: auto + shown extra bar -> extra icon')
+	G.SlashCmdList.CPEQ('extra off')
+	local _, src2 = M.GetIconState()
+	check(src2 == 'item', 'Z4: extra off falls back to the item icon')
+	G.SlashCmdList.CPEQ('extra on')
+	local _, src3 = M.GetIconState()
+	check(src3 == 'extra', 'Z4: extra on keeps the extra icon')
+
+	local T2, M2 = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		extraFrame = true, extraShown = false, extraTexture = 555666,
+		eqbItem = 'item:444',
+	})
+	G.SlashCmdList.CPEQ('extra auto')
+	local _, src4 = M2.GetIconState()
+	check(src4 == 'item', 'Z4: auto + hidden extra bar -> item icon')
+end
+
+-- Z5: overlay tooltip uses the shared Blizzard GameTooltip ------------------
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		eqbItem = 'item:98765',
+	})
+	local o = T.iconOverlay
+	check(o and type(o._scripts.OnEnter) == 'function'
+		and type(o._scripts.OnLeave) == 'function',
+		'Z5: OnEnter/OnLeave installed')
+	o._scripts.OnEnter(o)
+	check(G.GameTooltip.owner == o and G.GameTooltip.anchor == 'ANCHOR_RIGHT',
+		'Z5: tooltip owner is the overlay, ANCHOR_RIGHT')
+	check(G.GameTooltip.itemID == 98765, 'Z5: item tooltip via SetItemByID')
+	o._scripts.OnLeave()
+	check(G.GameTooltip.hidden == 1, 'Z5: OnLeave hides the shared tooltip')
+
+	local T2, M2 = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		dbSeed = { mode = 'spell', anchor = 'cursor',
+			spell = { id = 12345, name = 'Fake AoE Spell' } },
+	})
+	local o2 = T2.iconOverlay
+	o2._scripts.OnEnter(o2)
+	check(G.GameTooltip.spellID == 12345, 'Z5: spell tooltip via SetSpellByID')
+end
+
+-- Z6: /cpeq icon on|off toggles and persists --------------------------------
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		eqbItem = 'item:321',
+	})
+	G.SlashCmdList.CPEQ('icon off')
+	check(M.GetDB().icon == false, 'Z6: icon off persists false')
+	check(T.iconOverlay._shown == false, 'Z6: icon off hides the overlay')
+	G.SlashCmdList.CPEQ('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('icon=off', 1, true) ~= nil
+		and s:find('iconSource=none', 1, true) ~= nil,
+		'Z6: status reports icon=off')
+	G.SlashCmdList.CPEQ('icon on')
+	check(M.GetDB().icon == true and T.iconOverlay._shown == true,
+		'Z6: icon on shows the overlay again')
+	check(M.GetIconState() == 'ConsolePortGamepadBar1Slot4',
+		'Z6: slot still resolvable after toggle')
+	G.SlashCmdList.CPEQ('icon bogus')
+	check((T.prints[#T.prints] or ''):find('usage: /cpeq icon on|off', 1, true) ~= nil,
+		'Z6: invalid icon value prints usage')
+end
+
+-- Z7: icon refresh on ACTIONBAR_UPDATE_STATE / SPELLS_CHANGED ---------------
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		dbSeed = { mode = 'spell', anchor = 'cursor',
+			spell = { id = 12345, name = 'Fake AoE Spell' } },
+		spellTexture = 111,
+	})
+	check(T.iconOverlay.textures[1].path == 111, 'Z7: initial spell texture 111')
+	G.C_Spell.GetSpellTexture = function() return 222 end
+	T.fireEvent('ACTIONBAR_UPDATE_STATE')
+	check(T.iconOverlay.textures[1].path == 222,
+		'Z7: ACTIONBAR_UPDATE_STATE refreshes the icon')
+	G.C_Spell.GetSpellTexture = function() return 333 end
+	T.fireEvent('SPELLS_CHANGED')
+	check(T.iconOverlay.textures[1].path == 333,
+		'Z7: SPELLS_CHANGED refreshes the icon')
+end
+
+-- Z8: in-combat icon refresh defers to PLAYER_REGEN_ENABLED -----------------
+do
+	local T, M = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		eqbItem = 'item:123',
+	})
+	check(T.iconOverlay ~= nil, 'Z8: overlay exists before combat')
+	local pathBefore = T.iconOverlay.textures[1].path
+	G.GetItemIcon = function() return 999 end
+	T.combat = true
+	T.fireEvent('ACTIONBAR_UPDATE_STATE')
+	check(T.iconOverlay.textures[1].path == pathBefore and M.IsPending(),
+		'Z8: in-combat icon refresh deferred')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T.iconOverlay.textures[1].path == 999,
+		'Z8: regen applies the pending icon refresh')
 end
 
 local totalForbidden = 0
