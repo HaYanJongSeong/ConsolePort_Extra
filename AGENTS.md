@@ -62,6 +62,6 @@ Source comments are Korean with English identifiers. Commit messages are English
 
 ## Deploy script
 
- runs the syntax check, runs the luajit tests, rotates the
-hidden backups, copies the runtime files plus , and verifies sha256.
- skips the test gate. Override the target with .
+`scripts/deploy.sh` runs the syntax check, runs the luajit tests, rotates the
+hidden backups, copies the runtime files plus `assets/`, and verifies sha256.
+`--force` skips the test gate. Override the target with `WOW_ADDONS`.
