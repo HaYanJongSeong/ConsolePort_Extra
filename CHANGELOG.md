@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.6.0 - 2026-11-29 (press-1 cast mode: soft / aim)
+
+- New `/cpsmart castmode soft|aim`, persisted as `CPEQDB.castmode`, default
+  `soft`.
+- `soft` (default): the first Y press now auto-casts at the current manual
+  target when it is hostile/alive, otherwise at the game's soft target, then at
+  the soft interact target, and finally falls through to a bare `/cast <spell>`.
+  The bare line makes the game enter its own targeting mode, so a ground-targeted
+  spell that rejects `@softenemy` keeps working; press 2 still confirms at the
+  crosshair.
+  - Order: `[@target,harm,exists,nodead]`, `[@softenemy,exists,harm,nodead]`,
+    `[@softinteract,exists]`, bare cast.
+  - The manual target line is first and is skipped when the target is friendly
+    or not harmful, so an existing manual target is never cleared or replaced.
+  - No `/target`, `/cleartarget`, `/targetenemy` or `/startattack` is emitted.
+  - Item mode uses the same four-line order with `/use`; the `/click`
+    fallbacks for `ExtraQuestButton` / `ExtraActionButton1` are unchanged.
+- `aim`: previous behavior; press 1 only starts targeting.
+- Press 2 is unchanged in both modes: `/stopspelltarget` + `[@cursor]` (or
+  `[@target]` when the anchor is set to target).
+- `/cpsmart status` adds `castmode=`, `target exists=`, `target hostile=`,
+  `softenemy exists=` and a first-line `macro1=` summary.
+- Tooltip / crosshair release logic is untouched.
+- Tests: `passed=470 failed=0 scenarios=86`, including soft/aim macro text,
+  `@target`-first order, absence of target-changing verbs, item-mode parity,
+  status fields and cast-mode persistence.
+- In-game verification pending: whether a ground-targeted spell actually accepts
+  `@softenemy` is unverified; if it does not, the bare `/cast` fallback runs the
+  normal aiming flow.
+
 ## 2026-11-29 (rename + shared crosshair)
 
 - Rename the addon to `ConsolePort_SmartExtraButton`: folder, files

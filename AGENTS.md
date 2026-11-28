@@ -32,8 +32,15 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
 - The button registers `LeftButtonUp` only (no down/up double click) and stays
   `Enable()`d + `Show()`n; a hidden protected button is not a reliable override
   click target, so it is never hidden behind `SetAlpha(0)`.
-- Press 1: `/cast` (or `/use`) with no target, so targeting starts. Press 2:
-  `/stopspelltarget` then `/cast [@cursor] <spell>` (default) or `[@target]`.
+- Press 1 cast mode (`db.castmode`, default `soft`): `soft` auto-casts at the
+  manual hostile target, then the soft enemy target, then the soft interact
+  target, then a bare `/cast` that enters the game's own targeting mode. The
+  manual target line is first and skipped when the target is not harmful, so a
+  manual (RT) target is never cleared or replaced. No `/target`/`/cleartarget`/
+  `/targetenemy`/`/startattack`. `aim` keeps the old single-line targeting start.
+  Press 2 is unchanged (`/stopspelltarget` + `[@cursor]`, or `[@target]`).
+  Switch with `/cpsmart castmode soft|aim`; changing it re-stamps `macro1`, so
+  it is out of combat only (in combat: persist + `pending`).
 - Press 1 also carries the secure `[extrabar]` branch (`/click [extrabar]
   ExtraActionButton1` + `/stopmacro [extrabar]`) when `db.extra='auto'`, so the
   native extra action still fires in and out of combat.
@@ -105,6 +112,9 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
   Everything else is read only. `ConsolePortSettings` and the CPAPI are not used.
   The only ConsolePort call is the read-only `ConsolePort:GetCurrentBindings()`
   used to find the icon slot.
+- Press-1 `soft` mode must never emit a target-changing command. `[@target,harm,
+  exists,nodead]` is skipped (not the target cleared) when the manual target is
+  friendly/non-harmful.
 - Never write `CPSEBDB`; on first load it is inherited into `CPEQDB` and the old
   global is dropped.
 - Icons: `[extrabar]` decides the extra branch; `IsShown()` is display-only.
@@ -131,6 +141,9 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
   four lines before changing the theory.
 - The shared-crosshair handoff with `ConsolePort_SoftTip`, including the late
   load order path, is unverified in game.
+- Whether a ground-targeted spell accepts `@softenemy` is unverified in game. The
+  `soft` macro ends with a bare `/cast` so a rejection falls back to normal
+  aiming, but confirm the actual behavior in game before claiming auto-cast.
 - A leftover `AddOns/ConsolePort_ExtraQuestButton/` install folder loads a
   second copy. The deploy script reports it and never deletes it; removal needs
   explicit user approval.

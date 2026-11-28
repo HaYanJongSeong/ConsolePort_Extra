@@ -54,6 +54,7 @@ local GLOBALS_TO_CLEAR = {
 	'CPSoftTip', 'CPSoftTipFrame',
 	-- Crosshair (merged child addon) host globals.
 	'UnitExists', 'UnitGUID', 'UnitReaction', 'UnitIsGameObject', 'GetScreenHeight',
+	'UnitCanAttack', 'UnitIsEnemy',
 	-- Icon overlay host globals.
 	'GameTooltip', 'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
 	'GetSpellTexture', 'C_Item',
@@ -63,6 +64,21 @@ local GLOBALS_TO_CLEAR = {
 -- Press-1 ExtraActionButton1 branch baked into item/spell macro1 (db.extra=auto).
 local EXTRA_AUTO = '/click [extrabar] ExtraActionButton1\n/stopmacro [extrabar]\n'
 local EXTRA_ON = '/click ExtraActionButton1\n/stopmacro\n'
+
+-- Press-1 body for castmode='soft' (the default): the manual hostile target
+-- first, then the soft target, then soft interact, then a bare cast that lets
+-- the game enter its own targeting mode. No target-changing verb is included.
+local function softBody(verb, subject)
+	return table.concat({
+		verb .. ' [@target,harm,exists,nodead] ' .. subject,
+		verb .. ' [@softenemy,exists,harm,nodead] ' .. subject,
+		verb .. ' [@softinteract,exists] ' .. subject,
+		verb .. ' ' .. subject,
+	}, '\n')
+end
+local function useSoft(subject) return softBody('/use', subject) end
+local function castSoft(subject) return softBody('/cast', subject) end
+local function aimBody(verb, subject) return verb .. ' ' .. subject end
 
 
 local SPELL_NAME_MAP = {
@@ -321,6 +337,11 @@ local function loadMod(opts)
 	G.UnitIsGameObject = function(target)
 		return (opts.objects and opts.objects[target]) or false
 	end
+	-- Harm check used by /cpsmart status (target hostile=...).
+	G.UnitCanAttack = function(_, target)
+		local u = opts.units and opts.units[target]
+		return (u and u.hostile) or false
+	end
 
 	-- Spell lookup stubs (ID -> fake name; name -> fake id).
 	local lookup = opts.spellNameLookup or nameFor
@@ -524,7 +545,7 @@ end
 do
 	local T = loadMod({ eqbItem = 'item:987654' , dbSeed = { anchor = 'cursor' } })
 	local a = T.button.attrs
-	check(a.macroItem1 == EXTRA_AUTO .. '/use item:987654',
+	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:987654'),
 		'B: macroItem1 = [extrabar] branch + /use item:987654')
 	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:987654',
 		'B: macroItem2 = /stopspelltarget + /use [@cursor] at crosshair')
@@ -561,7 +582,7 @@ do
 	check(db.spell and db.spell.id == 12345 and db.spell.name == 'Fake AoE Spell',
 		'D: db.spell = {id=12345, name=Fake AoE Spell}')
 	local a = T.button.attrs
-	check(a.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+	check(a.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
 		'D: macroSpell1 = [extrabar] branch + /cast <name>')
 	check(a.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'D: macroSpell2 = /stopspelltarget + /cast [@cursor] <name>')
@@ -573,7 +594,7 @@ do
 	local T, M = loadMod()
 	G.SlashCmdList.CPSMART('spell Second Spell')
 	check(M.GetDB().spell.name == 'Second Spell', 'E: name input resolves to name')
-	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Second Spell',
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Second Spell'),
 		'E: name input stamps /cast with the given name')
 end
 
@@ -582,14 +603,14 @@ do
 	local T = loadMod({ eqbItem = 'item:111' , dbSeed = { anchor = 'cursor' } })
 	local b = T.button
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/use item:111', 'F: click1 applies macroItem1')
+	check(b.attrs.macrotext == EXTRA_AUTO .. useSoft('item:111'), 'F: click1 applies macroItem1')
 	check(b.attrs.step == 2, 'F: click1 advances step to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/use [@cursor] item:111',
 		'F: click2 applies macroItem2 (auto-cast at crosshair)')
 	check(b.attrs.step == 1, 'F: click2 wraps step to 1')
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/use item:111', 'F: click3 applies macroItem1 again')
+	check(b.attrs.macrotext == EXTRA_AUTO .. useSoft('item:111'), 'F: click3 applies macroItem1 again')
 	check(b.attrs.step == 2, 'F: click3 advances step to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/use [@cursor] item:111'
@@ -602,7 +623,7 @@ do
 	G.SlashCmdList.CPSMART('spell 12345')
 	local b = T.button
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Fake AoE Spell',
+	check(b.attrs.macrotext == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
 		'G: click1 applies macroSpell1')
 	check(b.attrs.step == 2, 'G: click1 advances step to 2')
 	b:Click()
@@ -610,7 +631,7 @@ do
 		'G: click2 applies macroSpell2 (auto-cast at crosshair)')
 	check(b.attrs.step == 1, 'G: click2 wraps step to 1')
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Fake AoE Spell' and b.attrs.step == 2,
+	check(b.attrs.macrotext == EXTRA_AUTO .. castSoft('Fake AoE Spell') and b.attrs.step == 2,
 		'G: click3 applies macroSpell1 and advances to 2')
 	b:Click()
 	check(b.attrs.macrotext == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell'
@@ -623,17 +644,17 @@ do
 	G.SlashCmdList.CPSMART('spell 12345')
 	local b = T.button
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Fake AoE Spell',
+	check(b.attrs.macrotext == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
 		'H: spell mode before switch')
 	G.SlashCmdList.CPSMART('item')
 	check(M.GetDB().mode == 'item' and b.attrs.mode == 'item' and b.attrs.step == 1,
 		'H: /cpsmart item switches mode + resets step')
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/use item:222',
+	check(b.attrs.macrotext == EXTRA_AUTO .. useSoft('item:222'),
 		'H: click after switch uses item macro')
 	G.SlashCmdList.CPSMART('spell 67890')
 	b:Click()
-	check(b.attrs.macrotext == EXTRA_AUTO .. '/cast Second Spell',
+	check(b.attrs.macrotext == EXTRA_AUTO .. castSoft('Second Spell'),
 		'H: switch back to spell works')
 end
 
@@ -674,7 +695,7 @@ do
 	check(T.button ~= nil and T.header ~= nil, 'J: button + header created on regen')
 	check(T.button.attrs.type == 'macro' and T.button.attrs.step == 1,
 		'J: deferred button stamped type=macro, step=1')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:12345',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
 		'J: deferred item macro re-stamped on regen')
 	check(#T.wrappedList == 1, 'J: exactly one wrap after regen (no double-wrapping)')
 	check(#T.bindings >= 1 and T.bindings[#T.bindings].key == 'PAD4',
@@ -686,10 +707,10 @@ end
 -- K: setting change events re-stamp item macros ------------------------------
 do
 	local T = loadMod({ eqbItem = 'item:AAA' , dbSeed = { anchor = 'cursor' } })
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:AAA', 'K: initial item = item:AAA')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:AAA'), 'K: initial item = item:AAA')
 	T.eqb.attrs.item = 'item:BBB'
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:BBB',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:BBB'),
 		'K: QUEST_LOG_UPDATE re-stamps from changed ExtraQuestButton item')
 	check(T.button.attrs.macroItem2 == '/stopspelltarget\n/use [@cursor] item:BBB',
 		'K: QUEST_LOG_UPDATE re-stamps [@cursor] macro too')
@@ -823,7 +844,7 @@ do
 		},
 	})
 	local a = T.button.attrs
-	check(a.macroItem1 == EXTRA_AUTO .. '/use item:556677',
+	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:556677'),
 		'P: C_QuestLog item link discovered without ExtraQuestButton')
 	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:556677',
 		'P: C_QuestLog item stamps [@cursor] macro')
@@ -845,7 +866,7 @@ do
 			{ '|Hitem:777888:0|h[Classic Quest Item]|h' },
 		} },
 	})
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:777888',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:777888'),
 		'Q: classic GetQuestLogSpecialItemInfo item link discovered')
 	check((T.questCalls.classicInfo or 0) >= 2,
 		'Q: classic signature iterated quest log indices')
@@ -857,7 +878,7 @@ do
 			{ 88888, 'numeric item id' },
 		} },
 	})
-	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:88888',
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:88888'),
 		'Q: numeric item return used directly')
 end
 
@@ -872,7 +893,7 @@ do
 			{ 'item:123456' },
 		} },
 	})
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:123456',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:123456'),
 		'Q2: secret value ignored, next valid item chosen')
 end
 
@@ -915,7 +936,7 @@ do
 		noEqb = true,
 		questModern = { ids = { 5 }, items = { [5] = { 'item:50505' } } },
 	})
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:50505',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:50505'),
 		'S: initial item from our own quest-log scan')
 	check(M.GetItemSource() == 'questlog',
 		'S: quest-log scan wins when present')
@@ -925,10 +946,10 @@ do
 	G.ExtraQuestButton = eqb
 
 	T.fireEvent('ADDON_LOADED', 'SomeOtherAddon')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:50505',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:50505'),
 		'S: unrelated ADDON_LOADED is ignored')
 	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:50505',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:50505'),
 		'S: quest-log item still has priority after EQB loads')
 	G.SlashCmdList.CPSMART('status')
 	check((T.prints[#T.prints] or ''):find('extraQuestButton=loaded', 1, true) ~= nil,
@@ -937,18 +958,18 @@ do
 	-- Empty quest log now: fall through to ExtraQuestButton's item attribute.
 	G.C_QuestLog.GetNumQuestLogEntries = function() return 0 end
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:60606'
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:60606')
 		and M.GetItemSource() == 'eqb',
 		'S: EQB item used when the quest log has none')
 
 	T.combat = true
 	eqb.attrs.item = 'item:70707'
 	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:60606' and M.IsPending(),
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:60606') and M.IsPending(),
 		'S: in-combat addon load defers and sets pending')
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:70707' and not M.IsPending(),
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:70707') and not M.IsPending(),
 		'S: deferred refresh applies on PLAYER_REGEN_ENABLED')
 end
 
@@ -1440,7 +1461,7 @@ do
 	local db = M.GetDB()
 	check(db.extra == 'auto', 'Y1: default extra mode is auto')
 	local a = T.button.attrs
-	check(a.macroItem1 == EXTRA_AUTO .. '/use item:12345',
+	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
 		'Y1: auto press-1 carries the [extrabar] branch')
 	check(a.macroItem1:find('/click [extrabar] ExtraActionButton1', 1, true) ~= nil
 		and a.macroItem1:find('/stopmacro [extrabar]', 1, true) ~= nil,
@@ -1450,14 +1471,14 @@ do
 
 	G.SlashCmdList.CPEQ('extra on')
 	check(db.extra == 'on', 'Y1: /cpeq extra on persists')
-	check(T.button.attrs.macroItem1 == EXTRA_ON .. '/use item:12345',
+	check(T.button.attrs.macroItem1 == EXTRA_ON .. useSoft('item:12345'),
 		'Y1: on press-1 clicks ExtraActionButton1 unconditionally then stops')
 	check(T.button.attrs.macroItem1:find('[extrabar]', 1, true) == nil,
 		'Y1: on mode has no conditional')
 
 	G.SlashCmdList.CPEQ('extra off')
 	check(db.extra == 'off', 'Y1: /cpeq extra off persists')
-	check(T.button.attrs.macroItem1 == '/use item:12345',
+	check(T.button.attrs.macroItem1 == useSoft('item:12345'),
 		'Y1: off press-1 is the plain targeting command')
 	check(T.button.attrs.macroItem1:find('ExtraActionButton1', 1, true) == nil,
 		'Y1: off mode has no extra-action branch')
@@ -1465,7 +1486,7 @@ do
 	-- Spell mode gets the same press-1 prefix.
 	G.SlashCmdList.CPEQ('extra auto')
 	G.SlashCmdList.CPEQ('spell 12345')
-	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
 		'Y1: spell press-1 carries the [extrabar] branch')
 	check(T.button.attrs.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'Y1: spell press-2 is unchanged')
@@ -1480,11 +1501,11 @@ do
 	T.combat = true
 	G.SlashCmdList.CPEQ('extra on')
 	check(db.extra == 'on' and M.IsPending(), 'Y1: in-combat extra change defers')
-	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
 		'Y1: no secure attribute write while in combat')
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T.button.attrs.macroSpell1 == EXTRA_ON .. '/cast Fake AoE Spell'
+	check(T.button.attrs.macroSpell1 == EXTRA_ON .. castSoft('Fake AoE Spell')
 		and not M.IsPending(),
 		'Y1: regen applies the deferred extra mode')
 end
@@ -1562,7 +1583,7 @@ do
 		noEqb = true,
 		questModern = { ids = { 77 }, items = { [77] = { 'item:556677' } } },
 	})
-	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:556677',
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:556677'),
 		'Y4: quest log alone resolves the item without EQB')
 	check(M2.GetItemSource() == 'questlog', 'Y4: source is questlog')
 	G.SlashCmdList.CPEQ('status')
@@ -2046,6 +2067,128 @@ do
 	local ok, s = pcall(T.M.BindingDiag)
 	check(ok and type(s) == 'string' and s:find('action=none', 1, true) ~= nil,
 		'AB9: missing GetBindingAction degrades to action=none')
+end
+
+
+-- AC: press-1 castmode soft (default) / aim --------------------------------
+do
+	local T, M = loadMod({ eqbItem = 'item:12345' })
+	local db = M.GetDB()
+	check(db.castmode == 'soft', 'AC: default castmode is soft')
+	check(M.Version == '0.6.0', 'AC: version is 0.6.0')
+	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
+		'AC: cast mode handles exposed')
+
+	-- item mode, soft: exact four-line order with the manual target first.
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
+		'AC: soft item macro1 uses target/softenemy/softinteract/bare order')
+	local m1 = T.button.attrs.macroItem1
+	local iTarget = m1:find('/use [@target,harm,exists,nodead] item:12345', 1, true)
+	local iSoft = m1:find('/use [@softenemy,exists,harm,nodead] item:12345', 1, true)
+	local iInteract = m1:find('/use [@softinteract,exists] item:12345', 1, true)
+	check(iTarget and iSoft and iInteract and iTarget < iSoft and iSoft < iInteract,
+		'AC: soft order target < softenemy < softinteract')
+	check(m1:sub(-#'/use item:12345') == '/use item:12345',
+		'AC: soft item macro1 ends with the bare /use fallback')
+	for _, verb in ipairs({ '/target', '/cleartarget', '/targetenemy', '/startattack' }) do
+		check(m1:find(verb, 1, true) == nil, 'AC: soft macro1 never emits ' .. verb)
+	end
+	check(T.button.attrs.macroItem2 == '/stopspelltarget\n/use [@cursor] item:12345',
+		'AC: soft mode press 2 still confirms at the crosshair')
+
+	-- spell mode, soft
+	G.SlashCmdList.CPSMART('spell 12345')
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
+		'AC: soft spell macro1 uses the same condition order')
+	check(T.button.attrs.macroSpell1:find(
+			'/cast [@softenemy,exists,harm,nodead] Fake AoE Spell', 1, true) ~= nil
+		and T.button.attrs.macroSpell1:find(
+			'/cast [@softinteract,exists] Fake AoE Spell', 1, true) ~= nil,
+		'AC: soft spell macro1 carries softenemy + softinteract')
+	check(T.button.attrs.macroSpell1:find(
+			'/cast [@target,harm,exists,nodead] Fake AoE Spell', 1, true) ~= nil,
+		'AC: manual hostile target line is first for spells')
+	check(T.button.attrs.macroSpell1:sub(-#'/cast Fake AoE Spell') == '/cast Fake AoE Spell',
+		'AC: soft spell falls back to a bare cast (game aiming mode)')
+	check(T.button.attrs.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
+		'AC: soft mode press 2 = [@cursor]')
+
+	-- status fields
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('castmode=soft', 1, true) ~= nil, 'AC: status prints castmode=soft')
+	check(s:find('target exists=', 1, true) ~= nil
+		and s:find('target hostile=', 1, true) ~= nil,
+		'AC: status prints target exists/hostile')
+	check(s:find('softenemy exists=', 1, true) ~= nil,
+		'AC: status prints softenemy exists')
+	check(s:find('macro1=/click [extrabar] ExtraActionButton1', 1, true) ~= nil,
+		'AC: status prints the first macro1 line')
+
+	-- aim mode: single-line press 1, persisted in our own CPEQDB.
+	G.SlashCmdList.CPSMART('castmode aim')
+	check(db.castmode == 'aim', 'AC: castmode aim persists in CPEQDB')
+	check((T.prints[#T.prints] or ''):find('castmode -> aim', 1, true) ~= nil,
+		'AC: slash prints the new cast mode')
+	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'AC: aim spell macro1 is the single targeting-start line')
+	check(T.button.attrs.macroSpell1:find('@', 1, true) == nil,
+		'AC: aim macro1 has no unit/soft condition')
+	check(T.button.attrs.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
+		'AC: aim press 2 is still [@cursor]')
+	G.SlashCmdList.CPSMART('item')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:12345',
+		'AC: aim item macro1 is the single /use line')
+	check(T.button.attrs.macroItem2 == '/stopspelltarget\n/use [@cursor] item:12345',
+		'AC: aim item press 2 is still [@cursor]')
+	G.SlashCmdList.CPSMART('status')
+	check((T.prints[#T.prints] or ''):find('castmode=aim', 1, true) ~= nil,
+		'AC: status reports castmode=aim')
+	G.SlashCmdList.CPSMART('castmode bogus')
+	check(db.castmode == 'aim', 'AC: invalid castmode value ignored')
+
+	-- persisted cast mode is honoured at load
+	local T2, M2 = loadMod({ dbSeed = { mode = 'spell', castmode = 'aim',
+		spell = { id = 12345, name = 'Fake AoE Spell' } } })
+	check(M2.GetDB().castmode == 'aim', 'AC: persisted aim restored')
+	check(T2.button.attrs.macroSpell1 == EXTRA_AUTO .. '/cast Fake AoE Spell',
+		'AC: persisted aim stamps the single line at load')
+
+	-- an invalid persisted value normalizes to soft
+	local T3, M3 = loadMod({ dbSeed = { mode = 'item', castmode = 'bogus' },
+		eqbItem = 'item:12345' })
+	check(M3.GetDB().castmode == 'soft', 'AC: invalid persisted castmode -> soft')
+	check(T3.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
+		'AC: normalized soft stamps the four-line item macro')
+
+	-- in-combat change defers secure writes
+	T3.combat = true
+	check(M3.SetCastMode('aim') == 'aim' and M3.IsPending(),
+		'AC: in-combat castmode change persists + sets pending')
+	check(T3.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
+		'AC: in-combat change does not write secure attributes')
+	T3.combat = false
+	T3.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T3.button.attrs.macroItem1 == EXTRA_AUTO .. '/use item:12345',
+		'AC: regen re-stamps the deferred aim macro')
+end
+
+-- AD: status reports the live target / soft-target probes -------------------
+do
+	local T, M = loadMod({
+		eqbItem = 'item:1',
+		units = { target = { exists = true, hostile = true },
+			softenemy = { exists = true } },
+	})
+	check(M.GetDB().castmode == 'soft', 'AD: fresh load defaults to soft')
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('target exists=yes', 1, true) ~= nil,
+		'AD: status reports target exists=yes')
+	check(s:find('target hostile=yes', 1, true) ~= nil,
+		'AD: status reports target hostile=yes')
+	check(s:find('softenemy exists=yes', 1, true) ~= nil,
+		'AD: status reports softenemy exists=yes')
 end
 
 

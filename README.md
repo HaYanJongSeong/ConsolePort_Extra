@@ -51,13 +51,14 @@ CPEQ bind: hint=<판정 힌트>
 /cpsmart spell <이름|ID>  사용할 AoE 주문 지정 (예: /cpsmart spell 12345)
 /cpsmart item             퀘스트 아이템 모드로 전환
 /cpsmart reset            두 단계 시퀀스를 1단계로 되돌림
-/cpsmart status           모드/주문/아이템/바인딩/앵커/기타행동/아이콘/십자선 상태 출력
+/cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 상태 출력
 /cpsmart diag             커서/십자선 진단 전체 출력 (읽기 전용)
 /cpsmart cursor           /cpsmart diag 와 동일 (진단 전용, 앵커를 바꾸지 않음)
 /cpsmart cvars            두 타게팅 CVar 의 현재값/목표값/기록 여부 출력 (읽기 전용)
 /cpsmart anchor cursor    두 번째 누름을 [@cursor] 에 시전 (기본값)
 /cpsmart anchor target    두 번째 누름을 [@target] 에 시전 (수동 폴백)
 /cpsmart target           /cpsmart anchor target 의 짧은 별칭
+/cpsmart castmode soft|aim  1번 누름 방식 (기본 soft, 아래 참고)
 /cpsmart extra auto|on|off  기타행동 분기 (기본 auto, 아래 참고)
 /cpsmart bind pad4|alt|off 키 오버라이드 모드 (기본 pad4, 아래 참고)
 /cpsmart bind            바인딩 진단 출력 (읽기 전용)
@@ -91,16 +92,38 @@ CPEQ bind: hint=<판정 힌트>
 
 ## 두 번 누르기 동작
 
-보호된(secure) 환경에서 `SpellIsTargeting()`은 읽을 수 없으므로, 상태 판별 대신 단계를 **무조건 1 → 2 → 1**로 진행한다.
+보호된(secure) 환경에서 `SpellIsTargeting()`은 읽을 수 없으므로, 상태 판별 대신 단계를 **무조건 1 → 2 → 1**로 진행한다. 1번 누름 방식은 `/cpsmart castmode`(기본 `soft`)로 정한다.
 
-| 모드 | 1번 누름 | 2번 누름 (`anchor=cursor`, 기본) |
-|---|---|---|
-| 주문 | `/cast <이름>` — 대상 지정 시작 / 조준점 표시 | `/stopspelltarget` + `/cast [@cursor] <이름>` |
-| 아이템 | `/use item:ID` — 대상 지정 시작 | `/stopspelltarget` + `/use [@cursor] item:ID` |
+### `castmode=soft` (기본)
+
+1번 누름 매크로는 아래 순서를 그대로 담는다. 위 조건이 false면 다음 줄로 넘어가고, 어느 조건도 맞지 않으면 마지막 줄 때문에 게임이 자체 조준 모드로 들어간다. 그래서 지상 지정 스킬이 `@softenemy`를 거부해도 2번 누름 조준 흐름은 그대로 유지된다.
+
+```
+/click [extrabar] ExtraActionButton1
+/stopmacro [extrabar]
+/cast [@target,harm,exists,nodead] <이름>
+/cast [@softenemy,exists,harm,nodead] <이름>
+/cast [@softinteract,exists] <이름>
+/cast <이름>
+```
+
+- **수동 타겟 우선.** RT로 잡아 둔 대상이 해로운 대상이면 그 대상을 쓴다. 아군이거나 해롭지 않으면 `[@target,harm,...]` 조건이 false가 되어 건너뛰며, **타겟은 해제·변경되지 않는다.**
+- `/target`, `/cleartarget`, `/targetenemy`, `/startattack` 같은 타겟 변경 명령은 매크로에 넣지 않는다.
+- 아이템 모드는 같은 순서를 `/use`로 쓴다. 아이템을 못 찾아 `/click ExtraQuestButton`/`ExtraActionButton1`로 폴백할 때는 조건 없이 그대로 클릭한다.
+- 2번 누름은 두 모드 모두 `/stopspelltarget` + `[@cursor]`(앵커가 `target`이면 `[@target]`)로 즉시 시전한다.
+
+### `castmode=aim`
+
+1번 누름은 기존처럼 대상 지정만 시작한다(`/cast <이름>`, `/use item:ID`). 2번 누름은 `soft`와 동일하다.
+
+| 모드 | 1번 누름 (`soft`, 기본) | 1번 누름 (`aim`) | 2번 누름 (`anchor=cursor`) |
+|---|---|---|---|
+| 주문 | `[@target]` → `[@softenemy]` → `[@softinteract]` → bare `/cast` | `/cast <이름>` — 대상 지정 시작 | `/stopspelltarget` + `/cast [@cursor] <이름>` |
+| 아이템 | `[@target]` → `[@softenemy]` → `[@softinteract]` → bare `/use` | `/use item:ID` — 대상 지정 시작 | `/stopspelltarget` + `/use [@cursor] item:ID` |
 
 SoftTip이 `CursorCenteredYPos` 높이에 십자선을 그리므로 커서와 십자선이 일치한다. 그래서 기본 앵커는 `@cursor` 다. 커서가 어긋나는 환경에서는 `/cpsmart anchor target` 으로 현재 대상 시전으로 바꿀 수 있다. 이전 버전이 저장한 `target` 값은 **1회** `cursor` 로 마이그레이션되며 `status` 에 `anchor=cursor (migrated)` 로 표시된다. 마이그레이션 후 사용자가 직접 고른 `target` 은 다시 바뀌지 않는다.
 
-앵커 변경은 보호 속성 재기록이므로 **전투 밖에서만** 적용된다. 전투 중에 바꾸면 값은 저장되고 `pending` 으로 표시된 뒤 전투 종료(`PLAYER_REGEN_ENABLED`) 때 다시 찍힌다.
+앵커·castmode 변경은 보호 속성 재기록이므로 **전투 밖에서만** 적용된다. 전투 중에 바꾸면 값은 저장되고 `pending` 으로 표시된 뒤 전투 종료(`PLAYER_REGEN_ENABLED`) 때 다시 찍힌다.
 
 ## 기타행동(ExtraActionButton1) 통합
 
@@ -165,7 +188,8 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 ## 제한
 
 - 보호 환경 제약으로 대상 지정 중 여부를 알 수 없다. 두 번 연속 누르는 것이 자동 시전 제스처다.
-- `[extrabar]` 조건은 클라이언트가 판정하므로 전투 중에도 동작하지만, `extra` 모드 자체를 바꾸는 것은 매크로 재기록이라 전투 밖에서만 적용된다.
+- `castmode=soft`의 마지막 줄은 조건 불충족 시 게임 조준 모드로 들어간다. **지상 지정 스킬이 `@softenemy`를 실제로 받아들이는지는 인게임 미검증**이며, 거부하면 bare `/cast` 폴백으로 기존 조준 흐름이 된다.
+- `[extrabar]` 조건은 클라이언트가 판정하므로 전투 중에도 동작하지만, `extra` / `castmode` 모드 자체를 바꾸는 것은 매크로 재기록이라 전투 밖에서만 적용된다.
 - 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar를 맞추지만 환경에 따라 어긋날 수 있다. `/cpsmart diag` 로 확인하고 `/cpsmart anchor target` 폴백을 쓴다.
 - 크로스바 슬롯 이름·레이아웃은 ConsolePort 버전/설정에 따라 다를 수 있다. **인게임 검증 불가**이며, 탐색 실패 시 아이콘을 그리지 않는다. 실제 슬롯 이름이 다르면 `iconSlot=missing` 이 표시된다.
 - 아이콘 오버레이는 보호 슬롯에 앵커되므로 전투 중 갱신되지 않는다.
@@ -188,7 +212,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준: `passed=430 failed=0 scenarios=82`.
+현재 기준: `passed=470 failed=0 scenarios=86`.
 
 ## 저장소 안내
 

@@ -6,8 +6,27 @@
 -- identity; CPEQ is only the internal prefix.
 -- It replaces the default "Y = ExtraActionButton1" bind with a /click of OUR
 -- OWN button, so the same press can do two-stage ground targeting:
---   press 1: /cast (or /use) the ability  -> starts targeting / shows reticle
+--   press 1: /cast (or /use) the ability
 --   press 2: /stopspelltarget + [@cursor] (default) -> casts instantly at the cursor
+--
+-- PRESS-1 CAST MODE (db.castmode, our own CPEQDB, default 'soft'):
+--   'soft': press 1 auto-casts at the player's CURRENT target when it is a
+--     hostile unit, otherwise at the game's SOFT target, otherwise at the soft
+--     interact target. When no condition matches, the final bare
+--     '/cast <spell>' line leaves the game in its own targeting mode, so the
+--     second press still confirms at the crosshair. The manual target line
+--     comes FIRST and no target-changing verb is ever emitted: if the manual
+--     target is friendly or otherwise not harmful, [@target,harm,...] is false,
+--     the line is skipped, and the manual target is left untouched.
+--       /cast [@target,harm,exists,nodead] <spell>
+--       /cast [@softenemy,exists,harm,nodead] <spell>
+--       /cast [@softinteract,exists] <spell>
+--       /cast <spell>
+--     Item mode uses the same four-line order with /use. '/click' fallbacks
+--     (ExtraQuestButton / ExtraActionButton1) are unchanged.
+--   'aim': press 1 only starts targeting (previous behavior); press 2 casts.
+--   Switch with /cpsmart castmode soft|aim. Ground-targeted spells that reject
+--   @softenemy simply fall through to the bare /cast line -> normal aiming.
 --
 -- EXTRA ACTION (ExtraActionButton1) INTEGRATION:
 --   Y alone is normally EXTRAACTIONBUTTON1, so the extra action must keep
@@ -65,6 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
+M.Version = '0.6.0'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -158,6 +178,11 @@ end
 _G.CPSEBDB = nil
 
 if db.mode == nil then db.mode = 'item' end
+-- Press-1 cast mode: 'soft' (default, auto-cast at target/soft target) or
+-- 'aim' (press 1 only starts targeting). Stored in OUR db only.
+if db.castmode ~= 'soft' and db.castmode ~= 'aim' then
+	db.castmode = 'soft'
+end
 -- Second-press cast anchor. SoftTip draws the crosshair at CursorCenteredYPos,
 -- so the cursor and the crosshair line up and 'cursor' is the default.
 -- A stored 'target' from an older build is migrated to 'cursor' exactly once
@@ -207,6 +232,36 @@ local function extraPrefix()
 	return EXTRA_AUTO_PREFIX
 end
 
+-- Press-1 body for the current cast mode. 'aim' keeps the historical single
+-- line that only starts targeting. 'soft' tries, in order:
+--   1. the manual target, but ONLY when it is hostile/alive (harm) -- the line
+--      is skipped otherwise, so a friendly manual target is never replaced;
+--   2. the soft enemy target;
+--   3. the soft interact target;
+--   4. a bare cast, which makes the game enter its own targeting mode so the
+--      second press still confirms at the crosshair.
+-- No /target, /cleartarget, /targetenemy or /startattack is ever emitted here:
+-- this addon never changes the player's target.
+local function castModeName()
+	return (db.castmode == 'aim') and 'aim' or 'soft'
+end
+
+local function pressOneBody(verb, subject)
+	if castModeName() == 'aim' then
+		return verb .. ' ' .. subject
+	end
+	return table.concat({
+		verb .. ' [@target,harm,exists,nodead] ' .. subject,
+		verb .. ' [@softenemy,exists,harm,nodead] ' .. subject,
+		verb .. ' [@softinteract,exists] ' .. subject,
+		verb .. ' ' .. subject,
+	}, '\n')
+end
+
+local function pressOneMacro(verb, subject)
+	return extraPrefix() .. pressOneBody(verb, subject)
+end
+
 -- Resolve a spell given a name or an ID. For an ID we prefer
 -- C_Spell.GetSpellName (needed for the [@cursor] macro, which takes a name).
 local function resolveSpell(input)
@@ -253,7 +308,7 @@ local function resolveSpell(input)
 end
 
 local function stampSpell(id, name)
-	button:SetAttribute('macroSpell1', extraPrefix() .. '/cast ' .. name)
+	button:SetAttribute('macroSpell1', pressOneMacro('/cast', name))
 	button:SetAttribute('macroSpell2', secondCast('/cast', name))
 end
 
@@ -389,7 +444,7 @@ local function refreshItemMacro()
 	end
 
 	if resolved then
-		button:SetAttribute('macroItem1', prefix .. '/use ' .. resolved)
+		button:SetAttribute('macroItem1', pressOneMacro('/use', resolved))
 		button:SetAttribute('macroItem2', secondCast('/use', resolved))
 		button:SetAttribute('macroItemSecondary', nil)
 		button:SetAttribute('hasSecondary', false)
@@ -852,6 +907,23 @@ local function setAnchor(value)
 	return anchor
 end
 
+-- Changing the press-1 cast mode re-stamps macro1, so it is INSECURE like the
+-- anchor: out of combat only; in combat persist + pending, re-stamp on regen.
+local function setCastMode(value)
+	local mode = (value == 'aim') and 'aim' or 'soft'
+	db.castmode = mode
+	if button then
+		if inCombat() then
+			pending = true
+		else
+			stampCurrent()
+		end
+	end
+	say('CPEQ: castmode -> ' .. mode
+		.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	return mode
+end
+
 -- READ-ONLY diagnostics. Nothing in this block sets a CVar or a setting.
 local function numText(v)
 	if type(v) ~= 'number' then return 'none' end
@@ -931,14 +1003,46 @@ local function diag()
 			cvarText('GamePadCursorCentering'),
 			cvarText('GamePadCursorCenteredEmulation'),
 			cvarText('CursorCenteredYPos'), mac),
-		(' mode=%s step=%s item=%s spell=%s anchor=%s extra=%s xhair=%s crosshair=%s'):format(
-			tostring(db.mode),
+		(' mode=%s castmode=%s step=%s item=%s spell=%s anchor=%s extra=%s xhair=%s crosshair=%s'):format(
+			tostring(db.mode), castModeName(),
 			button and tostring(button:GetAttribute('step')) or 'none',
 			tostring(currentItem), tostring(sp.name), tostring(db.anchor),
 			tostring(db.extra),
 			db.xhair == false and 'off' or 'on',
 			usingShared and 'shared(SoftTip)' or 'own'),
 	}, '\n')
+end
+
+-- READ-ONLY unit probes for /cpsmart status. 'unknown' when the client API is
+-- missing; these never change the target.
+local function unitExistsText(unit)
+	if type(UnitExists) ~= 'function' then return 'unknown' end
+	local ok, v = pcall(UnitExists, unit)
+	if not ok or type(v) ~= 'boolean' then return 'unknown' end
+	return v and 'yes' or 'no'
+end
+
+local function unitHostileText(unit)
+	local fn = rawget(_G, 'UnitCanAttack')
+	if type(fn) == 'function' then
+		local ok, v = pcall(fn, 'player', unit)
+		if ok and type(v) == 'boolean' then return v and 'yes' or 'no' end
+	end
+	fn = rawget(_G, 'UnitIsEnemy')
+	if type(fn) == 'function' then
+		local ok, v = pcall(fn, 'player', unit)
+		if ok and type(v) == 'boolean' then return v and 'yes' or 'no' end
+	end
+	return 'unknown'
+end
+
+-- First line of the stamped press-1 macro, for the status report.
+local function macroHeadText()
+	if not button then return 'none' end
+	local key = (db.mode == 'spell') and 'macroSpell1' or 'macroItem1'
+	local ok, text = pcall(button.GetAttribute, button, key)
+	if not ok or type(text) ~= 'string' or text == '' then return 'none' end
+	return (text:match('^[^\n]*') or 'none')
 end
 
 --------------------------------------------------------------------------------
@@ -1195,8 +1299,8 @@ local function slash(msg)
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
-		local line = ('CPEQ: mode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s crosshair=%s'):format(
-			tostring(db.mode), tostring(sp.name), tostring(sp.id),
+		local line = ('CPEQ: mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s crosshair=%s'):format(
+			tostring(db.mode), castModeName(), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
 			button and tostring(button:GetAttribute('step')) or 'none',
@@ -1208,13 +1312,23 @@ local function slash(msg)
 			iconSlotText, tostring(iconSource), tostring(iconTextureID or 'none'),
 			db.icon and 'on' or 'off',
 			usingShared and 'shared(SoftTip)' or 'own')
-		say(line .. ' macro conditional=extrabar\n' .. diag())
+		local targetLine = ('CPEQ cast: castmode=%s target exists=%s target hostile=%s softenemy exists=%s macro1=%s'):format(
+			castModeName(), unitExistsText('target'), unitHostileText('target'),
+			unitExistsText('softenemy'), macroHeadText())
+		say(line .. ' macro conditional=extrabar\n' .. targetLine .. '\n' .. diag())
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if a == 'cursor' or a == 'target' then
 			setAnchor(a)
 		else
 			say('CPEQ: usage: /cpeq anchor cursor|target')
+		end
+	elseif cmd == 'castmode' then
+		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if v == 'soft' or v == 'aim' then
+			setCastMode(v)
+		else
+			say('CPEQ: usage: /cpsmart castmode soft|aim')
 		end
 	elseif cmd == 'target' then
 		setAnchor('target')
@@ -1292,7 +1406,7 @@ local function slash(msg)
 				wrote('CursorCenteredYPos')))
 	else
 		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
-			.. ' anchor cursor|target | target | extra auto|on|off |'
+			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
 			.. ' bind [pad4|alt|off] |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
 	end
@@ -1408,6 +1522,8 @@ M.IsPending = function() return pending end
 M.slash = slash
 M.Diag = diag
 M.SetAnchor = setAnchor
+M.SetCastMode = setCastMode
+M.GetCastMode = castModeName
 M.ApplyCVars = applyTargetingCVars
 M.GetCVarWrites = function() return lastCVarWrites end
 -- Crosshair test handles (merged child addon).

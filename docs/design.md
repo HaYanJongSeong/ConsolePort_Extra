@@ -14,8 +14,38 @@ counter 1 to 2 and back on every press.
 
 | Step | Action |
 |---|---|
-| 1 | extra branch (below) then `/cast <spell>` (or `/use`), targeting starts |
+| 1 | extra branch (below) then the press-1 cast (mode dependent) |
 | 2 | `/stopspelltarget` then `/cast [@cursor] <spell>` (default) or `[@target]` |
+
+## Press-1 cast mode: soft (default) vs aim
+
+The user asked for one press to fire the AoE at the soft target without aiming,
+while keeping manual aiming on the second press. `db.castmode` (default `soft`)
+selects the step-1 body; step 2 is identical in both modes.
+
+`soft` emits this ordered macro body (item mode swaps `/cast` for `/use`):
+
+```
+/cast [@target,harm,exists,nodead] <spell>
+/cast [@softenemy,exists,harm,nodead] <spell>
+/cast [@softinteract,exists] <spell>
+/cast <spell>
+```
+
+- `@softenemy` is already used as a macro unit token by AzerPad
+  (`Bindings.lua:584`), so the token itself is a real client feature.
+- The manual target line is first: an RT-locked target is honored. If it is
+  friendly or otherwise non-harmful the condition is false, the line is skipped,
+  and **the manual target is not cleared or changed** -- no `/target`,
+  `/cleartarget`, `/targetenemy` or `/startattack` appears anywhere.
+- If no condition matches, the bare `/cast` makes the game enter its own
+  targeting mode, so press 2 still confirms at the crosshair. This is also the
+  fallback for ground-targeted spells that reject `@softenemy`; whether such a
+  spell actually accepts it is unverified in game.
+
+`aim` keeps the old single line (`/cast <spell>` or `/use <item>`) that only
+starts targeting. `/cpsmart castmode soft|aim` persists the choice in `CPEQDB`;
+re-stamping happens out of combat only.
 
 ## Why PAD4 replaces the old ALT-PAD4
 
