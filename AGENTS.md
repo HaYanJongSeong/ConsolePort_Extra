@@ -1,16 +1,37 @@
-# Agent notes: ConsolePort_ExtraQuestButton
+# Agent notes: ConsolePort_SmartExtraButton
 
 ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell, and keeps the
 native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
 
+## Naming rule
+
+- Folder, files, toc `Title`: exactly `ConsolePort_SmartExtraButton`.
+- Internal descriptors stay `CPEQ` on purpose: `CPEQ*` globals/frames,
+  `CPEQDB` SavedVariables, `/cpeq`. Saved data and the command family are
+  continuous across the rename; the folder/file name is the addon identity and
+  `CPEQ` is only the internal prefix.
+- The previous name was `ConsolePort_ExtraQuestButton`; the rename used `git mv`
+  so history is kept. Do not reintroduce the old name in new files.
+
 ## What it does
 
-- Owns a secure button `CPEQButton` and overrides `PAD4` to it. Installation
-  clears the old `ALT-PAD4` (RB+Y) override by calling `ClearOverrideBindings`
-  on our own button before rebinding PAD4. `/cpeq bind off` releases our
-  override only; the game's / ConsolePort's / ExtraQuestButton's bindings are
-  never edited.
+- Owns a secure button `CPEQButton` and overrides `PAD4` to it (or `ALT-PAD4`
+  in `alt` mode). Installation clears the old `ALT-PAD4` (RB+Y) override by
+  calling `ClearOverrideBindings` on our own button before rebinding. `/cpsmart
+  bind off` releases our override only; the game's / ConsolePort's /
+  ExtraQuestButton's bindings are never edited.
+- Binding re-apply: ConsolePort rewrites gamepad bindings and watches
+  `SetOverrideBinding*` (Controller/Layers.lua, Input.lua). The addon hooks both
+  setters and schedules ONE deferred re-apply with a re-entry guard, and also
+  re-applies on `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `ZONE_CHANGED*`
+  and `ADDON_LOADED(ConsolePort)`. In combat it only sets `pending`.
+  `/cpsmart bind pad4|alt|off` selects the key mode; `/cpsmart bind` prints a
+  read-only diagnostic (`GetBindingAction`, button shown/enabled/type/step/
+  macrotext, re-apply count/time, crosshair mode, hint).
+- The button registers `LeftButtonUp` only (no down/up double click) and stays
+  `Enable()`d + `Show()`n; a hidden protected button is not a reliable override
+  click target, so it is never hidden behind `SetAlpha(0)`.
 - Press 1: `/cast` (or `/use`) with no target, so targeting starts. Press 2:
   `/stopspelltarget` then `/cast [@cursor] <spell>` (default) or `[@target]`.
 - Press 1 also carries the secure `[extrabar]` branch (`/click [extrabar]
@@ -20,29 +41,48 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
   attribute only when that addon is loaded, then `/click ExtraQuestButton`
   (loaded only), then `/click ExtraActionButton1`. The third-party addon is
   optional and absent installs use the quest log or native fallback.
-- Draws its own crosshair `CPEQCrosshairFrame` with reaction colors.
+- Crosshair: **shares `ConsolePort_SoftTip`'s crosshair when that addon is
+  present**; otherwise draws its own `CPEQCrosshairFrame` with reaction colors.
 - Draws a Y-slot icon overlay `CPEQIconOverlay` on the ConsolePort gamepad bar,
   with a hover tooltip on the shared Blizzard `GameTooltip`.
+
+## Shared crosshair contract
+
+- Detection: `_G.CPSoftTip` is a table with `AcquireCrosshair` and
+  `ReleaseCrosshair` functions.
+- Present at load: do not create `CPEQCrosshairFrame`; call
+  `CPSoftTip:AcquireCrosshair('ConsolePort_SmartExtraButton')`.
+- Present later: the `ADDON_LOADED` handler re-checks `_G.CPSoftTip`; on first
+  sight it hides the local frame/texture, then acquires the shared crosshair.
+  This is the only load-order handling. Do not add polling.
+- Present but `db.xhair == false`: stay in shared mode without acquiring.
+- Shared mode `xhair on|off`: acquire/release our own key only. SoftTip keeps
+  drawing while its own claim is active; `/cpsofttip off` is the full off.
+- Shared mode soft events: do nothing locally, SoftTip recolors its own frame.
+- `/cpsmart status` and `diag` print `crosshair=shared(SoftTip)` or
+  `crosshair=own`.
+- Do not touch any other `CPSoftTip` field; only the documented API methods.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `ConsolePort_ExtraQuestButton.lua` | Everything: secure button, sequence, extra branch, item mode, icon overlay, crosshair, slash command |
-| `ConsolePort_ExtraQuestButton.toc` | Metadata, SavedVariables `CPEQDB` |
-| `assets/crosshairDefault.blp` | Crosshair texture |
-| `assets/crosshairDefault-hit.blp` | Hostile texture |
-| `tests/extra-quest-button.lua` | Stubbed test harness |
+| `ConsolePort_SmartExtraButton.lua` | Everything: secure button, sequence, extra branch, item mode, icon overlay, crosshair sharing, slash command |
+| `ConsolePort_SmartExtraButton.toc` | Metadata, SavedVariables `CPEQDB` |
+| `assets/crosshairDefault.blp` | Crosshair texture (own mode only) |
+| `assets/crosshairDefault-hit.blp` | Hostile texture (own mode only) |
+| `tests/smart-extra-button.lua` | Stubbed test harness |
 
 ## Dev loop
 
 1. Edit the Lua file.
-2. `luajit -b ConsolePort_ExtraQuestButton.lua /dev/null`
-3. `luajit tests/extra-quest-button.lua`.
-   Expected baseline is `passed=354 failed=0 scenarios=67`, grow it, never shrink it.
+2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
+   (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
+3. `luajit tests/smart-extra-button.lua`.
+   Expected baseline is `passed=430 failed=0 scenarios=82`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
-   `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_ExtraQuestButton/`).
+   `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
 5. `sha256sum` repo and install copies, they must match.
 6. Commit with a clean tree.
 
@@ -72,8 +112,8 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
   `iconSlot=missing`. Never guess a slot.
 - No new tooltip frame. The icon overlay may show Blizzard's existing global
   `GameTooltip` on hover; that is an intentional display exception to the
-  SoftTip ownership rule. ConsolePort's `Controller/Targeting.lua` still owns
-  the soft-target tooltip.
+  SoftTip ownership rule. `ConsolePort_SoftTip` (or ConsolePort's targeting
+  module) owns the target tooltip.
 - Secret values in 12.x: read defensively, never compare secret strings.
 
 ## Known state
@@ -83,6 +123,17 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
   icon overlay is unverified in game and silently absent when slot discovery
   fails.
 - In-combat icon refresh is deferred to `PLAYER_REGEN_ENABLED`.
+- In-game symptom on the 0.5.0 build: Y does nothing while the crossbar icon
+  updates, i.e. the action resolves but the click never reaches the button. The
+  binding re-apply hook, `LeftButtonUp` registration, shown/enabled button and
+  `/cpsmart bind` diagnostic address both "overwritten" and "never registered"
+  cases; the real cause is not confirmed. Ask the user for the `/cpsmart bind`
+  four lines before changing the theory.
+- The shared-crosshair handoff with `ConsolePort_SoftTip`, including the late
+  load order path, is unverified in game.
+- A leftover `AddOns/ConsolePort_ExtraQuestButton/` install folder loads a
+  second copy. The deploy script reports it and never deletes it; removal needs
+  explicit user approval.
 
 ## Language
 
@@ -91,5 +142,6 @@ Source comments are Korean with English identifiers. Commit messages are English
 ## Deploy script
 
 `scripts/deploy.sh` runs the syntax check, runs the luajit tests, rotates the
-hidden backups, copies the runtime files plus `assets/`, and verifies sha256.
-`--force` skips the test gate. Override the target with `WOW_ADDONS`.
+hidden backups, copies the runtime files plus `assets/`, verifies sha256, and
+warns about the old install folder. `--force` skips the test gate. Override the
+target with `WOW_ADDONS`.

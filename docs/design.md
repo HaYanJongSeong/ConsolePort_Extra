@@ -27,6 +27,35 @@ required a chord. The rename moves the override to plain `PAD4`; install calls
 dropped, and `/cpeq bind off` releases our override so the game's native Y
 binding returns.
 
+## Binding reliability: re-apply, single click, diagnostics
+
+ConsolePort owns the gamepad binding layer: `Controller/Layers.lua` re-creates
+its action bindings with `SetOverrideBindingClick(proxy, false, chord..button,
+proxy:GetName())`, and `Controller/Input.lua` watches the `SetOverrideBinding*`
+family with `hooksecurefunc`. Either path can overwrite or reset our override
+right after we set it, so a one-shot `SetOverrideBindingClick` at load is not
+enough.
+
+- Both setters are hooked. A hook hit schedules exactly one `C_Timer.After(0)`
+  re-apply. A re-entry flag suppresses the hook while our own setter runs, so the
+  hook and the re-apply cannot ping-pong.
+- The same re-apply runs on `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`,
+  `ZONE_CHANGED*` and `ADDON_LOADED(ConsolePort)`. In combat it only sets
+  `pending`.
+- The button registers `LeftButtonUp` only. `AnyUp` (or Down+Up) can produce a
+  double click or none depending on the input path.
+- The button stays shown and enabled. A hidden protected button is not a reliable
+  override click target, so hiding it (e.g. `SetAlpha(0)` + `Hide()`) is not an
+  option; there is no texture, so being shown has no visual cost.
+- `/cpsmart bind` reads `GetBindingAction('PAD4')` and checks whether the result
+  contains our button name (`match=yes|no|unknown`). `match=no` means another
+  addon owns the key. `pad4|alt|off` lets the user cross-check with `ALT-PAD4`
+  without editing any external binding, and `off` restores the native binding.
+
+The in-game cause of the 0.5.0 "Y does nothing" report is not confirmed; these
+changes deliberately cover both the overwritten and the never-registered cases
+and make the next diagnosis data-driven.
+
 ## Extra action: secure `[extrabar]`, not detection
 
 `[extrabar]` is a protected macro conditional the client evaluates at execution
@@ -88,14 +117,29 @@ escape hatch, not the default path.
 
 ## Crosshair
 
-Own frame `CPEQCrosshairFrame` with bundled BLPs. `ConsolePort_CombatModeCrosshair`
-is disabled in the install list to avoid two crosshairs. Colors react to soft
-enemy and soft interact events.
+Own frame `CPEQCrosshairFrame` with bundled BLPs in own mode. If
+`ConsolePort_SoftTip` is installed the crosshair belongs to it and this addon
+acquires the shared frame instead (`_G.CPSoftTip:AcquireCrosshair`), so only one
+crosshair is drawn. `ConsolePort_CombatModeCrosshair` is disabled in the install
+list to avoid further crosshairs. In own mode colors react to soft enemy and soft
+interact events; in shared mode SoftTip owns the recoloring.
+
+### Shared crosshair and load order
+
+The child addon checks `_G.CPSoftTip` at load and on every `ADDON_LOADED`. If the
+API is present, the local frame (if an earlier load order already built it) is
+hidden and the shared crosshair is acquired under the
+`ConsolePort_SmartExtraButton` owner key. If SoftTip is absent the local frame is
+used exactly as before. The owner key set is reference counted on the SoftTip
+side, so the crosshair stays visible while any addon claims it and hides when the
+last claim is released. The child never inspects SoftTip's frames or Saved
+Variables; only the documented `_G.CPSoftTip` methods are used.
 
 ## Tooltip
 
-No SoftTip tooltip. ConsolePort's targeting module already shows it. The only
-tooltip use is the crossbar icon's hover on Blizzard's global `GameTooltip`.
+No tooltip frame is created. ConsolePort_SoftTip (or ConsolePort's targeting
+module) shows the target tooltip. The only tooltip use is the crossbar icon's
+hover on Blizzard's global `GameTooltip`.
 
 ## Rejected ideas
 

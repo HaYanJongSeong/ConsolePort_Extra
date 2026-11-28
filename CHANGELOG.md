@@ -1,5 +1,54 @@
 # Changelog
 
+## 2026-11-29 (rename + shared crosshair)
+
+- Rename the addon to `ConsolePort_SmartExtraButton`: folder, files
+  (`ConsolePort_SmartExtraButton.lua`, `ConsolePort_SmartExtraButton.toc`), toc
+  `Title`, deploy file list and test name (`tests/smart-extra-button.lua`).
+  Internal descriptors stay `CPEQ`: `CPEQ*` globals/frames, `CPEQDB`, `/cpeq`.
+  The `CPSEBDB` -> `CPEQDB` inheritance is unchanged. `git mv` renames keep
+  history.
+- Slash commands are unchanged and all work: `/cpsmart` (primary), `/cpsb`,
+  `/cpeq`.
+- Share the crosshair with `ConsolePort_SoftTip`: when `_G.CPSoftTip` exists the
+  addon does not create `CPEQCrosshairFrame` and instead calls
+  `CPSoftTip:AcquireCrosshair('ConsolePort_SmartExtraButton')`. A SoftTip that
+  loads later is detected on `ADDON_LOADED`, the local frame is hidden and the
+  shared crosshair acquired. Without SoftTip the previous local crosshair is
+  kept.
+- `/cpsmart status` and `/cpsmart diag` report
+  `crosshair=shared(SoftTip)|own`.
+- No tooltip is created here. The crossbar icon hover keeps using Blizzard's
+  global `GameTooltip`, so the two addons never draw two tooltips.
+- Tests: `passed=354 failed=0 scenarios=67` -> `passed=430 failed=0
+  scenarios=82`, including shared/own crosshair, Acquire/Release, late SoftTip
+  detection, binding re-apply hooks, the recursion guard, `LeftButtonUp` click
+  registration, the `/cpsmart bind` diagnostic fields and all three bind modes.
+- Deploy script warns (does not delete) when the old
+  `AddOns/ConsolePort_ExtraQuestButton/` folder is still installed.
+
+## 2026-11-29 (binding reliability)
+
+In-game report on 0.5.0: Y does nothing while the crossbar icon keeps updating,
+so action resolution works but the click does not reach the button. No single
+cause is claimed; both "override overwritten" and "override not registered /
+button not clickable" are covered.
+
+- Hook `SetOverrideBindingClick` / `SetOverrideBinding` with `hooksecurefunc` and
+  schedule one deferred re-apply (`C_Timer.After(0, ...)`), with a re-entry guard
+  so our own setter call cannot loop.
+- Re-apply on `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `ZONE_CHANGED*`
+  and `ADDON_LOADED(ConsolePort)`; defer with `pending` in combat.
+- `RegisterForClicks('LeftButtonUp')` only (was `AnyUp`), so one press is one
+  click.
+- Button stays `Enable()`d and `Show()`n; a hidden protected button is not a
+  reliable override target, so `SetAlpha(0)`+`Hide()` is not used.
+- New `/cpsmart bind pad4|alt|off` (default `pad4`, `on`/`off` kept as aliases)
+  and read-only `/cpsmart bind` diagnostic: `GetBindingAction('PAD4')`,
+  `GetBindingKey('EXTRAACTIONBUTTON1')`, button name/shown/enabled/type/step/
+  macrotext head, re-apply count and last time, crosshair mode, and a hint.
+- Tests: 383/73 -> 430/82.
+
 ## 2026-11-29
 
 - Rename the addon to `ConsolePort_ExtraQuestButton` (`CPEQ*` globals/frames,
@@ -30,8 +79,11 @@
 
 ## State
 
-- Tests: `passed=354 failed=0 scenarios=67` under `luajit`.
+- Tests: `passed=430 failed=0 scenarios=82` under `luajit`.
 - Not verified in game: `PAD4` override + `[extrabar]` behavior, the
   `anchor=cursor` migration after reload, real ConsolePort slot names/layout for
-  the icon overlay, and tooltip placement. Slot discovery failure safely draws
+  the icon overlay, tooltip placement, and the shared-crosshair handoff with
+  `ConsolePort_SoftTip` (both load orders). Slot discovery failure safely draws
   nothing (`iconSlot=missing`).
+- A leftover `AddOns/ConsolePort_ExtraQuestButton/` folder from the previous
+  name loads a second copy; remove it manually after approval.

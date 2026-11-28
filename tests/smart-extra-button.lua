@@ -1,6 +1,6 @@
--- Offline host-stub harness for ConsolePort_ExtraQuestButton.
--- Run from anywhere:  lua tests/extra-quest-button.lua
---                     luajit tests/extra-quest-button.lua
+-- Offline host-stub harness for ConsolePort_SmartExtraButton.
+-- Run from anywhere:  luajit tests/smart-extra-button.lua
+
 -- No game, no ConsolePort install, no WTF, no bindings, no real frames.
 -- Stubs CreateFrame (attrs / scripts / events), SecureHandlerWrapScript,
 -- SetOverrideBindingClick, InCombatLockdown, C_Spell / GetSpellInfo, a fake
@@ -10,10 +10,10 @@
 local realPrint = print
 
 local src = debug.getinfo and debug.getinfo(1, 'S').source or nil
-local file = (src and src:match('^@(.+)$')) or 'tests/extra-quest-button.lua'
+local file = (src and src:match('^@(.+)$')) or 'tests/smart-extra-button.lua'
 local testsDir = file:match('^(.*)/[^/]*$') or '.'
 local root = testsDir:match('^(.*)/[^/]*$') or '.'
-local ADDON_FILE = root .. '/ConsolePort_ExtraQuestButton.lua'
+local ADDON_FILE = root .. '/ConsolePort_SmartExtraButton.lua'
 
 local fh = io.open(ADDON_FILE, 'r')
 if not fh then error('cannot open addon source: ' .. ADDON_FILE) end
@@ -44,11 +44,14 @@ local GLOBALS_TO_CLEAR = {
 	'C_AddOns', 'IsAddOnLoaded',
 	'C_Spell', 'GetSpellInfo', 'print', 'self',
 	'SlashCmdList', 'SLASH_CPEQ1', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
+	'hooksecurefunc', 'C_Timer', 'GetBindingAction', 'GetBindingKey', 'GetTime',
 	'C_QuestLog', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
 	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
 	'ConsolePortForeverModCrosshairFrame',
 	'CPEQCrosshairFrame', 'CPEQIconOverlay',
+	-- Shared crosshair host (_G.CPSoftTip from ConsolePort_SoftTip).
+	'CPSoftTip', 'CPSoftTipFrame',
 	-- Crosshair (merged child addon) host globals.
 	'UnitExists', 'UnitGUID', 'UnitReaction', 'UnitIsGameObject', 'GetScreenHeight',
 	-- Icon overlay host globals.
@@ -87,6 +90,7 @@ local function loadMod(opts)
 		setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
 		forbidden = 0, prints = {}, questCalls = {}, tooltip = {},
 		crosshairFrame = nil, iconOverlay = nil, tooltipCreations = 0,
+		hooks = {}, timers = {}, now = 100,
 	}
 	ALL[#ALL + 1] = T
 	-- ExtraQuestButton load state; fake global present unless noEqb is set.
@@ -130,6 +134,25 @@ local function loadMod(opts)
 		return '0'
 	end
 	G.InCombatLockdown = function() return T.combat end
+	G.GetTime = function() return T.now end
+	G.hooksecurefunc = function(name, fn)
+		T.hooks[name] = T.hooks[name] or {}
+		T.hooks[name][#T.hooks[name] + 1] = fn
+	end
+	G.C_Timer = {
+		After = function(_, fn) T.timers[#T.timers + 1] = fn end,
+	}
+	G.GetBindingAction = function(key)
+		if opts.bindingAction ~= nil then return opts.bindingAction end
+		if key == 'ALT-PAD4' then return 'CLICK CPEQButton' end
+		return 'CLICK CPEQButton'
+	end
+	G.GetBindingKey = function(action)
+		if action == 'EXTRAACTIONBUTTON1' then
+			return opts.extraActionKey or 'PAD4'
+		end
+		return nil
+	end
 	G.print = function(...)
 		local parts = {}
 		for i = 1, select('#', ...) do parts[i] = tostring((select(i, ...))) end
@@ -147,6 +170,11 @@ local function loadMod(opts)
 		T.bindings[#T.bindings + 1] = {
 			owner = owner, isPriority = isPriority, key = key, button = btn,
 		}
+		-- Optional: emulate the client firing hooksecurefunc for this call, so
+		-- the addon's recursion guard can be tested.
+		if opts.hookOnSet then
+			for _, fn in ipairs(T.hooks.SetOverrideBindingClick or {}) do fn() end
+		end
 	end
 
 	G.CreateFrame = function(kind, name, parent, template)
@@ -209,6 +237,10 @@ local function loadMod(opts)
 		function fr:Show() self._shown = true end
 		function fr:Hide() self._shown = false end
 		function fr:EnableMouse(v) self.mouseEnabled = v end
+		function fr:Enable() self._enabled = true end
+		function fr:Disable() self._enabled = false end
+		function fr:IsEnabled() return self._enabled ~= false end
+		function fr:IsShown() return self._shown ~= false end
 		function fr:CreateFontString(layer, subtype)
 			local fs = { layer = layer, subtype = subtype, text = nil, points = {}, _shown = true }
 			function fs:SetPoint(...) self.points[#self.points + 1] = { ... } end
@@ -241,6 +273,33 @@ local function loadMod(opts)
 	end
 
 	G.UIParent = { GetEffectiveScale = function() return 1 end }
+
+	-- Fake ConsolePort_SoftTip public API (_G.CPSoftTip). The addon must use only
+	-- the documented methods: AcquireCrosshair / ReleaseCrosshair / Crosshair /
+	-- SetCrosshairState / GetCrosshairAnchor.
+	if opts.softTip then
+		local api = {
+			acquired = {}, acquireCalls = {}, releaseCalls = {}, states = {},
+			crosshair = { shown = true },
+		}
+		function api:AcquireCrosshair(key)
+			self.acquireCalls[#self.acquireCalls + 1] = key
+			self.acquired[key] = true
+			return true
+		end
+		function api:ReleaseCrosshair(key)
+			self.releaseCalls[#self.releaseCalls + 1] = key
+			self.acquired[key] = nil
+			return true
+		end
+		function api:SetCrosshairState(state)
+			self.states[#self.states + 1] = state
+			return true
+		end
+		function api:GetCrosshairAnchor() return 0, 675, 'CENTER', G.UIParent end
+		G.CPSoftTip = api
+		T.softTip = api
+	end
 
 	-- Crosshair host globals (overridable per scenario via opts).
 	G.GetScreenHeight = function() return opts.screenHeight or 1000 end
@@ -390,13 +449,28 @@ local function loadMod(opts)
 
 	local chunk, err = loadchunk(opts.source or SOURCE, ADDON_FILE)
 	if not chunk then error('addon load error: ' .. tostring(err)) end
-	local M = chunk('ConsolePort_ExtraQuestButton')
+	local M = chunk('ConsolePort_SmartExtraButton')
 	T.M = M
 	T.fireEvent = function(event, arg1)
 		local ef = T.eventsFrame
 		if not ef or not ef._scripts.OnEvent then return 0 end
 		ef._scripts.OnEvent(ef, event, arg1)
 		return 1
+	end
+	-- Run one stored hook chain (simulates another addon calling the API).
+	T.fireHook = function(name)
+		for _, fn in ipairs(T.hooks[name] or {}) do fn() end
+	end
+	-- Flush C_Timer.After(0, ...) callbacks. Runaway scheduling is visible.
+	T.runTimers = function()
+		local runs = 0
+		while #T.timers > 0 and runs < 20 do
+			runs = runs + 1
+			local fn = table.remove(T.timers, 1)
+			fn()
+		end
+		T.timerRuns = (T.timerRuns or 0) + runs
+		return runs
 	end
 	return T, M
 end
@@ -410,7 +484,8 @@ do
 		and b.parent == G.UIParent, 'A: named Button parented to UIParent')
 	check(b and b.template == 'SecureActionButtonTemplate,SecureHandlerBaseTemplate',
 		'A: exact secure templates requested')
-	check(b and b.clicks and b.clicks[1] == 'AnyUp', 'A: RegisterForClicks(AnyUp)')
+	check(b and b.clicks and b.clicks[1] == 'LeftButtonUp' and #b.clicks == 1,
+		'A: RegisterForClicks(LeftButtonUp) only (one click per press)')
 	check(b and b.attrs.type == 'macro', "A: initial type='macro'")
 	check(b and b.attrs.step == 1, 'A: initial step=1')
 	check(b and b.attrs.mode == 'item', "A: initial mode from db ('item')")
@@ -1171,7 +1246,7 @@ do
 		'X1: crosshair is a Frame parented to UIParent')
 	local tex = f.textures[1]
 	check(tex ~= nil, 'X1: crosshair texture created')
-	local base = 'Interface\\AddOns\\ConsolePort_ExtraQuestButton\\assets\\crosshairDefault.blp'
+	local base = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault.blp'
 	check(tex.path == base, 'X1: base texture uses OUR addon asset path')
 	check(tex.path:find('ConsolePort_CombatModeCrosshair', 1, true) == nil,
 		'X1: texture path never references the old addon folder')
@@ -1210,7 +1285,7 @@ end
 
 -- X3: soft-enemy / soft-interact events change texture + color ---------------
 do
-	local hit = 'Interface\\AddOns\\ConsolePort_ExtraQuestButton\\assets\\crosshairDefault-hit.blp'
+	local hit = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault-hit.blp'
 	local T = loadMod({
 		units = { softenemy = { exists = true, guid = true } },
 		reactions = { softenemy = 2 },
@@ -1438,7 +1513,8 @@ do
 		'Y2: bind on re-adds the PAD4 override only')
 
 	G.SlashCmdList.CPEQ('bind bogus')
-	check((T.prints[#T.prints] or ''):find('usage: /cpeq bind on|off', 1, true) ~= nil,
+	local bad = (T.prints[#T.prints - 1] or '') .. '\n' .. (T.prints[#T.prints] or '')
+	check(bad:find('usage: /cpsmart bind pad4|alt|off', 1, true) ~= nil,
 		'Y2: invalid bind prints usage')
 
 	-- In combat the override cannot be touched; defer to regen.
@@ -1692,6 +1768,286 @@ do
 	check(T.iconOverlay.textures[1].path == 999,
 		'Z8: regen applies the pending icon refresh')
 end
+
+-- AA1: no ConsolePort_SoftTip -> own crosshair (previous behavior), status=own ---
+do
+	local T, M = loadMod()
+	check(T.crosshairFrame ~= nil and T.crosshairFrame.name == 'CPEQCrosshairFrame',
+		'AA1: without SoftTip the addon builds its own crosshair frame')
+	check(M.IsCrosshairShared() == false, 'AA1: IsCrosshairShared is false')
+	check(T.softTip == nil, 'AA1: no CPSoftTip host stub present')
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('crosshair=own', 1, true) ~= nil,
+		'AA1: /cpsmart status reports crosshair=own')
+	check(M.Diag():find('crosshair=own', 1, true) ~= nil,
+		'AA1: diag reports crosshair=own')
+end
+
+-- AA2: SoftTip present at load -> no own frame, shared acquire -----------------
+do
+	local T, M = loadMod({ softTip = true })
+	check(T.crosshairFrame == nil,
+		'AA2: SoftTip present -> no CPEQCrosshairFrame is created')
+	check(M.IsCrosshairShared() == true, 'AA2: IsCrosshairShared is true')
+	check(#T.softTip.acquireCalls == 1
+		and T.softTip.acquireCalls[1] == 'ConsolePort_SmartExtraButton',
+		'AA2: AcquireCrosshair("ConsolePort_SmartExtraButton") called once')
+	check(T.softTip.acquired.ConsolePort_SmartExtraButton == true,
+		'AA2: the owner key is registered in SoftTip')
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('crosshair=shared(SoftTip)', 1, true) ~= nil,
+		'AA2: /cpsmart status reports crosshair=shared(SoftTip)')
+	check(M.Diag():find('crosshair=shared(SoftTip)', 1, true) ~= nil,
+		'AA2: diag reports crosshair=shared(SoftTip)')
+end
+
+-- AA3: SoftTip appears after us -> adopt on ADDON_LOADED, hide own frame -------
+do
+	local T, M = loadMod()
+	local own = T.crosshairFrame
+	check(own ~= nil and M.IsCrosshairShared() == false,
+		'AA3: own crosshair exists before SoftTip loads')
+	local api = {
+		acquired = {}, acquireCalls = {}, releaseCalls = {}, states = {},
+		crosshair = { shown = true },
+	}
+	function api:AcquireCrosshair(key)
+		self.acquireCalls[#self.acquireCalls + 1] = key
+		self.acquired[key] = true
+		return true
+	end
+	function api:ReleaseCrosshair(key)
+		self.releaseCalls[#self.releaseCalls + 1] = key
+		self.acquired[key] = nil
+		return true
+	end
+	function api:SetCrosshairState(state)
+		self.states[#self.states + 1] = state
+		return true
+	end
+	function api:GetCrosshairAnchor() return 0, 675, 'CENTER', G.UIParent end
+	G.CPSoftTip = api
+	T.fireEvent('ADDON_LOADED', 'ConsolePort_SoftTip')
+	check(M.IsCrosshairShared() == true,
+		'AA3: late SoftTip switches the crosshair to shared')
+	check(own._shown == false and own.textures[1]._shown == false,
+		'AA3: the addon hides its own crosshair frame and texture')
+	check(#api.acquireCalls == 1
+		and api.acquireCalls[1] == 'ConsolePort_SmartExtraButton',
+		'AA3: the late SoftTip is acquired with our owner key')
+	T.fireEvent('ADDON_LOADED', 'ConsolePort_SoftTip')
+	check(#api.acquireCalls == 1,
+		'AA3: a second ADDON_LOADED does not acquire again')
+	check(T.crosshairFrame == own,
+		'AA3: no second crosshair frame is created after adopting')
+end
+
+-- AA4: shared mode xhair on/off releases and re-acquires the claim ------------
+do
+	local T, M = loadMod({ softTip = true })
+	local api = T.softTip
+	G.SlashCmdList.CPSMART('xhair off')
+	check(M.GetDB().xhair == false, 'AA4: xhair off persists false')
+	check(#api.releaseCalls == 1
+		and api.releaseCalls[1] == 'ConsolePort_SmartExtraButton',
+		'AA4: xhair off releases the shared crosshair claim')
+	check(api.acquired.ConsolePort_SmartExtraButton == nil,
+		'AA4: owner key removed after release')
+	G.SlashCmdList.CPSMART('xhair on')
+	check(M.GetDB().xhair == true, 'AA4: xhair on persists true')
+	check(#api.acquireCalls == 2
+		and api.acquireCalls[2] == 'ConsolePort_SmartExtraButton',
+		'AA4: xhair on re-acquires the shared crosshair')
+	check(M.SetCrosshairEnabled(false) == false
+		and api.acquired.ConsolePort_SmartExtraButton == nil,
+		'AA4: M.SetCrosshairEnabled(false) releases in shared mode')
+	check(M.SetCrosshairEnabled(true) == true
+		and api.acquired.ConsolePort_SmartExtraButton == true,
+		'AA4: M.SetCrosshairEnabled(true) re-acquires in shared mode')
+end
+
+-- AA5: soft events in shared mode do not touch a local texture ---------------
+do
+	local T, M = loadMod({
+		softTip = true,
+		units = { softenemy = { exists = true, guid = true } },
+		reactions = { softenemy = 2 },
+	})
+	check(T.crosshairFrame == nil, 'AA5: no local frame in shared mode')
+	local before = #T.softTip.states
+	T.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	check(#T.softTip.states == before,
+		'AA5: shared mode leaves crosshair recoloring to SoftTip')
+	check(T.forbidden == 0, 'AA5: no forbidden APIs in shared mode')
+end
+
+-- AA6: a persisted xhair=false install does not acquire at load --------------
+do
+	local T, M = loadMod({ softTip = true, dbSeed = { mode = 'item', xhair = false } })
+	check(M.GetDB().xhair == false, 'AA6: persisted xhair=false kept')
+	check(#T.softTip.acquireCalls == 0,
+		'AA6: shared mode does not acquire while xhair=false')
+end
+
+
+-- AB1: binding re-apply hook is installed for both binding APIs ---------------
+do
+	local T = loadMod()
+	check(T.hooks.SetOverrideBindingClick ~= nil
+		and #T.hooks.SetOverrideBindingClick == 1,
+		'AB1: hooksecurefunc installed for SetOverrideBindingClick')
+	check(T.hooks.SetOverrideBinding ~= nil and #T.hooks.SetOverrideBinding == 1,
+		'AB1: hooksecurefunc installed for SetOverrideBinding')
+	check(#T.bindings == 1 and T.bindings[1].key == 'PAD4',
+		'AB1: initial single PAD4 override')
+end
+
+-- AB2: a foreign SetOverrideBindingClick schedules exactly one re-apply ---------
+do
+	local T = loadMod()
+	local before = #T.bindings
+	T.fireHook('SetOverrideBindingClick')
+	check(#T.timers == 1, 'AB2: foreign binding change schedules one deferred re-apply')
+	check(#T.bindings == before,
+		'AB2: re-apply is deferred, not executed inside the hook')
+	T.runTimers()
+	check(#T.bindings == before + 1
+		and T.bindings[#T.bindings].key == 'PAD4'
+		and T.bindings[#T.bindings].button == 'CPEQButton',
+		'AB2: deferred re-apply restores the PAD4 -> CPEQButton override')
+	check(#T.timers == 0, 'AB2: no timer left behind')
+end
+
+-- AB3: recursion guard -- our own SetOverrideBindingClick does not loop ---------
+do
+	local T = loadMod({ hookOnSet = true })
+	-- Load already set the binding once; the hook fires for it while the hook
+	-- list is still empty, so only external calls can schedule.
+	local before = #T.bindings
+	T.fireHook('SetOverrideBindingClick')
+	check(#T.timers == 1, 'AB3: one re-apply scheduled')
+	T.runTimers()
+	check(#T.bindings == before + 1,
+		'AB3: re-apply adds exactly one binding despite the hook firing on it')
+	check(#T.timers == 0,
+		'AB3: our own SetOverrideBindingClick did not schedule another re-apply')
+	check(T.timerRuns <= 2, 'AB3: bounded timer runs (no recursion)')
+end
+
+-- AB4: load/zone/regen events also re-apply the override ----------------------
+do
+	local T = loadMod()
+	local before = #T.bindings
+	T.fireEvent('PLAYER_ENTERING_WORLD')
+	check(#T.timers == 1, 'AB4: PLAYER_ENTERING_WORLD schedules a re-apply')
+	T.runTimers()
+	check(#T.bindings == before + 1, 'AB4: entering world re-applied the override')
+	T.fireEvent('ZONE_CHANGED')
+	T.runTimers()
+	check(#T.bindings == before + 2, 'AB4: ZONE_CHANGED re-applied the override')
+	T.fireEvent('ADDON_LOADED', 'ConsolePort')
+	T.runTimers()
+	check(#T.bindings == before + 3,
+		'AB4: ADDON_LOADED(ConsolePort) re-applied the override')
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(#T.bindings >= before + 3, 'AB4: regen path also re-applies')
+end
+
+-- AB5: in-combat foreign binding change is deferred via pending ---------------
+do
+	local T, M = loadMod()
+	local before = #T.bindings
+	T.combat = true
+	T.fireHook('SetOverrideBindingClick')
+	T.runTimers()
+	check(#T.bindings == before, 'AB5: no binding write in combat')
+	check(M.IsPending() == true, 'AB5: in-combat re-apply is marked pending')
+end
+
+-- AB6: bind modes pad4 / alt / off, with defaults and aliases -----------------
+do
+	local T, M = loadMod()
+	local db = M.GetDB()
+	check(db.bindMode == 'pad4' and db.bind == true,
+		'AB6: default bind mode is pad4')
+	check(M.GetBindingKey() == 'PAD4', 'AB6: default key is PAD4')
+	T.runTimers()
+	G.SlashCmdList.CPSMART('bind alt')
+	check(db.bindMode == 'alt' and db.bind == true,
+		'AB6: /cpsmart bind alt persists alt mode')
+	check(T.bindings[#T.bindings].key == 'ALT-PAD4',
+		'AB6: alt mode binds ALT-PAD4')
+	G.SlashCmdList.CPSMART('status')
+	check((T.prints[#T.prints] or ''):find('binding=ALT-PAD4', 1, true) ~= nil,
+		'AB6: status reports binding=ALT-PAD4')
+	G.SlashCmdList.CPSMART('bind off')
+	check(db.bindMode == 'off' and db.bind == false,
+		'AB6: bind off persists off mode')
+	local afterOff = #T.bindings
+	T.fireHook('SetOverrideBindingClick')
+	T.runTimers()
+	check(#T.bindings == afterOff,
+		'AB6: off mode never re-adds an override')
+	G.SlashCmdList.CPSMART('bind on')
+	check(db.bindMode == 'pad4' and db.bind == true,
+		'AB6: legacy bind on maps to pad4')
+	check(T.bindings[#T.bindings].key == 'PAD4',
+		'AB6: bind on restores PAD4')
+	G.SlashCmdList.CPSMART('bind pad4')
+	check(db.bindMode == 'pad4', 'AB6: explicit bind pad4 accepted')
+end
+
+-- AB7: /cpsmart bind prints the read-only diagnostic ---------------------------
+do
+	local T, M = loadMod()
+	G.SlashCmdList.CPSMART('bind')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('CPEQ bind:', 1, true) ~= nil or
+		((T.prints[#T.prints - 1] or ''):find('CPEQ bind:', 1, true) ~= nil),
+		'AB7: /cpsmart bind prints the binding diagnostic')
+	local all = table.concat(T.prints, '\n')
+	check(all:find('mode=pad4', 1, true) ~= nil, 'AB7: diag shows mode')
+	check(all:find('key=PAD4', 1, true) ~= nil, 'AB7: diag shows key')
+	check(all:find('action=CLICK CPEQButton', 1, true) ~= nil,
+		'AB7: diag shows GetBindingAction result')
+	check(all:find('match=yes', 1, true) ~= nil, 'AB7: diag matches our button')
+	check(all:find('button=CPEQButton', 1, true) ~= nil, 'AB7: diag shows button name')
+	check(all:find('shown=true', 1, true) ~= nil, 'AB7: diag shows the shown state')
+	check(all:find('enabled=true', 1, true) ~= nil, 'AB7: diag shows the enabled state')
+	check(all:find('type=macro', 1, true) ~= nil, 'AB7: diag shows the macro type attribute')
+	check(all:find('step=', 1, true) ~= nil, 'AB7: diag shows the step attribute')
+	check(all:find('macrotext=', 1, true) ~= nil, 'AB7: diag shows the macrotext head')
+	check(all:find('reapplies=', 1, true) ~= nil, 'AB7: diag shows the re-apply count')
+	check(all:find('lastReapply=', 1, true) ~= nil, 'AB7: diag shows the last re-apply time')
+	check(all:find('crosshair=own', 1, true) ~= nil,
+		'AB7: diag shows the crosshair sharing state')
+	check(all:find('hint=', 1, true) ~= nil, 'AB7: diag prints a verdict hint')
+	check(M.BindingDiag ~= nil and M.BindingDiag():find('match=', 1, true) ~= nil,
+		'AB7: M.BindingDiag returns the same report')
+end
+
+-- AB8: overwritten binding is reported as match=no with a hint ----------------
+do
+	local T = loadMod({ bindingAction = 'CLICK ConsolePortGamepadBar1Slot4' })
+	local s = T.M.BindingDiag()
+	check(s:find('match=no', 1, true) ~= nil,
+		'AB8: a foreign PAD4 target reports match=no')
+	check(s:find('another addon overwrote PAD4', 1, true) ~= nil,
+		'AB8: diag hint explains an overwritten binding')
+end
+
+-- AB9: missing binding APIs degrade to "unknown", never error -----------------
+do
+	local T = loadMod()
+	G.GetBindingAction = nil
+	G.GetBindingKey = nil
+	local ok, s = pcall(T.M.BindingDiag)
+	check(ok and type(s) == 'string' and s:find('action=none', 1, true) ~= nil,
+		'AB9: missing GetBindingAction degrades to action=none')
+end
+
 
 local totalForbidden = 0
 for _, T in ipairs(ALL) do totalForbidden = totalForbidden + T.forbidden end

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Deploy ConsolePort_ExtraQuestButton from this repository to the WoW AddOns folder.
+# Deploy ConsolePort_SmartExtraButton from this repository to the WoW AddOns folder.
 # Usage: scripts/deploy.sh [--force]
 #   --force  deploy even when the luajit test run fails
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NAME="ConsolePort_ExtraQuestButton"
+NAME="ConsolePort_SmartExtraButton"
 ADDONS="${WOW_ADDONS:-/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns}"
 DEST="$ADDONS/$NAME"
-FILES=(ConsolePort_ExtraQuestButton.lua ConsolePort_ExtraQuestButton.toc)
+FILES=(ConsolePort_SmartExtraButton.lua ConsolePort_SmartExtraButton.toc)
 ASSETS=(crosshairDefault.blp crosshairDefault-hit.blp)
 
 FORCE=0
@@ -17,11 +17,11 @@ FORCE=0
 cd "$REPO"
 
 echo "== syntax"
-luajit -b ConsolePort_ExtraQuestButton.lua /dev/null
+luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 echo "ok"
 
 echo "== tests"
-if luajit tests/extra-quest-button.lua; then
+if luajit tests/smart-extra-button.lua; then
 	echo "tests ok"
 elif [ "$FORCE" -eq 1 ]; then
 	echo "tests failed, continuing because --force" >&2
@@ -73,3 +73,10 @@ for f in "${ASSETS[@]}"; do
 done
 [ "$fail" -eq 0 ] || exit 1
 echo "deployed to $DEST"
+
+# Old install folder from the previous addon name. Reported, never removed:
+# deleting an addon folder needs explicit user approval.
+if [ -d "$ADDONS/ConsolePort_ExtraQuestButton" ]; then
+	echo "WARNING: $ADDONS/ConsolePort_ExtraQuestButton still exists (old addon name)."
+	echo "WARNING: running both folders loads two copies. Remove it manually after approval."
+fi

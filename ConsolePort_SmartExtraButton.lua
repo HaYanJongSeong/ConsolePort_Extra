@@ -1,5 +1,9 @@
--- ConsolePort_ExtraQuestButton
+-- ConsolePort_SmartExtraButton
 -- Standalone child addon. Owns ONE smart secure button bound to Y (PAD4).
+-- Folder/file/toc title are ConsolePort_SmartExtraButton; the internal
+-- descriptors stay CPEQ (CPEQ* globals, CPEQDB SavedVariables) so saved data and
+-- the in-game command family keep working. The folder/file name is the addon
+-- identity; CPEQ is only the internal prefix.
 -- It replaces the default "Y = ExtraActionButton1" bind with a /click of OUR
 -- OWN button, so the same press can do two-stage ground targeting:
 --   press 1: /cast (or /use) the ability  -> starts targeting / shows reticle
@@ -68,6 +72,12 @@ local WANT_CENTER_EMULATION = '1'
 local WANT_CROSSHAIR_Y = '0.675'
 
 local BUTTON_NAME = 'CPEQButton'
+
+-- Shared crosshair state: ConsolePort_SoftTip owns the crosshair when installed.
+-- Declared early so diagnostics resolve it as an upvalue.
+local SHARE_KEY = 'ConsolePort_SmartExtraButton'
+local usingShared = false
+local sharedOwner = nil
 
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events
@@ -171,8 +181,12 @@ end
 if db.extra ~= 'on' and db.extra ~= 'off' and db.extra ~= 'auto' then
 	db.extra = 'auto'
 end
--- PAD4 override owned by this addon (true) or released (false).
-if db.bind == nil then db.bind = true end
+-- Key override mode: 'pad4' (default) | 'alt' (ALT-PAD4 = RB+Y) | 'off'.
+-- db.bind stays as a boolean alias for old saves and /cpsmart bind on|off.
+if db.bindMode ~= 'pad4' and db.bindMode ~= 'alt' and db.bindMode ~= 'off' then
+	db.bindMode = (db.bind == false) and 'off' or 'pad4'
+end
+db.bind = (db.bindMode ~= 'off')
 -- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
 if db.xhair == nil then db.xhair = true end
 -- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
@@ -603,17 +617,148 @@ local function refreshIcon()
 end
 
 -- The PAD4 override is OUR OWN. Clear anything our button owned before, then
--- bind only PAD4 -- this removes the old ALT-PAD4 override on install. When
--- '/cpeq bind off' is used we clear our overrides and do not re-add PAD4, so
--- the game's / ConsolePort's / ExtraQuestButton's own bindings take over again
--- (we never edit those bindings ourselves).
+-- bind only the configured key -- this removes the old ALT-PAD4 override when
+-- the default PAD4 is used. '/cpsmart bind off' clears our overrides and does
+-- not re-add any key, so the game's / ConsolePort's / ExtraQuestButton's own
+-- bindings take over again (we never edit those bindings ourselves).
+local function bindingKey()
+	if db.bindMode == 'alt' then return 'ALT-PAD4' end
+	return 'PAD4'
+end
+M.GetBindingKey = bindingKey
+
 local function applyBinding()
-	if not button then return end
+	if not button then return false end
 	if ClearOverrideBindings then pcall(ClearOverrideBindings, button) end
-	if db.bind and SetOverrideBindingClick then
-		SetOverrideBindingClick(button, true, 'PAD4', BUTTON_NAME)
+	if db.bindMode == 'off' then return true end
+	if SetOverrideBindingClick then
+		SetOverrideBindingClick(button, true, bindingKey(), BUTTON_NAME)
+	end
+	return true
+end
+
+-- ConsolePort rewrites gamepad bindings itself (Controller/Layers.lua calls
+-- SetOverrideBindingClick on its own proxy) and watches the SetOverrideBinding*
+-- family with hooksecurefunc (Controller/Input.lua). Either can overwrite or
+-- reset our PAD4 override after we set it, so a hook schedules ONE deferred
+-- re-apply. The flags are the recursion guard: our own SetOverrideBindingClick
+-- fires the hook too, and without them the hook and apply would ping-pong.
+local reapplyScheduled = false
+local reapplyActive = false
+local reapplyCount = 0
+local lastReapplyAt = 0
+local hookInstalled = false
+
+local function nowSeconds()
+	if type(GetTime) == 'function' then
+		local ok, t = pcall(GetTime)
+		if ok and type(t) == 'number' then return t end
+	end
+	return 0
+end
+
+local function runReapply()
+	reapplyScheduled = false
+	if reapplyActive then return end
+	if not button then return end
+	if inCombat() then pending = true; return end
+	reapplyActive = true
+	applyBinding()
+	reapplyActive = false
+	reapplyCount = reapplyCount + 1
+	lastReapplyAt = nowSeconds()
+end
+
+local function scheduleReapply()
+	if not button or db.bindMode == 'off' then return false end
+	if reapplyActive or reapplyScheduled then return false end
+	reapplyScheduled = true
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, runReapply)
+	else
+		runReapply()
+	end
+	return true
+end
+M.ReapplyBinding = function() return scheduleReapply() end
+
+local function installBindingHook()
+	if hookInstalled then return end
+	if type(hooksecurefunc) ~= 'function' then return end
+	hookInstalled = true
+	for _, name in ipairs({ 'SetOverrideBindingClick', 'SetOverrideBinding' }) do
+		pcall(hooksecurefunc, name, function()
+			-- Guard: ignore the call we made ourselves.
+			if reapplyActive or reapplyScheduled then return end
+			scheduleReapply()
+		end)
 	end
 end
+
+-- READ-ONLY: what the client currently resolves for the bound key, whether that
+-- is our button, and the last re-apply bookkeeping. Nothing here writes.
+local function readBindingAction(key)
+	local f = rawget(_G, 'GetBindingAction')
+	if type(f) ~= 'function' then return nil end
+	local ok, action = pcall(f, key)
+	if not ok or action == nil then return nil end
+	return tostring(action)
+end
+
+local function readBindingKey(action)
+	local f = rawget(_G, 'GetBindingKey')
+	if type(f) ~= 'function' then return nil end
+	local ok, key = pcall(f, action)
+	if not ok or key == nil then return nil end
+	return tostring(key)
+end
+
+local function bindingDiag()
+	local key = (db.bindMode == 'off') and 'PAD4' or bindingKey()
+	local action = readBindingAction(key) or 'none'
+	local match = 'unknown'
+	if action ~= 'none' then
+		match = action:find(BUTTON_NAME, 1, true) and 'yes' or 'no'
+	end
+	local shown, enabled = 'none', 'none'
+	if button and type(button.IsShown) == 'function' then
+		local ok, v = pcall(button.IsShown, button)
+		if ok then shown = tostring(v == true) end
+	end
+	if button and type(button.IsEnabled) == 'function' then
+		local ok, v = pcall(button.IsEnabled, button)
+		if ok then enabled = tostring(v == true) end
+	end
+	local typeAttr = button and button:GetAttribute('type') or 'none'
+	local stepAttr = button and button:GetAttribute('step') or 'none'
+	local macro = button and button:GetAttribute('macrotext') or nil
+	macro = macro and tostring(macro):gsub('\n', '|n') or 'none'
+	if #macro > 60 then macro = macro:sub(1, 60) .. '...' end
+	local age = 'none'
+	if lastReapplyAt > 0 then
+		local t = nowSeconds()
+		age = ('%.1fs'):format((t > 0 and t or lastReapplyAt) - lastReapplyAt)
+	end
+	local hint
+	if match == 'yes' then
+		hint = 'our button is the PAD4 target'
+	elseif match == 'no' then
+		hint = 'another addon overwrote PAD4; try /cpsmart bind alt or report this line'
+	else
+		hint = 'cannot read the binding action on this client'
+	end
+	return table.concat({
+		('CPEQ bind: mode=%s key=%s action=%s match=%s extraKey=%s'):format(
+			tostring(db.bindMode), key, action, match,
+			tostring(readBindingKey('EXTRAACTIONBUTTON1') or 'none')),
+		('CPEQ bind: button=%s shown=%s enabled=%s type=%s step=%s macrotext=%s'):format(
+			BUTTON_NAME, shown, enabled, tostring(typeAttr), tostring(stepAttr), macro),
+		('CPEQ bind: reapplies=%d lastReapply=%s crosshair=%s'):format(
+			reapplyCount, age, usingShared and 'shared(SoftTip)' or 'own'),
+		'CPEQ bind: hint=' .. hint,
+	}, '\n')
+end
+M.BindingDiag = bindingDiag
 
 -- Factor the secure wiring so it can be re-applied on regen WITHOUT wrapping
 -- twice (which would stack two PRE preBodies and corrupt the step sequence).
@@ -643,7 +788,15 @@ local function ensureButton()
 	end
 	button = CreateFrame('Button', BUTTON_NAME, UIParent,
 		'SecureActionButtonTemplate,SecureHandlerBaseTemplate')
-	button:RegisterForClicks('AnyUp')
+	-- LeftButtonUp only: one click per press. Registering AnyUp (or both
+	-- Down/Up) can deliver two clicks or none depending on the input path.
+	button:RegisterForClicks('LeftButtonUp')
+	-- The button is the override target, so it stays shown and enabled. A hidden
+	-- protected button is not a reliable click target for override bindings.
+	-- There is no texture/anchor, so "shown" costs nothing on screen; do NOT
+	-- replace this with SetAlpha(0) + Hide.
+	if button.Enable then pcall(button.Enable, button) end
+	if button.Show then pcall(button.Show, button) end
 	button:SetAttribute('type', 'macro')
 	button:SetAttribute('step', 1)
 	button:SetAttribute('mode', db.mode or 'item')
@@ -733,6 +886,7 @@ local function crosshairXY()
 	local names = {
 		'ConsolePort_CombatModeCrosshairFrame',
 		'ConsolePortForeverModCrosshairFrame',
+		'CPSoftTipFrame',
 		'CPEQCrosshairFrame',
 	}
 	for _, name in ipairs(names) do
@@ -777,12 +931,13 @@ local function diag()
 			cvarText('GamePadCursorCentering'),
 			cvarText('GamePadCursorCenteredEmulation'),
 			cvarText('CursorCenteredYPos'), mac),
-		(' mode=%s step=%s item=%s spell=%s anchor=%s extra=%s xhair=%s'):format(
+		(' mode=%s step=%s item=%s spell=%s anchor=%s extra=%s xhair=%s crosshair=%s'):format(
 			tostring(db.mode),
 			button and tostring(button:GetAttribute('step')) or 'none',
 			tostring(currentItem), tostring(sp.name), tostring(db.anchor),
 			tostring(db.extra),
-			db.xhair == false and 'off' or 'on'),
+			db.xhair == false and 'off' or 'on',
+			usingShared and 'shared(SoftTip)' or 'own'),
 	}, '\n')
 end
 
@@ -799,7 +954,7 @@ local STARTING_SCALE = 1
 local ENDING_SCALE = 0.9
 local SCALE_DURATION = 0.15
 local CROSSHAIR_TEXTURE_BASE =
-	'Interface\\AddOns\\ConsolePort_ExtraQuestButton\\assets\\crosshairDefault'
+	'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault'
 local REACTION_COLORS = {
 	hostile  = { 1, 0.2, 0.3, 1 },   -- red
 	friendly = { 0, 1, 0.3, 0.8 },   -- green
@@ -858,6 +1013,9 @@ local function setCrosshairAppearance(state)
 end
 
 local function handleCrosshairReaction(target)
+	-- In shared mode ConsolePort_SoftTip owns the frame and recolors it from its
+	-- own soft-target events. Do not duplicate that logic here.
+	if usingShared then return end
 	local exists = safeCall(UnitExists, target)
 	local guid = safeCall(UnitGUID, target)
 	local reaction = safeCall(UnitReaction, 'player', target)
@@ -873,10 +1031,76 @@ local function handleCrosshairReaction(target)
 	setCrosshairAppearance(state)
 end
 
+-- Shared crosshair. When ConsolePort_SoftTip is installed it OWNS the crosshair;
+-- this addon acquires the same frame instead of creating CPEQCrosshairFrame, so
+-- two crosshairs are never drawn. Load order is handled by adoptShared on
+-- ADDON_LOADED: a late SoftTip makes us hide our own frame and acquire the
+-- shared one. Without SoftTip the previous local crosshair is used unchanged.
+local function softTipApi()
+	local api = rawget(_G, 'CPSoftTip')
+	if type(api) == 'table'
+		and type(api.AcquireCrosshair) == 'function'
+		and type(api.ReleaseCrosshair) == 'function' then
+		return api
+	end
+	return nil
+end
+M.GetSoftTip = softTipApi
+
+local function isSharedCrosshair()
+	return usingShared
+end
+M.IsCrosshairShared = isSharedCrosshair
+
+local function releaseShared()
+	if not usingShared then return false end
+	local api = sharedOwner or softTipApi()
+	usingShared = false
+	sharedOwner = nil
+	if api then pcall(api.ReleaseCrosshair, api, SHARE_KEY) end
+	return true
+end
+
+local function adoptShared(api)
+	api = api or softTipApi()
+	if not api then return false end
+	if usingShared then return true end
+	usingShared = true
+	sharedOwner = api
+	-- Our own frame, if an earlier load order already built it, must go away.
+	if crosshairFrame then
+		crosshairFrame:Hide()
+		if crosshairTexture then crosshairTexture:Hide() end
+	end
+	if db.xhair ~= false then
+		pcall(api.AcquireCrosshair, api, SHARE_KEY)
+	end
+	return true
+end
+M.AdoptSoftTipCrosshair = function() return adoptShared() end
+M.ReleaseSoftTipCrosshair = releaseShared
+
 -- Toggle persisted in OUR CPEQDB. No CVar / ConsolePort write here.
+-- Shared mode: the toggle releases / re-acquires our claim on SoftTip's
+-- crosshair; SoftTip still draws it for its own claim while it is enabled.
 local function setCrosshairEnabled(enabled)
 	local on = enabled and true or false
 	db.xhair = on
+	if usingShared then
+		local api = sharedOwner or softTipApi()
+		if api then
+			if on then
+				pcall(api.AcquireCrosshair, api, SHARE_KEY)
+			else
+				pcall(api.ReleaseCrosshair, api, SHARE_KEY)
+			end
+		end
+		if crosshairFrame and not on then
+			crosshairFrame:Hide()
+			if crosshairTexture then crosshairTexture:Hide() end
+		end
+		return on
+	end
 	if crosshairFrame then
 		if on then
 			crosshairFrame:Show()
@@ -890,6 +1114,7 @@ local function setCrosshairEnabled(enabled)
 end
 
 local function initCrosshair()
+	if usingShared then return nil end
 	if crosshairFrame then return crosshairFrame end
 	if not CreateFrame then return nil end
 	crosshairY = readCrosshairY()
@@ -970,18 +1195,19 @@ local function slash(msg)
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
-		local line = ('CPEQ: mode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s'):format(
+		local line = ('CPEQ: mode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s crosshair=%s'):format(
 			tostring(db.mode), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
 			button and tostring(button:GetAttribute('step')) or 'none',
-			db.bind and 'PAD4' or 'off',
+			db.bind and (db.bindMode == 'alt' and 'ALT-PAD4' or 'PAD4') or 'off',
 			anchorText,
 			db.xhair == false and 'off' or 'on',
 			cvarText('CursorCenteredYPos'),
 			tostring(db.extra),
 			iconSlotText, tostring(iconSource), tostring(iconTextureID or 'none'),
-			db.icon and 'on' or 'off')
+			db.icon and 'on' or 'off',
+			usingShared and 'shared(SoftTip)' or 'own')
 		say(line .. ' macro conditional=extrabar\n' .. diag())
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
@@ -1009,17 +1235,23 @@ local function slash(msg)
 		end
 	elseif cmd == 'bind' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
-		if v == 'on' or v == 'off' then
-			db.bind = (v == 'on')
+		-- 'on'/'off' stay as aliases for the old boolean command.
+		if v == 'on' then v = 'pad4' end
+		if v == 'pad4' or v == 'alt' or v == 'off' then
+			db.bindMode = v
+			db.bind = (v ~= 'off')
 			if button and inCombat() then
 				pending = true
 				say('CPEQ: bind ' .. v .. ' (applies after combat)')
 			else
 				applyWiring()
-				say('CPEQ: bind ' .. v)
+				say('CPEQ: bind ' .. v .. ' (' .. (v == 'off' and 'released' or bindingKey()) .. ')')
 			end
+		elseif v == '' then
+			say(bindingDiag())
 		else
-			say('CPEQ: usage: /cpeq bind on|off')
+			say('CPEQ: usage: /cpsmart bind pad4|alt|off')
+			say(bindingDiag())
 		end
 	elseif cmd == 'icon' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
@@ -1060,7 +1292,8 @@ local function slash(msg)
 				wrote('CursorCenteredYPos')))
 	else
 		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
-			.. ' anchor cursor|target | target | extra auto|on|off | bind on|off |'
+			.. ' anchor cursor|target | target | extra auto|on|off |'
+			.. ' bind [pad4|alt|off] |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
 	end
 end
@@ -1091,6 +1324,12 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ADDON_LOADED' then
+			-- Any ADDON_LOADED may be the moment ConsolePort_SoftTip appears
+			-- after us. Adopt its crosshair then, so load order does not matter.
+			if not usingShared and softTipApi() then
+				adoptShared()
+				if db.xhair == false then setCrosshairEnabled(false) end
+			end
 			-- ExtraQuestButton is optional. Only re-read it when it actually
 			-- loads; never Enable/Load it ourselves.
 			if arg1 == 'ExtraQuestButton' then
@@ -1098,13 +1337,16 @@ local function ensureEvents()
 				refreshItemMacro()
 				refreshIcon()
 			elseif arg1 == 'ConsolePort' then
-				-- Slot frames may only exist after ConsolePort finishes loading.
+				-- Slot frames may only exist after ConsolePort finishes loading,
+				-- and ConsolePort rewrites gamepad bindings in that window.
 				refreshIcon()
+				scheduleReapply()
 			end
 			return
 		end
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
 			or event == 'PLAYER_ENTERING_WORLD' then
+			if event == 'PLAYER_ENTERING_WORLD' then scheduleReapply() end
 			refreshIcon()
 			return
 		end
@@ -1117,6 +1359,7 @@ local function ensureEvents()
 			stampCurrent()
 			refreshIcon()
 			pending = false
+			scheduleReapply()
 			return
 		end
 		if event == 'PLAYER_LOGIN' then
@@ -1127,7 +1370,12 @@ local function ensureEvents()
 			return
 		end
 		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
-		-- only (refreshItemMacro defers in combat).
+		-- only (refreshItemMacro defers in combat). Zone changes also re-apply
+		-- the key override because load/zone transitions can reset bindings.
+		if event == 'ZONE_CHANGED' or event == 'ZONE_CHANGED_INDOORS'
+			or event == 'ZONE_CHANGED_NEW_AREA' then
+			scheduleReapply()
+		end
 		refreshItemMacro()
 		refreshIcon()
 	end)
@@ -1135,8 +1383,12 @@ end
 
 ensureEvents()
 ensureButton()
+installBindingHook()
 applyTargetingCVars()
--- Crosshair is built after the CVars are applied so it reads the persisted Y.
+-- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
+-- otherwise build and own our own (previous behavior). A SoftTip that loads
+-- later is picked up by the ADDON_LOADED handler.
+if softTipApi() then adoptShared() end
 initCrosshair()
 if db.xhair == false then setCrosshairEnabled(false) end
 -- Icon overlay last: it needs currentItem/mode from the initial stamp.
