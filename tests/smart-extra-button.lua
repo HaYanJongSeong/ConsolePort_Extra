@@ -47,6 +47,8 @@ local GLOBALS_TO_CLEAR = {
 	'SlashCmdList', 'SLASH_CPEQ1', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
 	'hooksecurefunc', 'C_Timer', 'GetBindingAction', 'GetBindingKey', 'GetTime',
 	'C_QuestLog', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
+	-- 0.10.0 auto-candidate read-only host APIs.
+	'C_ZoneAbility', 'C_ActionBar',
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
 	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
 	'ConsolePortForeverModCrosshairFrame',
@@ -114,6 +116,7 @@ local function loadMod(opts)
 		setBindings = {}, bindingClicks = {}, saveBindings = 0,
 		setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
 		forbidden = 0, prints = {}, questCalls = {}, tooltip = {},
+		candidateCalls = {}, -- 0.10.0 read-only source probes
 		crosshairFrame = nil, iconOverlay = nil, tooltipCreations = 0,
 		hooks = {}, timers = {}, now = 100,
 		macroCreates = 0, macroCreateCalls = {}, macroStore = {},
@@ -555,6 +558,19 @@ local function loadMod(opts)
 				return indexById[questID]
 			end
 		end
+		-- 0.10.0 watch list: watch index -> questID. The item lookup still goes
+		-- through GetQuestLogSpecialItemInfo(log index) via indexById/questAt.
+		if qm.watches then
+			function G.C_QuestLog.GetNumQuestWatches()
+				T.questCalls.watchNum = (T.questCalls.watchNum or 0) + 1
+				return qm.watchCount or #qm.watches
+			end
+			function G.C_QuestLog.GetQuestIDForQuestWatchIndex(i)
+				T.questCalls.watchIndexes = T.questCalls.watchIndexes or {}
+				T.questCalls.watchIndexes[#T.questCalls.watchIndexes + 1] = i
+				return qm.watches[i]
+			end
+		end
 	end
 	if opts.questClassic then
 		local qc = opts.questClassic
@@ -567,6 +583,35 @@ local function loadMod(opts)
 			local ret = qc.entries and qc.entries[index]
 			if type(ret) == 'table' then return unpackFn(ret) end
 			return ret
+		end
+	end
+	-- 0.10.0 auto-candidate read-only APIs. No write trap is involved here;
+	-- forbidden counters stay driven by the binding / ConsolePort-write traps.
+	if opts.zoneAbilities then
+		G.C_ZoneAbility = {
+			GetActiveAbilities = function()
+				T.candidateCalls.zone = (T.candidateCalls.zone or 0) + 1
+				return opts.zoneAbilities
+			end,
+		}
+	end
+	if opts.spellActionButtons then
+		G.C_ActionBar = {
+			FindSpellActionButtons = function(spellID)
+				T.candidateCalls.findButtons = T.candidateCalls.findButtons or {}
+				T.candidateCalls.findButtons[spellID] =
+					(T.candidateCalls.findButtons[spellID] or 0) + 1
+				return opts.spellActionButtons[spellID]
+			end,
+		}
+	end
+	if opts.itemUsable then
+		G.C_Item = G.C_Item or {}
+		function G.C_Item.IsUsableItem(id)
+			T.candidateCalls.usable = T.candidateCalls.usable or {}
+			T.candidateCalls.usable[id] = true
+			if opts.itemUsableThrow then error('IsUsableItem boom') end
+			return opts.itemUsable[id]
 		end
 	end
 	if opts.isSecret or opts.canAccess then
@@ -2227,7 +2272,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.9.4', 'AC: version is 0.9.4')
+	check(M.Version == '0.10.0', 'AC: version is 0.10.0')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2700,6 +2745,250 @@ do
 		'AF: no /click line remains in any stamped macro')
 	check(T8.button.attrs.type == 'macro' and T8.button.attrs.useAction == false,
 		'AF: a resolved cast keeps the macro state')
+end
+
+--------------------------------------------------------------------------------
+-- AG: 0.10.0 auto candidates + command-only cycling --------------------------
+local function hasCandidate(M, key)
+	for _, c in ipairs(M.GetCandidates() or {}) do
+		if c.key == key then return c end
+	end
+	return nil
+end
+
+-- AG1: watched quest -> questID -> log index -> item candidate + meta questID.
+do
+	local T, M = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 0,
+			indexById = { [700] = 3 },
+			questAt = { [3] = 700 },
+			items = { [700] = { '|Hitem:700700:0:0|h[Watch Item]|h' } },
+			watches = { 700 },
+		},
+	})
+	local c = hasCandidate(M, 'item:700700')
+	check((T.questCalls.watchNum or 0) >= 1, 'AG1: GetNumQuestWatches was read')
+	check(T.questCalls.watchIndexes and T.questCalls.watchIndexes[1] == 1,
+		'AG1: GetQuestIDForQuestWatchIndex got the watch index')
+	check(c ~= nil, 'AG1: watch-only quest item becomes a candidate')
+	check(c ~= nil and c.kind == 'item' and c.id == 700700,
+		'AG1: candidate is item:700700')
+	check(c ~= nil and c.meta.questID == 700 and c.meta.source == 'watch',
+		'AG1: candidate meta carries questID / watch source')
+	check(T.button.attrs.type == 'action',
+		'AG1: watch-only item does not change the legacy macro state')
+end
+
+-- AG2: active zone abilities, excluding spells already on the action bar.
+do
+	local T, M = loadMod({
+		noEqb = true,
+		zoneAbilities = {
+			{ spellID = 12345, name = 'Fake AoE Spell' },
+			{ spellID = 67890, name = 'Second Spell' },
+		},
+		spellActionButtons = { [67890] = { 7 } },
+	})
+	check((T.candidateCalls.zone or 0) >= 1, 'AG2: GetActiveAbilities read')
+	check(T.candidateCalls.findButtons
+		and (T.candidateCalls.findButtons[12345] or 0) >= 1,
+		'AG2: FindSpellActionButtons checked the zone spell')
+	check(hasCandidate(M, 'spell:12345') ~= nil,
+		'AG2: zone spell not on the action bar becomes a candidate')
+	check(hasCandidate(M, 'spell:67890') == nil,
+		'AG2: zone spell already on the action bar is excluded')
+	check(#M.GetCandidates() == 2, 'AG2: spell + extra action candidate only')
+end
+
+-- AG3: extra action candidate follows db.extra policy (auto/on/off).
+do
+	local T1, M1 = loadMod({ noEqb = true, extraFrame = true,
+		extraActionAttr = 42 })
+	check(hasCandidate(M1, 'action:42') ~= nil,
+		'AG3: auto policy adds the resolved extra action')
+	G.SlashCmdList.CPSMART('extra off')
+	M1.CollectCandidates()
+	check(hasCandidate(M1, 'action:42') == nil,
+		'AG3: extra=off drops the action candidate')
+	check(#M1.GetCandidates() == 0, 'AG3: off with no other source -> empty list')
+
+	local T2, M2 = loadMod({ noEqb = true, extraFrame = true,
+		extraActionAttr = 42, dbSeed = { extra = 'off' } })
+	check(hasCandidate(M2, 'action:42') == nil,
+		'AG3: persisted extra=off has no action candidate at load')
+	local T3, M3 = loadMod({ noEqb = true, extraFrame = true,
+		extraActionAttr = 42, dbSeed = { extra = 'on' } })
+	check(hasCandidate(M3, 'action:42') ~= nil,
+		'AG3: persisted extra=on has the action candidate at load')
+end
+
+-- AG4: dedupe on kind:id when the same item comes from log and watch.
+do
+	local T, M = loadMod({
+		noEqb = true,
+		questModern = {
+			ids = { 1002 },
+			indexById = { [1002] = 1 },
+			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } },
+			watches = { 1002 },
+		},
+	})
+	local count = 0
+	for _, c in ipairs(M.GetCandidates()) do
+		if c.key == 'item:556677' then count = count + 1 end
+	end
+	check(count == 1, 'AG4: quest log + watch duplicate collapses to one candidate')
+	local c = hasCandidate(M, 'item:556677')
+	check(c ~= nil and c.meta.source == 'questlog',
+		'AG4: first source (quest log) wins the meta')
+end
+
+-- AG5: hard cap of eight candidates.
+do
+	local spells = {}
+	for i = 1, 10 do spells[#spells + 1] = { spellID = 30000 + i } end
+	local T, M = loadMod({ noEqb = true, zoneAbilities = spells,
+		dbSeed = { extra = 'off' } })
+	check(#M.GetCandidates() == 8, 'AG5: candidate list capped at 8')
+	check(hasCandidate(M, 'spell:30009') == nil,
+		'AG5: ninth spell is dropped')
+end
+
+-- AG6: the new read-only refresh events are registered and actually refresh.
+do
+	local T, M = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
+		zoneAbilities = { { spellID = 12345 } } })
+	for _, e in ipairs({
+		'QUEST_WATCH_LIST_CHANGED', 'QUEST_WATCH_UPDATE', 'QUEST_DATA_LOAD_RESULT',
+		'UNIT_QUEST_LOG_CHANGED', 'SPELLS_CHANGED', 'ACTIONBAR_SLOT_CHANGED',
+		'BAG_UPDATE_DELAYED', 'UPDATE_BINDINGS', 'UPDATE_EXTRA_ACTIONBAR',
+		'PLAYER_ENTERING_WORLD',
+	}) do
+		check(T.events[e] == true, 'AG6: ' .. e .. ' registered')
+	end
+	G.C_ZoneAbility.GetActiveAbilities = function() return { { spellID = 67890 } } end
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(hasCandidate(M, 'spell:12345') == nil
+		and hasCandidate(M, 'spell:67890') ~= nil,
+		'AG6: UPDATE_EXTRA_ACTIONBAR refreshes the candidate list')
+	G.C_ZoneAbility.GetActiveAbilities = function() return {} end
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(#M.GetCandidates() == 0, 'AG6: BAG_UPDATE_DELAYED refreshes candidates')
+end
+
+-- AG7: combat cycle persists the index but defers the secure stamp to regen.
+do
+	local T, M = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
+		zoneAbilities = { { spellID = 12345 }, { spellID = 67890 } } })
+	local b = T.button
+	local before = b.attrs.macroSpell1
+	T.combat = true
+	G.SlashCmdList.CPSMART('next')
+	check(M.GetCandidateIndex() == 2, 'AG7: next persists the index in combat')
+	check(b.attrs.macroSpell1 == before,
+		'AG7: no protected macro write while in combat')
+	check(M.IsPending() == true, 'AG7: combat cycle sets pending')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(b.attrs.macroSpell1 == castSoft('Second Spell'),
+		'AG7: regen stamps the selected spell candidate')
+	check(M.IsPending() == false, 'AG7: regen clears pending')
+end
+
+-- AG8: command-only cycling wraps 1..n and never touches db.mode / db.spell.
+do
+	local T, M = loadMod({ noEqb = true, dbSeed = {
+		extra = 'off', mode = 'spell',
+		spell = { id = 12345, name = 'Fake AoE Spell' },
+	}, zoneAbilities = { { spellID = 12345 }, { spellID = 67890 } } })
+	local db = M.GetDB()
+	G.SlashCmdList.CPSMART('next')
+	check(M.GetCandidateIndex() == 2, 'AG8: first next advances to index 2')
+	check(db.mode == 'spell' and db.spell.id == 12345,
+		'AG8: db.mode / db.spell untouched by cycle')
+	check(T.button.attrs.mode == 'spell'
+		and T.button.attrs.macroSpell1 == castSoft('Second Spell'),
+		'AG8: secure mode follows the candidate, not db.mode')
+	G.SlashCmdList.CPSMART('cycle')
+	check(M.GetCandidateIndex() == 1, 'AG8: cycle alias wraps to index 1')
+	check(T.button.attrs.macroSpell1 == castSoft('Fake AoE Spell'),
+		'AG8: wrapped cycle re-stamps index 1')
+	for _ = 1, 3 do T.button:Click() end
+	check(M.GetCandidateIndex() == 1, 'AG8: Y presses never advance the index')
+	check(T.button.attrs.debugClicks == 3, 'AG8: debugClicks still counted on Y')
+end
+
+-- AG9: item candidate uses plain /use macros; /cpsmart candidates + status.
+do
+	local T, M = loadMod({
+		noEqb = true,
+		dbSeed = { extra = 'off', mode = 'spell',
+			spell = { id = 12345, name = 'Fake AoE Spell' } },
+		questModern = {
+			count = 0,
+			indexById = { [700] = 3 },
+			questAt = { [3] = 700 },
+			items = { [700] = { '|Hitem:700700:0:0|h[Watch Item]|h' } },
+			watches = { 700 },
+		},
+	})
+	G.SlashCmdList.CPSMART('next')
+	local a = T.button.attrs
+	check(a.type == 'macro' and a.mode == 'item',
+		'AG9: item candidate stamps a macro with mode=item')
+	check(a.macroItem1 == useSoft('item:700700'),
+		'AG9: /use body stamped (no /click chaining)')
+	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:700700',
+		'AG9: second press uses /use [@cursor]')
+	check(a.macroSpell1 == nil, 'AG9: no spell macro left after selecting an item')
+	check(M.GetDB().mode == 'spell', 'AG9: db.mode stays spell')
+	G.SlashCmdList.CPSMART('candidates')
+	local out = table.concat(T.prints, '\n')
+	check(out:find('candidates=1', 1, true) ~= nil,
+		'AG9: /cpsmart candidates prints the count')
+	check(out:find('item:700700', 1, true) ~= nil,
+		'AG9: /cpsmart candidates lists the item candidate')
+	G.SlashCmdList.CPSMART('status')
+	local s = table.concat(T.prints, '\n')
+	check(s:find('candidates=1', 1, true) ~= nil
+		and s:find('candidate=item:700700', 1, true) ~= nil,
+		'AG9: status shows candidates=<n> and the current candidate')
+end
+
+-- AG10: action candidate keeps the existing useAction / debugClicks path.
+do
+	local T, M = loadMod({ noEqb = true, extraFrame = true,
+		extraActionAttr = 42, dbSeed = { mode = 'item' } })
+	G.SlashCmdList.CPSMART('next')
+	check(T.button.attrs.type == 'action' and T.button.attrs.action == 42,
+		'AG10: action candidate uses protected type=action')
+	check(M.IsUseAction() == true, 'AG10: existing useAction path selected')
+	local step = T.button.attrs.step
+	for _ = 1, 3 do T.button:Click() end
+	check(T.button.attrs.debugClicks == 3 and T.button.attrs.step == step,
+		'AG10: debugClicks kept, step untouched in the action state')
+end
+
+-- AG11: read-only validation never throws; explicit false drops an item.
+do
+	local T, M = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
+		itemUsableThrow = true, itemUsable = {},
+		questModern = { ids = { 1002 },
+			indexById = { [1002] = 1 },
+			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } } } })
+	check((T.candidateCalls.usable or {})[556677] == true,
+		'AG11: C_Item.IsUsableItem was pcall-guarded')
+	check(#M.GetCandidates() == 1,
+		'AG11: an IsUsableItem error keeps (never crashes on) the candidate')
+	local T2, M2 = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
+		itemUsable = { [556677] = false },
+		questModern = { ids = { 1002 },
+			indexById = { [1002] = 1 },
+			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } } } })
+	check(#M2.GetCandidates() == 0,
+		'AG11: explicit IsUsableItem=false drops the candidate')
 end
 
 local totalForbidden = 0

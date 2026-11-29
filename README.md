@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.9.4** (11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.10.0** (읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환. 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -33,8 +33,10 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 ```
 /cpsmart spell <이름|ID>  사용할 AoE 주문 지정 (예: /cpsmart spell 12345)
 /cpsmart item             퀘스트 아이템 모드로 전환
+/cpsmart next             자동 후보 다음으로 순환 (별칭 /cpsmart cycle, 명령 전용)
+/cpsmart candidates       감지된 후보 목록 출력 (읽기 전용)
 /cpsmart reset            두 단계 시퀀스를 1단계로 되돌림
-/cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 + fallback/actionId/debugClicks + 매크로 생성 상태 출력
+/cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 + fallback/actionId/debugClicks + candidates/candidate + 매크로 생성 상태 출력
 /cpsmart macros           전역 매크로 이름/아이콘/본문 요약 (읽기 전용)
 /cpsmart diag             커서/십자선 진단 전체 출력 (읽기 전용)
 /cpsmart cursor           /cpsmart diag 와 동일 (진단 전용, 앵커를 바꾸지 않음)
@@ -127,6 +129,27 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때
 
 2번 누름은 어느 모드에서도 기존 시전 단계(`/stopspelltarget` + `[@cursor]`)다. `auto`/`on`/`off` 변경은 보호 속성 재기록이므로 전투 중에는 보류되고 전투 종료 때 적용된다. `ExtraActionButton1.action`이 상황에 따라 바뀌면 **다음 비전투 시점**에 새 id가 반영된다.
 
+## 자동 후보 감지 / 순환 — 0.10.0
+
+`collectCandidates()`는 읽기 전용 클라이언트 API로 Y가 쓸 수 있는 항목을 모아 **이 애드온의 `CPEQDB`**에 저장한다(`candidates` 배열, `candidateIndex` 정수). ConsolePort DB/바인딩/CVar는 건드리지 않는다.
+
+감지 순서:
+
+1. **퀘스트 로그 전체:** `C_QuestLog.GetNumQuestLogEntries` → `GetInfo` → `questLogIndex` 우선, 없으면 `GetLogIndexForQuestID`(폴백 `GetQuestLogIndexForQuestID`) → `GetQuestLogSpecialItemInfo(로그 인덱스)` → `item:<id>`(메타 `questID`). 전역 인덱스 API 경로도 유지한다.
+2. **감시(watch) 목록:** `GetNumQuestWatches` → `GetQuestIDForQuestWatchIndex` → `GetLogIndexForQuestID` → 같은 아이템 경로.
+3. **존 능력:** `C_ZoneAbility.GetActiveAbilities()` → `spell:<id>`. `C_ActionBar.FindSpellActionButtons(spellID)`가 버튼을 반환하면 이미 액션바에 있으므로 제외한다.
+4. **기타행동:** `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`(217) → `action:<id>`. `db.extra=off`면 후보에서 제외한다.
+
+`kind:id`로 중복 제거하고 **최대 8개**다. `C_Item.IsUsableItem`은 pcall로 확인한다. API가 없거나 예외면 "알 수 없음"으로 유지하고 명시적 `false`만 제외한다.
+
+`/cpsmart next`(별칭 `cycle`)는 저장된 `candidateIndex`만 `1 → … → 1`로 바꾸고 즉시 스탬프한다. **`db.mode`는 바꾸지 않는다.** 버튼의 보호 `mode` 속성만 후보 종류에 맞춰 PRE가 `/cast` 또는 `/use` 매크로를 고르게 한다. 주문/아이템 후보는 체이닝 없는 일반 `/cast`·`/use` 매크로, 기타행동 후보는 기존 `type='action'` 경로(`debugClicks` 유지)를 쓴다.
+
+**Y를 누를 때마다 후보가 넘어가지 않는다.** 순환은 명령으로만 한다. 전투 중 명령은 인덱스만 저장하고 `pending`을 세운 뒤 `PLAYER_REGEN_ENABLED`에 반영한다. PRE의 `cycleN` 속성 전환 확장은 보호 속성 쓰기 자체가 전투 중 금지되어 실익이 없으므로 적용하지 않았다(보류 패턴으로 같은 안전성을 확보한다).
+
+`/cpsmart candidates`는 목록을, `/cpsmart status`는 `candidates=<n>`, `candidate=<key>`, `candidateActive=yes|no`를 출력한다. 갱신 이벤트: `QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`, `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`, `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`, `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`(기존 `QUEST_LOG_UPDATE`도 유지). 수동 `spell`/`item`/`extra` 명령은 후보 선택을 해제하고 기존 동작으로 돌아간다.
+
+**인게임 미검증:** 실제 퀘스트/watch API 반환값, 존 능력 감지, 후보 순환 뒤 Y 입력 동작은 게임에서 확인하지 않았다.
+
 ### 읽기 전용 클릭 카운터
 
 PRE 실행마다 `debugClicks`를 1 증가시킨다(동작에 영향 없음). 인게임에서 Y 입력이 버튼까지 도달했는지 확인:
@@ -191,7 +214,8 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 - 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar를 맞추지만 환경에 따라 어긋날 수 있다. `/cpsmart diag` 로 확인하고 `/cpsmart anchor target` 폴백을 쓴다.
 - 크로스바 슬롯 이름·레이아웃은 ConsolePort 버전/설정에 따라 다를 수 있다. **인게임 검증 불가**이며, 탐색 실패 시 아이콘을 그리지 않는다. 실제 슬롯 이름이 다르면 `iconSlot=missing` 이 표시된다.
 - 아이콘 오버레이는 보호 슬롯에 앵커되므로 전투 중 갱신되지 않는다.
-- 퀘스트 아이템 재읽기, 주문 지정, 초기화는 전투 밖에서만 일어난다.
+- 퀘스트 아이템 재읽기, 주문 지정, 초기화, 후보 순환 스탬프는 전투 밖에서만 일어난다(전투 중에는 인덱스만 저장하고 `pending` → 전투 종료 반영).
+- **자동 후보 감지는 인게임 미검증**이다. 퀘스트/watch 목록과 존 능력 API의 실제 반환 형태, `FindSpellActionButtons` 제외 결과, 후보 선택 후 Y 입력은 게임에서 확인해야 한다.
 - toc 메타데이터: `## RequiredDeps: ConsolePort`로 애드온 목록에서 ConsolePort 하위에 묶인다.
   `## OptionalDeps: ExtraQuestButton` — **ExtraQuestButton은 선택 사항이며 없어도 동작한다.**
   아이콘은 `## IconTexture: Interface\Icons\INV_Misc_QuestionMark`(Blizzard 기본 퀘스트 아이콘, 새 파일 없음).
@@ -216,7 +240,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.9.4): `passed=547 failed=0 scenarios=111`.
+현재 기준(0.10.0): `passed=605 failed=0 scenarios=125`.
 
 ## 진단 기록 (ConsolePort_BugFix 로 이전)
 

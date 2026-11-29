@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). Current version: **0.9.4**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). Current version: **0.10.0**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No key binding is ever written by the addon.
@@ -67,6 +67,25 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   type/macrotext/step while `useAction` is set. `db.extra`: `auto` (default,
   extra bar up or no cast -> action; else item/spell macro), `on` (always
   action), `off` (no action branch).
+- **0.10.0 auto candidates:** `collectCandidates()` reads the full quest log
+  and watch list (`GetNumQuestWatches` / `GetQuestIDForQuestWatchIndex` →
+  `GetLogIndexForQuestID` → `GetQuestLogSpecialItemInfo(index)`),
+  `C_ZoneAbility.GetActiveAbilities()` minus spells already found by
+  `C_ActionBar.FindSpellActionButtons`, and the extra action (respecting
+  `db.extra`). Dedupe on `kind:id`, cap 8, pcall `C_Item.IsUsableItem`. Store
+  ONLY in our `CPEQDB.candidates` / `CPEQDB.candidateIndex`. `/cpsmart next`
+  (alias `cycle`) advances the index and stamps immediately out of combat;
+  in combat persist the index + `pending`, apply on `PLAYER_REGEN_ENABLED`.
+  **Never advance on a Y press.** `db.mode` is never written by cycling; only
+  the button's protected `mode` attribute changes so PRE picks `/cast` or
+  `/use` for spell/item candidates. Action candidates reuse `type='action'`
+  and keep `debugClicks`. Manual `spell`/`item`/`extra` commands take over.
+  New refresh events: `QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`,
+  `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`,
+  `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`,
+  `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD` (plus existing
+  `QUEST_LOG_UPDATE`). `/cpsmart candidates` prints the list; `status` prints
+  `candidates=<n>` / `candidate=<key>` / `candidateActive=yes|no`.
 - PRE increments read-only `debugClicks` on every click; report via
   `/script print(CPEQButton:GetAttribute("debugClicks"))` and in
   status/Diag. It must never affect behaviour.
@@ -131,7 +150,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.9.4) is `passed=547 failed=0 scenarios=111`, grow it, never shrink it.
+   Expected baseline (0.10.0) is `passed=605 failed=0 scenarios=125`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
@@ -185,7 +204,12 @@ or ConsolePort settings.
 
 ## Known state
 
-- Tests cover logic only; in-game verification is manual.
+- Tests cover logic only; in-game verification is manual. Auto candidate
+  discovery (watch/zone/action sources) and post-cycle Y behavior are
+  unverified in game.
+- A PRE `cycleN` switch was intentionally NOT added: secure attribute writes
+  are blocked in combat, so pre-stamping cycle slots brings no in-combat
+  benefit; the `pending` + regen pattern gives the same safety.
 - Crossbar slot names/layout can differ between ConsolePort versions, so the
   icon overlay is unverified in game and silently absent when slot discovery
   fails.

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.10.0 - 2026-11-29 (자동 후보 감지 + 명령 전용 순환)
+
+ConsolePort처럼 Y가 쓸 수 있는 항목을 **읽기 전용**으로 자동 감지해 후보를 만들고, 명령으로만 순환한다.
+
+- `collectCandidates()`: 퀘스트 로그 전체 + watch 목록
+  (`GetNumQuestWatches` → `GetQuestIDForQuestWatchIndex` →
+  `GetLogIndexForQuestID` → `GetQuestLogSpecialItemInfo(인덱스)`, 메타 `questID`),
+  존 능력(`C_ZoneAbility.GetActiveAbilities()`, 단
+  `C_ActionBar.FindSpellActionButtons`로 액션바에 이미 있으면 제외), 기타행동
+  (`ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`, `db.extra` 정책
+  따름). `kind:id` 중복 제거, 최대 8개. `C_Item.IsUsableItem`은 pcall로 검증.
+- 저장은 **이 애드온의 `CPEQDB`**에만: `candidates` 배열 + `candidateIndex` 정수.
+  ConsolePort DB/바인딩/CVar 쓰기는 그대로 금지(기존 승인된 두 CVar 외 없음).
+- `/cpsmart next`(별칭 `cycle`): `db.mode`는 건드리지 않고
+  `db.candidateIndex`만 바꾸고 즉시 스탬프. 전투 중에는 인덱스만 저장하고
+  `pending`을 세워 `PLAYER_REGEN_ENABLED`에 반영. **Y 입력은 인덱스를 진행하지
+  않는다.** 주문/아이템은 체이닝 없는 `/cast`/`/use`, 기타행동은 기존
+  `type='action'` 경로 + `debugClicks` 유지. 수동 `spell`/`item`/`extra` 명령이
+  후보 선택을 해제한다.
+- `/cpsmart candidates` 목록 출력, `/cpsmart status`에 `candidates=<n>`,
+  `candidate=<key>`, `candidateActive=yes|no` 추가.
+- 갱신 이벤트 추가: `QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`,
+  `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`,
+  `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`,
+  `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`(`QUEST_LOG_UPDATE` 유지).
+- PRE의 `cycleN` 속성 전환은 보호 속성 쓰기 금지로 전투 중 실익이 없어 보류
+  패턴으로 대체했다. toc / README / AGENTS / design.md 0.10.0.
+  Tests: 605 checks, 125 scenarios. 인게임 미검증(실제 API 반환값·순환 후 입력).
+
 ## 0.9.4 - 2026-11-29 (기타행동: /click 체이닝 제거 → action 직접 실행)
 
  WoW 11.0.2부터 매크로text가 다른 버튼을 `/click`할 수 없다

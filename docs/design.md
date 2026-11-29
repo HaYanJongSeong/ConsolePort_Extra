@@ -93,6 +93,39 @@ when Y reached `CPEQButton`. 0.9.4 removed every `/click` line from macrotext:
 never used to swap protected attributes during combat. A change to
 `ExtraActionButton1.action` is picked up at the next out-of-combat refresh.
 
+## Auto candidates and command-only cycling (0.10.0)
+
+ConsolePort's `Rings/Controller/Auto.lua` discovers usable things from the quest
+log/watch list, zone abilities and the extra action. Y should reach any of them
+without the player editing a macro, but a Y press must keep doing exactly what
+it does today. The two needs are separated:
+
+- **Discovery is read-only** and happens at load and on the precise refresh
+  events (`QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`,
+  `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`,
+  `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`,
+  `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`, plus the existing
+  `QUEST_LOG_UPDATE`). Quest items come from the full log **and** the watch list
+  (watch index → `GetQuestIDForQuestWatchIndex` → `GetLogIndexForQuestID` →
+  `GetQuestLogSpecialItemInfo(log index)`); the meta `questID` is kept. Zone
+  abilities are dropped when `C_ActionBar.FindSpellActionButtons` shows they
+  are already on the bar. The extra action follows `db.extra`. Dedupe is by
+  `kind:id`, capped at 8. `C_Item.IsUsableItem` is pcall-guarded: missing API or
+  an error means unknown (keep), an explicit `false` drops the item.
+- **Storage is ours only:** `CPEQDB.candidates` (array) and
+  `CPEQDB.candidateIndex` (1-based integer). No ConsolePort DB, binding or CVar
+  write is added.
+- **Cycling is command-only:** `/cpsmart next` (`/cpsmart cycle`) advances the
+  saved index and stamps the candidate immediately. It never changes `db.mode`
+  or `db.spell`; only the button's protected `mode` attribute is set to the
+  candidate's kind, which is how PRE selects `macroSpellN` vs `macroItemN`.
+  Item/spell candidates get plain `/cast` and `/use` bodies (11.0.2 blocks
+  `/click` chaining); action candidates reuse the 0.9.4 `type='action'` path and
+  keep `debugClicks`. Manual `spell`/`item`/`extra` commands clear the
+  candidate selection so existing behavior is unchanged for old installs.
+- **In combat** the command only changes the saved index and sets `pending`;
+  `PLAYER_REGEN_ENABLED` applies the stamp. A Y press never changes the index.
+
 ## Anchor default: cursor
 
 SoftTip draws the crosshair at `CursorCenteredYPos`, so the game cursor and the
@@ -168,4 +201,10 @@ hover on Blizzard's global `GameTooltip`.
 - Macro `/click` chaining to ExtraActionButton1 / ExtraQuestButton: blocked in
   11.0.2+ (https://warcraft.wiki.gg/wiki/MACRO_click); replaced by the secure
   `action` attribute on `CPEQButton`.
+- Pre-stamping `cycleN` secure attributes and switching them from PRE: all
+  attribute writes on a secure frame are blocked in combat, so a PRE-side
+  switch cannot happen there either. The `pending` + `PLAYER_REGEN_ENABLED`
+  deferral keeps the same safety without duplicated macro state.
+- Advancing the candidate on each Y press: rejected because it would change
+  what the existing single-key gesture does. Cycling stays command-only.
 - Copying Forever UI wholesale: too much surface area for one button.

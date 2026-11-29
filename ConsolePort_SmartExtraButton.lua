@@ -46,6 +46,20 @@
 --   /script print(CPEQButton:GetAttribute('debugClicks')) proves in-game that
 --   Y reached this button. It affects no behaviour.
 --
+-- AUTO CANDIDATES (0.10.0):
+--   Y can now cycle a READ-ONLY discovered list of quest items (full quest log
+--   plus the watch list), active zone abilities not already on the action bar,
+--   and the native extra action. collectCandidates() stores only in OUR CPEQDB
+--   (candidates array + candidateIndex integer); no ConsolePort DB, binding or
+--   CVar write is involved. `/cpsmart next` (alias `cycle`) advances the index
+--   and stamps that candidate immediately out of combat (in combat: persist
+--   the index + `pending`, apply on PLAYER_REGEN_ENABLED). A Y PRESS NEVER
+--   advances the index -- cycling is command-only. db.mode is left untouched:
+--   the secure 'mode' attribute alone selects the PRE macro family, so the
+--   saved item/spell setting survives a cycle. Spells/items get plain /cast
+--   and /use macros (no /click chaining); actions keep the type=action path
+--   and the read-only debugClicks counter.
+--
 -- SECOND-PRESS ANCHOR (db.anchor, our own CPEQDB, default 'cursor'):
 --   'cursor': /stopspelltarget .. /cast (or /use) [@cursor] <spell|item>
 --   'target': /stopspelltarget .. /cast (or /use) [@target] <spell|item>
@@ -113,7 +127,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.9.4'
+M.Version = '0.10.0'
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
 
@@ -392,6 +406,21 @@ db.prevPad4 = nil
 if db.xhair == nil then db.xhair = true end
 -- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
 if db.icon == nil then db.icon = true end
+-- Auto candidate list (0.10.0). OUR db only: an array of {kind,id,key,meta}
+-- plus a 1-based integer index. A stale/corrupt save is normalized in place.
+if type(db.candidates) ~= 'table' then db.candidates = {} end
+for i = #db.candidates, 1, -1 do
+	local c = db.candidates[i]
+	if type(c) ~= 'table'
+		or (c.kind ~= 'item' and c.kind ~= 'spell' and c.kind ~= 'action')
+		or type(tonumber(c.id)) ~= 'number' then
+		table.remove(db.candidates, i)
+	end
+end
+if type(db.candidateIndex) ~= 'number' or db.candidateIndex < 1
+	or db.candidateIndex > #db.candidates then
+	db.candidateIndex = 1
+end
 
 -- Build the second-press macro for either mode. Every stamp goes through here
 -- so changing db.anchor re-stamps both the spell and the item macro.
@@ -630,6 +659,252 @@ local function extraActionTexture()
 	return nil
 end
 
+--------------------------------------------------------------------------------
+-- AUTO CANDIDATES (0.10.0) -- read-only discovery, OUR CPEQDB only            --
+--------------------------------------------------------------------------------
+-- Every client call below is a read (wrapped in pcall through safeCall where it
+-- can fail). The result is persisted in CPEQDB.candidates / candidateIndex;
+-- nothing here writes a ConsolePort setting, a binding, a CVar or another
+-- addon's state. Protected button writes stay in the apply*State functions.
+local MAX_CANDIDATES = 8
+local candidateActive = false -- session only; manual item/spell/extra take over
+local stampCandidate         -- forward: defined right after refreshIcon
+
+local function isPositiveInt(v)
+	local n = tonumber(v)
+	if not (n and n > 0 and n == math.floor(n)) then return nil end
+	return math.floor(n)
+end
+
+-- Best-effort read-only item check. Missing API or any error means "unknown",
+-- which keeps the candidate; an explicit false drops it. Never throws.
+local function usableItem(id)
+	local C_Item = rawget(_G, 'C_Item')
+	if not (C_Item and type(C_Item.IsUsableItem) == 'function') then return true end
+	local ok, usable = pcall(C_Item.IsUsableItem, id)
+	if not ok then return true end
+	return usable ~= false
+end
+
+local function addCandidate(list, seen, kind, id, meta)
+	local n = isPositiveInt(id)
+	if not n then return end
+	local key = kind .. ':' .. n
+	if seen[key] then return end -- dedupe on kind:id, first source wins
+	seen[key] = true
+	if #list >= MAX_CANDIDATES then return end
+	list[#list + 1] = { kind = kind, id = n, key = key, meta = meta or {} }
+end
+
+-- GetQuestLogSpecialItemInfo takes a LOG INDEX, never a questID. Collect all
+-- readable returns first so a secret value can never reach tostring().
+local function itemIdFromQuestInfo(index)
+	local values = {}
+	local function collect(...)
+		local count = select('#', ...)
+		for i = 1, count do
+			local v = select(i, ...)
+			if readable(v) then values[#values + 1] = v end
+		end
+	end
+	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	collect(safeCall(C_QuestLog and C_QuestLog.GetQuestLogSpecialItemInfo, index))
+	collect(safeCall(GetQuestLogSpecialItemInfo, index))
+	for _, v in ipairs(values) do
+		if type(v) == 'string' then
+			local id = v:match('item:(%d+)')
+			if id then return tonumber(id) end
+		end
+	end
+	for _, v in ipairs(values) do
+		local id = isPositiveInt(v)
+		if id then return id end
+	end
+	return nil
+end
+
+-- questID -> log index (same conversion the legacy item scan uses).
+local function questLogIndex(questID, fallback)
+	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	if not C_QuestLog then return fallback end
+	local index
+	if type(C_QuestLog.GetLogIndexForQuestID) == 'function' then
+		index = safeCall(C_QuestLog.GetLogIndexForQuestID, questID)
+	end
+	index = isPositiveInt(index)
+	if not index and type(C_QuestLog.GetQuestLogIndexForQuestID) == 'function' then
+		index = safeCall(C_QuestLog.GetQuestLogIndexForQuestID, questID)
+	end
+	return isPositiveInt(index) or fallback
+end
+
+local function collectCandidates()
+	local list, seen = {}, {}
+	local C_QuestLog = rawget(_G, 'C_QuestLog')
+
+	-- 1. Full quest log. GetInfo may hand back questLogIndex directly.
+	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function'
+		and type(C_QuestLog.GetQuestLogSpecialItemInfo) == 'function' then
+		local num = isPositiveInt(safeCall(C_QuestLog.GetNumQuestLogEntries))
+		if num then
+			for i = 1, num do
+				local info = safeCall(C_QuestLog.GetInfo, i)
+				if type(info) ~= 'table' then info = nil end
+				local questID = info and isPositiveInt(info.questID)
+				if not questID and type(C_QuestLog.GetQuestIDForLogIndex) == 'function' then
+					questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForLogIndex, i))
+				end
+				-- GetInfo.questLogIndex wins outright (same as itemFromQuestLog).
+				local index = info and isPositiveInt(info.questLogIndex)
+				if questID and not index then index = questLogIndex(questID, i) end
+				local itemID = itemIdFromQuestInfo(index or i)
+				if itemID and usableItem(itemID) then
+					addCandidate(list, seen, 'item', itemID,
+						{ questID = questID, source = 'questlog' })
+				end
+			end
+		end
+	end
+
+	-- Classic/global signature (index based, kept for older clients).
+	if type(GetNumQuestLogEntries) == 'function'
+		and type(GetQuestLogSpecialItemInfo) == 'function' then
+		local num = isPositiveInt(safeCall(GetNumQuestLogEntries))
+		if num then
+			for i = 1, num do
+				local itemID = itemIdFromQuestInfo(i)
+				if itemID and usableItem(itemID) then
+					addCandidate(list, seen, 'item', itemID, { source = 'questlog' })
+				end
+			end
+		end
+	end
+
+	-- 2. Watched quests: watch index -> questID -> log index -> item.
+	if C_QuestLog and type(C_QuestLog.GetNumQuestWatches) == 'function'
+		and type(C_QuestLog.GetQuestIDForQuestWatchIndex) == 'function' then
+		local num = isPositiveInt(safeCall(C_QuestLog.GetNumQuestWatches))
+		if num then
+			for i = 1, num do
+				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForQuestWatchIndex, i))
+				if questID then
+					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil))
+					if itemID and usableItem(itemID) then
+						addCandidate(list, seen, 'item', itemID,
+							{ questID = questID, source = 'watch' })
+					end
+				end
+			end
+		end
+	end
+
+	-- 3. Zone abilities NOT already present as action-bar buttons.
+	local C_ZoneAbility = rawget(_G, 'C_ZoneAbility')
+	if C_ZoneAbility and type(C_ZoneAbility.GetActiveAbilities) == 'function' then
+		local abilities = safeCall(C_ZoneAbility.GetActiveAbilities)
+		if type(abilities) == 'table' then
+			for _, ability in ipairs(abilities) do
+				if type(ability) == 'table' then
+					local spellID = isPositiveInt(ability.spellID or ability.id)
+					if spellID then
+						local onBar = false
+						local C_ActionBar = rawget(_G, 'C_ActionBar')
+						if C_ActionBar and type(C_ActionBar.FindSpellActionButtons) == 'function' then
+							local buttons = safeCall(C_ActionBar.FindSpellActionButtons, spellID)
+							if type(buttons) == 'table' and #buttons > 0 then onBar = true end
+						end
+						if not onBar then
+							addCandidate(list, seen, 'spell', spellID, { source = 'zone' })
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 4. Native extra action, following the db.extra policy ('off' = no action).
+	if db.extra ~= 'off' then
+		addCandidate(list, seen, 'action', resolveExtraActionId(), { source = 'extra' })
+	end
+
+	db.candidates = list
+	if not isPositiveInt(db.candidateIndex) or db.candidateIndex > #list then
+		db.candidateIndex = 1
+	end
+	return list
+end
+
+local function indexedCandidate()
+	if type(db.candidates) ~= 'table' then return nil end
+	return db.candidates[isPositiveInt(db.candidateIndex) or 1]
+end
+
+local function selectedCandidate()
+	return candidateActive and indexedCandidate() or nil
+end
+
+local function candidateLabel(c)
+	if not c then return 'none' end
+	local extra
+	if c.kind == 'item' and c.meta and c.meta.questID then
+		extra = 'quest=' .. c.meta.questID
+	elseif c.kind == 'spell' and c.meta and c.meta.source == 'zone' then
+		extra = 'zone'
+	elseif c.kind == 'action' then
+		extra = 'extra'
+	end
+	return c.key .. (extra and ('(' .. extra .. ')') or '')
+end
+
+-- Factor the protected action state: the legacy fallback and a selected
+-- 'action' candidate use the exact same type=action path. OUT OF COMBAT only;
+-- PRE still counts debugClicks and never overwrites these attributes.
+local function applyActionState(id)
+	actionId = isPositiveInt(id) or DEFAULT_ACTION_ID
+	button:SetAttribute('mode', db.mode or 'item')
+	useAction = true
+	button:SetAttribute('useAction', true)
+	button:SetAttribute('type', 'action')
+	button:SetAttribute('action', actionId)
+	-- No macro may remain that PRE could switch back to.
+	button:SetAttribute('macrotext', nil)
+	button:SetAttribute('macroItem1', nil)
+	button:SetAttribute('macroItem2', nil)
+	button:SetAttribute('macroItemSecondary', nil)
+	button:SetAttribute('macroSpell1', nil)
+	button:SetAttribute('macroSpell2', nil)
+	button:SetAttribute('hasSecondary', false)
+	fallback = 'extra-action(' .. actionId .. ')'
+end
+
+-- A selected spell/item candidate gets its own plain /cast or /use macros (no
+-- /click chaining). The button's protected 'mode' attribute selects PRE's macro
+-- family; db.mode is NEVER written by cycling or by this function.
+local function applyCastState(kind, id, name)
+	useAction = false
+	button:SetAttribute('useAction', false)
+	button:SetAttribute('mode', kind)
+	button:SetAttribute('type', 'macro')
+	button:SetAttribute('action', nil)
+	button:SetAttribute('macrotext', nil)
+	button:SetAttribute('macroItemSecondary', nil)
+	button:SetAttribute('hasSecondary', false)
+	if kind == 'spell' then
+		button:SetAttribute('macroSpell1', pressOneMacro('/cast', name))
+		button:SetAttribute('macroSpell2', secondCast('/cast', name))
+		button:SetAttribute('macroItem1', nil)
+		button:SetAttribute('macroItem2', nil)
+		fallback = 'spell'
+	else
+		local subject = 'item:' .. id
+		button:SetAttribute('macroItem1', pressOneMacro('/use', subject))
+		button:SetAttribute('macroItem2', secondCast('/use', subject))
+		button:SetAttribute('macroSpell1', nil)
+		button:SetAttribute('macroSpell2', nil)
+		fallback = 'item'
+	end
+end
+
 -- OUT OF COMBAT only (all writes here are protected). Choose the secure state:
 --   * action fallback: type='action', action=<id> -- CPEQButton itself runs the
 --     extra action (no /click macro chaining, blocked since 11.0.2).
@@ -653,23 +928,14 @@ local function applyFallbackState()
 	else
 		wantAction = extraActionShown() or not (hasItem or hasSpell)
 	end
-	button:SetAttribute('mode', db.mode or 'item')
-	useAction = wantAction
-	button:SetAttribute('useAction', wantAction)
 	if wantAction then
-		button:SetAttribute('type', 'action')
-		button:SetAttribute('action', actionId)
-		-- No macro may remain that PRE could switch back to.
-		button:SetAttribute('macrotext', nil)
-		button:SetAttribute('macroItem1', nil)
-		button:SetAttribute('macroItem2', nil)
-		button:SetAttribute('macroItemSecondary', nil)
-		button:SetAttribute('macroSpell1', nil)
-		button:SetAttribute('macroSpell2', nil)
-		button:SetAttribute('hasSecondary', false)
-		fallback = 'extra-action(' .. actionId .. ')'
+		-- Same protected type=action path a selected 'action' candidate uses.
+		applyActionState(actionId)
 		return
 	end
+	button:SetAttribute('mode', db.mode or 'item')
+	useAction = false
+	button:SetAttribute('useAction', false)
 	button:SetAttribute('type', 'macro')
 	button:SetAttribute('action', nil)
 	button:SetAttribute('macroSpell1', nil)
@@ -698,6 +964,12 @@ end
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
+	-- A selected candidate owns the secure state. Cycling never writes db.mode
+	-- or db.spell, so the legacy resolution must not overwrite its stamp here.
+	if candidateActive then
+		local c = selectedCandidate()
+		if c then stampCandidate(c); return end
+	end
 	-- ADDON_LOADED for ExtraQuestButton is authoritative; an addon that has
 	-- loaded once stays loaded, so never flip this back to false here.
 	if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
@@ -885,6 +1157,19 @@ local function refreshIcon()
 		tex = extraActionTexture()
 		if tex then src = 'extra' end
 	end
+	-- A selected candidate supplies its own icon without touching db.spell.
+	if not tex and candidateActive then
+		local c = selectedCandidate()
+		if c and c.kind == 'spell' then
+			spellID = c.id
+			tex = spellTexture(spellID)
+			if tex then src = 'spell' end
+		elseif c and c.kind == 'item' then
+			itemID = c.id
+			tex = itemTexture('item:' .. c.id)
+			if tex then src = 'item' end
+		end
+	end
 	if not tex and db.mode == 'spell' and db.spell then
 		spellID = tonumber(db.spell.id)
 		tex = spellTexture(spellID)
@@ -907,6 +1192,65 @@ local function refreshIcon()
 		iconOverlay:Hide()
 	end
 	return true
+end
+
+-- Stamp the selected auto candidate. OUT OF COMBAT only; in combat the existing
+-- secure state keeps running and PLAYER_REGEN_ENABLED applies the new one.
+-- db.mode / db.spell are never written here (only the button 'mode' attribute).
+stampCandidate = function(c)
+	if not button or not c then return end
+	if inCombat() then pending = true; return end
+	if c.kind == 'action' then
+		applyActionState(c.id)
+		currentItem, currentSource = nil, 'fallback'
+	elseif c.kind == 'spell' then
+		local _, name = resolveSpell(c.id)
+		if not name or name == '' then
+			name = (c.meta and c.meta.name) or ('spell:' .. c.id)
+		end
+		applyCastState('spell', c.id, name)
+		currentItem, currentSource = nil, 'fallback'
+	else
+		applyCastState('item', c.id)
+		currentItem, currentSource = 'item:' .. c.id, 'candidate'
+	end
+	button:SetAttribute('step', 1)
+	refreshIcon()
+end
+
+-- Re-read the read-only sources; a selected candidate is re-stamped only out of
+-- combat (otherwise `pending` defers the change to PLAYER_REGEN_ENABLED).
+local function refreshCandidates()
+	collectCandidates()
+	if not candidateActive then return end
+	if inCombat() then pending = true
+	else stampCandidate(selectedCandidate()) end
+end
+
+-- COMMAND ONLY (a Y press never advances this). Writes db.candidateIndex only;
+-- db.mode stays exactly as the player set it. The next out-of-combat moment
+-- stamps the new candidate immediately; combat defers via `pending`.
+local function nextCandidate()
+	collectCandidates()
+	local n = #db.candidates
+	if n == 0 then
+		say('CPEQ: no candidates detected')
+		return nil
+	end
+	local index = isPositiveInt(db.candidateIndex) or 0
+	index = (index % n) + 1
+	db.candidateIndex = index
+	candidateActive = true
+	local c = db.candidates[index]
+	if button and inCombat() then
+		pending = true
+		say('CPEQ: candidate ' .. index .. '/' .. n .. ' -> ' .. candidateLabel(c)
+			.. ' (applies after combat)')
+		return c
+	end
+	if button then stampCandidate(c) end
+	say('CPEQ: candidate ' .. index .. '/' .. n .. ' -> ' .. candidateLabel(c))
+	return c
 end
 
 -- BINDING DIAGNOSTIC (READ-ONLY). This addon never writes key bindings; the
@@ -970,6 +1314,10 @@ end
 
 local function stampCurrent()
 	if not button or inCombat() then return end
+	if candidateActive then
+		local c = selectedCandidate()
+		if c then stampCandidate(c); return end
+	end
 	refreshItemMacro()
 	-- In the action fallback state the item/spell macros are intentionally
 	-- absent: PRE must not be given anything to switch back to.
@@ -1011,6 +1359,8 @@ local function setSpell(input)
 		say('CPEQ: unknown spell: ' .. tostring(input))
 		return false
 	end
+	-- An explicit manual choice takes over from a cycled candidate.
+	candidateActive = false
 	db.spell = { id = id, name = name }
 	db.mode = 'spell'
 	if button then
@@ -1437,6 +1787,7 @@ local function slash(msg)
 			say('CPEQ: usage: /cpeq spell <name|id>')
 		end
 	elseif cmd == 'item' then
+		candidateActive = false -- explicit manual mode takes over
 		db.mode = 'item'
 		if button and not inCombat() then
 			button:SetAttribute('step', 1)
@@ -1446,6 +1797,18 @@ local function slash(msg)
 		end
 		refreshIcon()
 		say('CPEQ: item mode')
+	elseif cmd == 'next' or cmd == 'cycle' then
+		-- COMMAND ONLY: a Y press never advances the index. In combat only the
+		-- saved index changes; the secure stamp is applied on regen.
+		nextCandidate()
+	elseif cmd == 'candidates' then
+		collectCandidates()
+		local n = #db.candidates
+		say(('CPEQ: candidates=%d index=%d'):format(n, db.candidateIndex or 1))
+		for i, c in ipairs(db.candidates) do
+			say(('CPEQ candidate[%d] %s%s'):format(i, candidateLabel(c),
+				(i == db.candidateIndex and candidateActive) and ' <= selected' or ''))
+		end
 	elseif cmd == 'reset' then
 		if resetStep() then
 			say('CPEQ: step reset')
@@ -1457,7 +1820,7 @@ local function slash(msg)
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
-		local line = ('CPEQ: mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s crosshair=%s'):format(
+		local line = ('CPEQ: mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
 			tostring(db.mode), castModeName(), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
@@ -1469,6 +1832,8 @@ local function slash(msg)
 			tostring(db.extra),
 			iconSlotText, tostring(iconSource), tostring(iconTextureID or 'none'),
 			db.icon and 'on' or 'off',
+			#db.candidates, candidateLabel(indexedCandidate()),
+			candidateActive and 'yes' or 'no',
 			usingShared and 'shared(SoftTip)' or 'own')
 		local targetLine = ('CPEQ cast: castmode=%s target exists=%s target hostile=%s softenemy exists=%s macro1=%s'):format(
 			castModeName(), unitExistsText('target'), unitHostileText('target'),
@@ -1503,6 +1868,7 @@ local function slash(msg)
 	elseif cmd == 'extra' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if v == 'auto' or v == 'on' or v == 'off' then
+			candidateActive = false -- explicit policy takes over
 			db.extra = v
 			if button and inCombat() then
 				pending = true
@@ -1563,7 +1929,7 @@ local function slash(msg)
 				wrote('CursorCenteredYPos')))
 	else
 		say('CPEQ: /cpeq spell <name|id> | item | reset | status | macros (read-only)'
-			.. ' | diag | cvars |'
+			.. ' | next (alias cycle) | candidates | diag | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
 			.. ' bind (read-only) |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
@@ -1583,6 +1949,17 @@ local function ensureEvents()
 	events:RegisterEvent('ACTIONBAR_UPDATE_STATE')
 	events:RegisterEvent('SPELLS_CHANGED')
 	events:RegisterEvent('PLAYER_ENTERING_WORLD')
+	-- 0.10.0 auto-candidate refresh. QUEST_LOG_UPDATE is kept (it was already
+	-- here) but the watch/spell/action/bag paths below are the precise ones;
+	-- every one of them only re-reads read-only client APIs.
+	events:RegisterEvent('QUEST_WATCH_LIST_CHANGED')
+	events:RegisterEvent('QUEST_WATCH_UPDATE')
+	events:RegisterEvent('QUEST_DATA_LOAD_RESULT')
+	events:RegisterEvent('UNIT_QUEST_LOG_CHANGED')
+	events:RegisterEvent('ACTIONBAR_SLOT_CHANGED')
+	events:RegisterEvent('BAG_UPDATE_DELAYED')
+	events:RegisterEvent('UPDATE_BINDINGS')
+	events:RegisterEvent('UPDATE_EXTRA_ACTIONBAR')
 	-- Soft-target events for the merged crosshair. Reused on OUR event frame;
 	-- no second (unnamed) event frame is created for the crosshair.
 	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
@@ -1618,7 +1995,9 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
-			or event == 'PLAYER_ENTERING_WORLD' then
+			or event == 'PLAYER_ENTERING_WORLD' or event == 'ACTIONBAR_SLOT_CHANGED'
+			or event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'UPDATE_BINDINGS' then
+			refreshCandidates()
 			refreshIcon()
 			return
 		end
@@ -1627,6 +2006,7 @@ local function ensureEvents()
 			applyTargetingCVars()
 			ensureButton()
 			applyWiring()
+			refreshCandidates()
 			if button then button:SetAttribute('step', 1) end
 			stampCurrent()
 			refreshIcon()
@@ -1637,13 +2017,15 @@ local function ensureEvents()
 			-- Re-assert after a fresh login in case load order differs.
 			applyTargetingCVars()
 			ensureMacros()
+			refreshCandidates()
 			refreshItemMacro()
 			refreshIcon()
 			return
 		end
-		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
-		-- only (refreshItemMacro defers in combat). No binding is touched.
-		refreshItemMacro()
+		-- Quest / bag / watch changes: re-read read-only candidate sources and
+		-- the quest item out of combat only. No binding or setting is touched.
+		refreshCandidates()
+		if not candidateActive then refreshItemMacro() end
 		refreshIcon()
 	end
 
@@ -1663,6 +2045,10 @@ ensureButton()
 applyTargetingCVars()
 -- Global helper macros (create only when absent; no bindings are written).
 ensureMacros()
+-- Populate the auto candidate list at load (read-only, our CPEQDB only).
+-- candidateActive stays false until the player runs /cpsmart next, so the
+-- legacy item/spell/action behavior is unchanged for existing installs.
+collectCandidates()
 -- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
 -- otherwise build and own our own (previous behavior). A SoftTip that loads
 -- later is picked up by the ADDON_LOADED handler.
@@ -1695,6 +2081,14 @@ M.SetCastMode = setCastMode
 M.GetCastMode = castModeName
 M.ApplyCVars = applyTargetingCVars
 M.GetCVarWrites = function() return lastCVarWrites end
+-- Auto candidate test handles (0.10.0; read-only discovery, CPEQDB storage).
+M.CollectCandidates = collectCandidates
+M.GetCandidates = function() return db.candidates end
+M.GetCandidateIndex = function() return db.candidateIndex end
+M.GetCandidate = indexedCandidate
+M.IsCandidateActive = function() return candidateActive end
+M.NextCandidate = nextCandidate
+M.CandidateLabel = candidateLabel
 -- Global macro test handles (create-only, read-only reporting).
 M.EnsureMacros = ensureMacros
 M.GetMacroStatus = macroStatusText
