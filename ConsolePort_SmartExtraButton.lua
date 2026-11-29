@@ -53,7 +53,17 @@
 -- HARD RULE (user): never write/modify ConsolePort settings.
 --   This file does NOT call ConsolePort / CPAPI APIs and does NOT touch
 --   ConsolePort SavedVariables. It creates its own frames, its own
---   SavedVariablesPerCharacter (CPEQDB), and its own key override binding.
+--   SavedVariablesPerCharacter (CPEQDB), and its own Y-key binding.
+--
+-- Y BINDING (db.bindMode, default 'bind'):
+--   'bind': REAL PAD4 binding via SetBindingClick('PAD4', BUTTON_NAME,
+--     'LeftButton') (SetBinding fallback). The value PAD4 had before we first
+--     replaced it is stored once in db.prevPad4, then SaveBindings is called so
+--     it survives a relog. /cpsmart bind bind|pad4 (legacy alias).
+--   'alt': ALT-PAD4 override via SetOverrideBindingClick (the old path), for
+--     clients where the real PAD4 binding is taken by ConsolePort.
+--   'off': restore db.prevPad4 (or EXTRAACTIONBUTTON1) with SetBinding.
+--   '/cpsmart bind' with no value prints the binding diagnostic.
 --
 --   USER-APPROVED EXCEPTION -- exactly TWO game CVars are written (at load,
 --   on PLAYER_LOGIN, and after combat) so the crosshair alignment survives a
@@ -84,7 +94,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.7.2'
+M.Version = '0.8.0'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -211,10 +221,13 @@ end
 if db.extra ~= 'on' and db.extra ~= 'off' and db.extra ~= 'auto' then
 	db.extra = 'auto'
 end
--- Key override mode: 'pad4' (default) | 'alt' (ALT-PAD4 = RB+Y) | 'off'.
+-- Y-key mode: 'bind' (default, REAL PAD4 binding) | 'alt' (ALT-PAD4 = RB+Y
+-- override) | 'off' (restore the previous PAD4 binding / ExtraActionButton1).
 -- db.bind stays as a boolean alias for old saves and /cpsmart bind on|off.
-if db.bindMode ~= 'pad4' and db.bindMode ~= 'alt' and db.bindMode ~= 'off' then
-	db.bindMode = (db.bind == false) and 'off' or 'pad4'
+-- The old 'pad4' value is a legacy alias for 'bind'.
+if db.bindMode == 'pad4' then db.bindMode = 'bind' end
+if db.bindMode ~= 'bind' and db.bindMode ~= 'alt' and db.bindMode ~= 'off' then
+	db.bindMode = (db.bind == false) and 'off' or 'bind'
 end
 db.bind = (db.bindMode ~= 'off')
 -- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
@@ -676,24 +689,97 @@ local function refreshIcon()
 	return true
 end
 
--- The PAD4 override is OUR OWN. Clear anything our button owned before, then
--- bind only the configured key -- this removes the old ALT-PAD4 override when
--- the default PAD4 is used. '/cpsmart bind off' clears our overrides and does
--- not re-add any key, so the game's / ConsolePort's / ExtraQuestButton's own
--- bindings take over again (we never edit those bindings ourselves).
+-- The Y key is OURS. 'bind' (default) uses a REAL PAD4 binding to a click of
+-- our button, because SetOverrideBindingClick on the gamepad key was ignored by
+-- the client at runtime (the icon showed but Y did nothing). 'alt' keeps the
+-- old ALT-PAD4 override, 'off' restores the binding we replaced. Clear anything
+-- our button owned before, so switching modes never leaves a stale override.
 local function bindingKey()
 	if db.bindMode == 'alt' then return 'ALT-PAD4' end
 	return 'PAD4'
 end
 M.GetBindingKey = bindingKey
 
+-- Save the binding set so a real SetBinding survives a relog. Guarded: some
+-- clients / test stubs expose neither function.
+local function saveBindings()
+	local save = rawget(_G, 'SaveBindings')
+	local current = rawget(_G, 'GetCurrentBindingSet')
+	if type(save) ~= 'function' then return false end
+	local ok
+	if type(current) == 'function' then
+		ok = pcall(save, current())
+	else
+		ok = pcall(save)
+	end
+	return ok and true or false
+end
+
+-- Put PAD4 back to the binding we found before our first 'bind' apply. Falls
+-- back to the game's built-in ExtraActionButton1 when nothing was saved.
+local function restorePad4()
+	local set = rawget(_G, 'SetBinding')
+	if type(set) ~= 'function' then return false end
+	local prev = db.prevPad4
+	if type(prev) == 'string' and prev ~= '' and prev ~= 'NONE' then
+		pcall(set, 'PAD4', prev)
+	else
+		pcall(set, 'PAD4', 'EXTRAACTIONBUTTON1')
+	end
+	saveBindings()
+	return true
+end
+
+-- Remember what PAD4 ran before we replaced it. Only the FIRST apply stores it,
+-- so later re-applies / relogs keep the original player binding.
+local function rememberPrevPad4()
+	if db.prevPad4 ~= nil then return end
+	local get = rawget(_G, 'GetBindingAction')
+	if type(get) ~= 'function' then return end
+	local ok, action = pcall(get, 'PAD4')
+	if not ok then return end
+	if type(action) == 'string' and action ~= '' then
+		db.prevPad4 = action
+	else
+		db.prevPad4 = 'NONE'
+	end
+end
+
+-- Real PAD4 binding: SetBindingClick if present, otherwise the equivalent
+-- SetBinding string form. Returns whether a binding call was made.
+local function bindPad4ToButton()
+	local click = rawget(_G, 'SetBindingClick')
+	if type(click) == 'function' then
+		local ok = pcall(click, 'PAD4', BUTTON_NAME, 'LeftButton')
+		if ok then return true end
+	end
+	local set = rawget(_G, 'SetBinding')
+	if type(set) == 'function' then
+		local ok = pcall(set, 'PAD4', 'CLICK ' .. BUTTON_NAME .. ':LeftButton')
+		if ok then return true end
+	end
+	return false
+end
+
 local function applyBinding()
 	if not button then return false end
 	if ClearOverrideBindings then pcall(ClearOverrideBindings, button) end
-	if db.bindMode == 'off' then return true end
-	if SetOverrideBindingClick then
-		SetOverrideBindingClick(button, true, bindingKey(), BUTTON_NAME)
+	if db.bindMode == 'off' then
+		restorePad4()
+		return true
 	end
+	if db.bindMode == 'alt' then
+		-- Leaving 'bind' must not leave a real PAD4 binding behind, otherwise
+		-- both Y and RB+Y would click our button.
+		if db.prevPad4 ~= nil then restorePad4() end
+		if SetOverrideBindingClick then
+			SetOverrideBindingClick(button, true, 'ALT-PAD4', BUTTON_NAME)
+		end
+		return true
+	end
+	rememberPrevPad4()
+	bindPad4ToButton()
+	saveBindings()
 	return true
 end
 
@@ -773,13 +859,24 @@ local function readBindingKey(action)
 	return tostring(key)
 end
 
-local function bindingDiag()
-	local key = (db.bindMode == 'off') and 'PAD4' or bindingKey()
-	local action = readBindingAction(key) or 'none'
-	local match = 'unknown'
-	if action ~= 'none' then
-		match = action:find(BUTTON_NAME, 1, true) and 'yes' or 'no'
+-- 'yes' only when PAD4 really runs our button. Accepts both the real-binding
+-- form 'CLICK CPEQButton:LeftButton' and a bare '<BUTTON_NAME>' action.
+local function bindingMatch(action)
+	if type(action) ~= 'string' or action == '' or action == 'NONE' then
+		return 'unknown'
 	end
+	local want = ('click %s:leftbutton'):format(BUTTON_NAME):lower()
+	if action:lower():find(want, 1, true) then return 'yes' end
+	if action:find(BUTTON_NAME, 1, true) then return 'yes' end
+	return 'no'
+end
+M.BindingMatch = bindingMatch
+
+local function bindingDiag()
+	-- PAD4 is always reported: it is the key the real binding replaces.
+	local key = 'PAD4'
+	local action = readBindingAction(key) or 'none'
+	local match = bindingMatch(action)
 	local shown, enabled = 'none', 'none'
 	if button and type(button.IsShown) == 'function' then
 		local ok, v = pcall(button.IsShown, button)
@@ -803,13 +900,19 @@ local function bindingDiag()
 	if match == 'yes' then
 		hint = 'our button is the PAD4 target'
 	elseif match == 'no' then
-		hint = 'another addon overwrote PAD4; try /cpsmart bind alt or report this line'
+		hint = 'PAD4 does not reach our button; try /cpsmart bind alt or report this line'
 	else
 		hint = 'cannot read the binding action on this client'
 	end
+	local prev = db.prevPad4
+	if type(prev) ~= 'string' or prev == '' then prev = 'none' end
+	local overrideAction = 'none'
+	if db.bindMode == 'alt' then
+		overrideAction = readBindingAction('ALT-PAD4') or 'none'
+	end
 	return table.concat({
-		('CPEQ bind: mode=%s key=%s action=%s match=%s extraKey=%s'):format(
-			tostring(db.bindMode), key, action, match,
+		('CPEQ bind: mode=%s key=%s action=%s match=%s prevPad4=%s override=%s extraKey=%s'):format(
+			tostring(db.bindMode), key, action, match, prev, overrideAction,
 			tostring(readBindingKey('EXTRAACTIONBUTTON1') or 'none')),
 		('CPEQ bind: button=%s shown=%s enabled=%s type=%s step=%s macrotext=%s'):format(
 			BUTTON_NAME, shown, enabled, tostring(typeAttr), tostring(stepAttr), macro),
@@ -851,8 +954,8 @@ local function ensureButton()
 	-- LeftButtonUp only: one click per press. Registering AnyUp (or both
 	-- Down/Up) can deliver two clicks or none depending on the input path.
 	button:RegisterForClicks('LeftButtonUp')
-	-- The button is the override target, so it stays shown and enabled. A hidden
-	-- protected button is not a reliable click target for override bindings.
+	-- The button is the binding target, so it stays shown and enabled. A hidden
+	-- protected button is not a reliable click target for key bindings.
 	-- There is no texture/anchor, so "shown" costs nothing on screen; do NOT
 	-- replace this with SetAlpha(0) + Hide.
 	if button.Enable then pcall(button.Enable, button) end
@@ -1309,7 +1412,8 @@ local function slash(msg)
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
 			button and tostring(button:GetAttribute('step')) or 'none',
-			db.bind and (db.bindMode == 'alt' and 'ALT-PAD4' or 'PAD4') or 'off',
+			(db.bindMode == 'off') and 'off'
+				or (db.bindMode == 'alt' and 'ALT-PAD4' or 'PAD4'),
 			anchorText,
 			db.xhair == false and 'off' or 'on',
 			cvarText('CursorCenteredYPos'),
@@ -1354,9 +1458,9 @@ local function slash(msg)
 		end
 	elseif cmd == 'bind' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
-		-- 'on'/'off' stay as aliases for the old boolean command.
-		if v == 'on' then v = 'pad4' end
-		if v == 'pad4' or v == 'alt' or v == 'off' then
+		-- 'on' and the legacy 'pad4' are aliases for the real 'bind' mode.
+		if v == 'on' or v == 'pad4' then v = 'bind' end
+		if v == 'bind' or v == 'alt' or v == 'off' then
 			db.bindMode = v
 			db.bind = (v ~= 'off')
 			if button and inCombat() then
@@ -1369,7 +1473,7 @@ local function slash(msg)
 		elseif v == '' then
 			say(bindingDiag())
 		else
-			say('CPEQ: usage: /cpsmart bind pad4|alt|off')
+			say('CPEQ: usage: /cpsmart bind bind|alt|off')
 			say(bindingDiag())
 		end
 	elseif cmd == 'icon' then

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.0 - 2026-11-29 (real PAD4 binding instead of an override)
+
+In-game report: with 0.7.2 the crossbar icon updates but Y (PAD4) does nothing,
+and `GetBindingAction('PAD4')` still reports `EXTRAACTIONBUTTON1`. The
+`SetOverrideBindingClick(button, true, 'PAD4', ...)` override did not reach the
+gamepad key. Default mode now writes a real binding.
+
+- `db.bindMode`: `bind` (new default, real `PAD4` binding), `alt` (the old
+  `ALT-PAD4` override), `off` (restore the previous binding). Legacy `pad4` and
+  `on` map to `bind`; `off` stays `off`.
+- `bind`: `SetBindingClick('PAD4', BUTTON_NAME, 'LeftButton')`, falling back to
+  `SetBinding('PAD4', 'CLICK '..BUTTON_NAME..':LeftButton')`. The value PAD4 had
+  before the first apply is stored once in `CPEQDB.prevPad4`; `SaveBindings(
+  GetCurrentBindingSet())` persists it.
+- `off`: restore `prevPad4` with `SetBinding` (or `EXTRAACTIONBUTTON1` when no
+  usable value was saved) and save the binding set.
+- `alt`: unchanged `SetOverrideBindingClick` path; the real PAD4 binding is put
+  back first so Y and RB+Y cannot both fire.
+- `bind` mode calls `ClearOverrideBindings` so earlier overrides are removed.
+- `bindingMatch` accepts `CLICK <BUTTON_NAME>:LeftButton` or a bare
+  `<BUTTON_NAME>` action. `/cpsmart bind` reports mode, `GetBindingAction(
+  'PAD4')`, `prevPad4`, match and (in alt) the `ALT-PAD4` action.
+- Tests: 494 checks, 91 scenarios. Whether the saved binding survives a relog is
+  not verified in game.
+
 ## 0.7.0 - 2026-11-29 (diagnostic recording moved to ConsolePort_BugFix)
 
 - Removed the automatic `CPEQDB.diag` snapshot, the mouse-hover recording,
@@ -176,8 +201,9 @@ button not clickable" are covered.
 
 ## State
 
-- Tests: `passed=430 failed=0 scenarios=82` under `luajit`.
-- Not verified in game: `PAD4` override + `[extrabar]` behavior, the
+- Tests: `passed=494 failed=0 scenarios=91` under `luajit`.
+- Not verified in game: whether the 0.8.0 real PAD4 binding is actually saved and
+  survives a relog, `[extrabar]` behavior, the
   `anchor=cursor` migration after reload, real ConsolePort slot names/layout for
   the icon overlay, tooltip placement, and the shared-crosshair handoff with
   `ConsolePort_SoftTip` (both load orders). Slot discovery failure safely draws

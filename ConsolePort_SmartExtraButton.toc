@@ -1,7 +1,7 @@
 ## Interface: 120105, 120107, 16001
 ## Title: ConsolePort_SmartExtraButton
-## Version: 0.7.2
-## Notes: Y (PAD4) smart button: quest item / assigned AoE spell, plus ExtraActionButton1 while the extra bar is up (secure [extrabar] conditional, auto by default). Press 1 soft-casts at the manual hostile target, else the soft target, else aiming mode (/cpsmart castmode soft|aim). Press 2 casts/uses at the crosshair. Shares the crosshair owned by ConsolePort_SoftTip when that addon is installed.
+## Version: 0.8.0
+## Notes: Y (PAD4) smart button with a real PAD4 binding by default (/cpsmart bind bind|alt|off): quest item / assigned AoE spell, plus ExtraActionButton1 while the extra bar is up (secure [extrabar] conditional, auto by default). Press 1 soft-casts at the manual hostile target, else the soft target, else aiming mode (/cpsmart castmode soft|aim). Press 2 casts/uses at the crosshair. Shares the crosshair owned by ConsolePort_SoftTip when that addon is installed.
 ## SavedVariablesPerCharacter: CPEQDB
 ## RequiredDeps: ConsolePort
 ## OptionalDeps: ExtraQuestButton
