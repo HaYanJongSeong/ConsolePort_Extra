@@ -91,7 +91,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline is `passed=509 failed=0 scenarios=91`, grow it, never shrink it.
+   Expected baseline is `passed=527 failed=0 scenarios=97`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
@@ -108,7 +108,9 @@ be inspected without typing a chat command. It refreshes on
 rewrite, and a 30 s poll. Keys: `version, at, castmode, anchor, anchorSource,
 step, mode, macro1, macro2, item, spell, bindingAction, bindingMatch,
 bindingKeyAlt, target, targetHostile, softenemy, softinteract, mouseover,
-crosshairOwner, softTipFound, reapplies, lastReapply`. Failures of pcall-guarded
+crosshairOwner, softTipFound, reapplies, lastReapply`. A separate 0.25 s poll
+records the mouse-hover frame in `hoverFrame`, `hoverFoci`, `hoverParentChain`
+and `hoverTooltip` (written only when the text changes). Failures of pcall-guarded
 client reads go to `CPEQDB.diag.errors` (last 5 `{at, msg}`); the global error
 handler is not replaced. `/cpsmart dump` prints a <=10 line summary. The
 snapshot never changes the target, bindings, macros, CVars or ConsolePort

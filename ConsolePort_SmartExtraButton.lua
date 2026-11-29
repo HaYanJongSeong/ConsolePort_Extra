@@ -84,7 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.6.2'
+M.Version = '0.6.3'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -872,6 +872,87 @@ refreshDiag = function()
 	d.lastReapply = lastReapplyAt
 end
 
+-- READ-ONLY mouse-hover snapshot. Records the frame under the cursor (and its
+-- parent chain) so an unnamed button such as the follower-dungeon "dungeon
+-- support" button can be identified from SavedVariables without typing any
+-- command. Every read is pcall guarded and secret values are dropped; nothing
+-- creates, moves, shows or hides a frame. Only string fields are compared and
+-- written, so a value is re-stored only when its text actually changed.
+local HOVER_FOCI_MAX = 5
+
+local function hoverRead(fn, ...)
+	if type(fn) ~= 'function' then return nil end
+	local ok, a, b, c = pcall(fn, ...)
+	if not ok then return nil end
+	return a, b, c
+end
+
+local function hoverText(v)
+	if type(v) ~= 'string' or v == '' then return nil end
+	if not readable(v) then return nil end
+	return v
+end
+
+local function frameLabel(f)
+	if f == nil then return nil end
+	local name = hoverText(hoverRead(f.GetName, f))
+	if name then return name end
+	local obj = hoverText(hoverRead(f.GetObjectType, f))
+	return 'unnamed:' .. (obj or 'Frame')
+end
+
+local function hoverParentChain(f)
+	local parts = {}
+	local cur = f
+	for _ = 1, 4 do -- the hovered frame plus three parent steps
+		if cur == nil then break end
+		local label = frameLabel(cur)
+		local obj = hoverText(hoverRead(cur.GetObjectType, cur)) or 'Frame'
+		parts[#parts + 1] = (label or 'unnamed:' .. obj) .. '(' .. obj .. ')'
+		cur = hoverRead(cur.GetParent, cur)
+	end
+	if #parts == 0 then return nil end
+	return table.concat(parts, '>')
+end
+
+local function hoverFociText()
+	local getFoci = rawget(_G, 'GetMouseFoci')
+	if type(getFoci) ~= 'function' then return nil end
+	local list = hoverRead(getFoci)
+	if type(list) ~= 'table' then return nil end
+	local parts = {}
+	for i = 1, math.min(#list, HOVER_FOCI_MAX) do
+		local label = frameLabel(list[i])
+		if label then parts[#parts + 1] = label end
+	end
+	if #parts == 0 then return nil end
+	return table.concat(parts, ',')
+end
+
+local function hoverTooltipText()
+	local tip = rawget(_G, 'GameTooltip')
+	if tip == nil then return nil end
+	if hoverRead(tip.IsShown, tip) ~= true then return nil end
+	local fs = rawget(_G, 'GameTooltipTextLeft1')
+	if fs == nil then return nil end
+	return hoverText(hoverRead(fs.GetText, fs))
+end
+
+local function setDiagText(d, key, value)
+	if d[key] ~= value then d[key] = value end
+end
+
+local function refreshHoverDiag()
+	local d = db.diag
+	if type(d) ~= 'table' then d = {}; db.diag = d end
+	if type(d.errors) ~= 'table' then d.errors = {} end
+	local focus = hoverRead(rawget(_G, 'GetMouseFocus'))
+	setDiagText(d, 'hoverFrame', frameLabel(focus))
+	setDiagText(d, 'hoverFoci', hoverFociText())
+	setDiagText(d, 'hoverParentChain', hoverParentChain(focus))
+	setDiagText(d, 'hoverTooltip', hoverTooltipText())
+end
+
 local function bindingDiag()
 	local key = (db.bindMode == 'off') and 'PAD4' or bindingKey()
 	local action = readBindingAction(key) or 'none'
@@ -1525,6 +1606,8 @@ local function slash(msg)
 				('CPEQ dump: crosshair=%s softTip=%s reapplies=%s lastReapply=%s'):format(
 					tostring(d.crosshairOwner), tostring(d.softTipFound),
 					tostring(d.reapplies), tostring(d.lastReapply)),
+				('CPEQ dump: hover=%s chain=%s'):format(
+					oneLine(d.hoverFrame), oneLine(d.hoverParentChain)),
 				('CPEQ dump: errors=%d last=%s'):format(
 					#errs, lastErr and tostring(lastErr.msg) or 'none'),
 			}
@@ -1653,13 +1736,22 @@ local function ensureEvents()
 		end
 	end)
 	-- 30 s polling keeps the snapshot fresh when no watched event fires.
-	-- OnUpdate only accumulates a number and reads the same state.
+	-- OnUpdate only accumulates numbers and reads the same state.
 	local diagElapsed = 0
+	local hoverElapsed = 0
 	events:SetScript('OnUpdate', function(_, elapsed)
-		diagElapsed = diagElapsed + (tonumber(elapsed) or 0)
+		local dt = tonumber(elapsed) or 0
+		diagElapsed = diagElapsed + dt
 		if diagElapsed >= 30 then
 			diagElapsed = 0
 			refreshDiag()
+		end
+		-- Hover state changes with the cursor, so refresh it cheaply every
+		-- 0.25 s. The table is only written when the text differs.
+		hoverElapsed = hoverElapsed + dt
+		if hoverElapsed >= 0.25 then
+			hoverElapsed = 0
+			refreshHoverDiag()
 		end
 	end)
 end
@@ -1678,6 +1770,7 @@ if db.xhair == false then setCrosshairEnabled(false) end
 refreshIcon()
 -- First snapshot so CPEQDB.diag exists before any watched event fires.
 refreshDiag()
+refreshHoverDiag()
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
@@ -1693,6 +1786,7 @@ M.IsPending = function() return pending end
 M.slash = slash
 M.Diag = diag
 M.RefreshDiag = function() refreshDiag() end
+M.RefreshHoverDiag = function() refreshHoverDiag() end
 M.GetDiag = function() return db.diag end
 M.SetAnchor = setAnchor
 M.SetCastMode = setCastMode

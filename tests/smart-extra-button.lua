@@ -56,7 +56,8 @@ local GLOBALS_TO_CLEAR = {
 	'UnitExists', 'UnitGUID', 'UnitReaction', 'UnitIsGameObject', 'GetScreenHeight',
 	'UnitCanAttack', 'UnitIsEnemy',
 	-- Icon overlay host globals.
-	'GameTooltip', 'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
+	'GameTooltip', 'GameTooltipTextLeft1', 'GetMouseFocus', 'GetMouseFoci',
+	'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
 	'GetSpellTexture', 'C_Item',
 	'ConsolePortGamepadBar1Slot4', 'ConsolePortGamepadBar2Slot4',
 }
@@ -394,6 +395,28 @@ local function loadMod(opts)
 		function G.GameTooltip:SetSpellByID(id) self.spellID = id end
 		function G.GameTooltip:SetText(t) self.text = t end
 		function G.GameTooltip:Hide() self.hidden = self.hidden + 1 end
+	end
+
+	-- Mouse-hover stubs (read-only diagnostic: GetMouseFocus / GetMouseFoci /
+	-- GameTooltipTextLeft1). Everything is opt-in per scenario.
+	if opts.hover then
+		local h = opts.hover
+		G.GetMouseFocus = function() return h.focus end
+		if h.foci then
+			G.GetMouseFoci = function() return h.foci end
+		end
+		if h.tooltipText ~= nil then
+			G.GameTooltip = G.GameTooltip or {}
+			G.GameTooltip.IsShown = function()
+				return h.tooltipShown ~= false
+			end
+			G.GameTooltipTextLeft1 = {
+				GetText = function() return h.tooltipText end,
+			}
+		end
+		if h.throwFocus then
+			G.GetMouseFocus = function() error('focus boom') end
+		end
 	end
 
 	-- Fake global ExtraQuestButton button (p3lim style: item = 'item:ID').
@@ -2075,7 +2098,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.6.2', 'AC: version is 0.6.2')
+	check(M.Version == '0.6.3', 'AC: version is 0.6.3')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2203,7 +2226,7 @@ do
 	local T, M = loadMod(opts)
 	local d = M.GetDB().diag
 	check(type(d) == 'table', 'AE: CPEQDB.diag exists after load')
-	check(d.version == '0.6.2', 'AE: diag.version is the addon version')
+	check(d.version == '0.6.3', 'AE: diag.version is the addon version')
 	check(type(d.at) == 'number', 'AE: diag.at is a number')
 	check(d.castmode == 'soft', 'AE: diag.castmode=soft')
 	check(d.mode == 'item', 'AE: diag.mode=item')
@@ -2334,6 +2357,135 @@ do
 		'AI: dump reports a missing snapshot instead of erroring')
 end
 
+
+-- AJ: hover snapshot fields (frame, foci, parent chain, tooltip) -------------
+do
+	local function fr(name, kind, up)
+		local f = { name = name, kind = kind, up = up }
+		function f:GetName() return self.name end
+		function f:GetObjectType() return self.kind end
+		function f:GetParent() return self.up end
+		return f
+	end
+	local top = fr('DungeonSupportParent', 'Frame')
+	local mid = fr(nil, 'Button', top)
+	local focus = fr('DungeonSupportButton', 'Button', mid)
+	local hover = {
+		focus = focus,
+		foci = { focus, mid, top, fr(nil, nil), fr('Fourth', 'Frame'),
+			fr('Fifth', 'Frame') },
+		tooltipText = 'Dungeon support',
+	}
+	local T, M = loadMod({ eqbItem = 'item:12345', hover = hover })
+	local d = M.GetDB().diag
+	check(d.hoverFrame == 'DungeonSupportButton',
+		'AJ: hoverFrame records the focused frame name')
+	check(d.hoverFoci == 'DungeonSupportButton,unnamed:Button,'
+		.. 'DungeonSupportParent,unnamed:Frame,Fourth',
+		'AJ: hoverFoci joins the top 5 names/types')
+	check(d.hoverParentChain == 'DungeonSupportButton(Button)>'
+		.. 'unnamed:Button(Button)>DungeonSupportParent(Frame)',
+		'AJ: hoverParentChain joins the frame and three parent steps')
+	check(d.hoverTooltip == 'Dungeon support',
+		'AJ: hoverTooltip reads GameTooltipTextLeft1 when shown')
+
+	-- Only changed fields are written: count assignments through a proxy.
+	local store = {}
+	local writes, changes = 0, 0
+	local proxy = setmetatable({}, {
+		__index = function(_, k) return store[k] end,
+		__newindex = function(_, k, v)
+			writes = writes + 1
+			store[k] = v
+		end,
+	})
+	store.errors = {}
+	M.GetDB().diag = proxy
+	M.RefreshHoverDiag()
+	check(writes == 4, 'AJ: first hover refresh stores all four keys')
+	changes = writes
+	M.RefreshHoverDiag()
+	check(writes == changes, 'AJ: an unchanged hover refresh writes nothing')
+	hover.focus = fr('OtherButton', 'Button', top)
+	M.RefreshHoverDiag()
+	check(writes > changes and store.hoverFrame == 'OtherButton',
+		'AJ: a changed hover frame is re-stored')
+end
+
+-- AK: hover snapshot tolerates secrets, missing APIs and failures ------------
+do
+	local name = 'SecretFrameName'
+	local function fr()
+		local f = { kind = 'Button' }
+		function f:GetName() return name end
+		function f:GetObjectType() return self.kind end
+		function f:GetParent() return nil end
+		return f
+	end
+	local T, M = loadMod({ eqbItem = 'item:12345', hover = {
+		focus = fr(), tooltipText = 'SecretTip',
+	}, isSecret = function(v) return v == name or v == 'SecretTip' end })
+	local d = M.GetDB().diag
+	check(d.hoverFrame == 'unnamed:Button',
+		'AK: a secret frame name falls back to unnamed:<type>')
+	check(d.hoverTooltip == nil, 'AK: a secret tooltip text is dropped')
+	check(d.hoverFoci == nil, 'AK: hoverFoci stays nil without GetMouseFoci')
+
+	local T2, M2 = loadMod({ eqbItem = 'item:12345' })
+	local d2 = M2.GetDB().diag
+	check(d2.hoverFrame == nil and d2.hoverFoci == nil
+		and d2.hoverParentChain == nil and d2.hoverTooltip == nil,
+		'AK: no mouse APIs leaves the four hover keys nil')
+
+	local T3, M3 = loadMod({ eqbItem = 'item:12345', hover = { throwFocus = true } })
+	local ok = pcall(M3.RefreshHoverDiag)
+	check(ok and M3.GetDB().diag.hoverFrame == nil,
+		'AK: a throwing GetMouseFocus is pcall guarded')
+end
+
+-- AL: hover refresh keeps the existing diag fields and adds a dump line ------
+do
+	local function fr()
+		local f = { kind = 'Button' }
+		function f:GetName() return 'SupportButton' end
+		function f:GetObjectType() return self.kind end
+		function f:GetParent() return nil end
+		return f
+	end
+	local T, M = loadMod({ eqbItem = 'item:12345', hover = { focus = fr() } })
+	local d = M.GetDB().diag
+	local macro1, at, version = d.macro1, d.at, d.version
+	M.RefreshHoverDiag()
+	check(d.macro1 == macro1 and d.at == at and d.version == version,
+		'AL: a hover refresh leaves the existing diag fields intact')
+	M.RefreshDiag()
+	check(d.hoverFrame == 'SupportButton',
+		'AL: a full diag refresh keeps the hover fields')
+	G.SlashCmdList.CPSMART('dump')
+	local out = T.prints[#T.prints] or ''
+	check(out:find('CPEQ dump: hover=SupportButton', 1, true) ~= nil,
+		'AL: dump includes a hover= line')
+end
+
+-- AM: 0.25 s hover poll refreshes without waiting for the 30 s diag poll ----
+do
+	local function fr(n)
+		local f = { kind = 'Button', n = n }
+		function f:GetName() return self.n end
+		function f:GetObjectType() return self.kind end
+		function f:GetParent() return nil end
+		return f
+	end
+	local hover = { focus = fr('FirstHover') }
+	local T, M = loadMod({ eqbItem = 'item:12345', hover = hover })
+	local d = M.GetDB().diag
+	check(d.hoverFrame == 'FirstHover', 'AM: initial hover snapshot is recorded')
+	hover.focus = fr('SecondHover')
+	T.scripts.OnUpdate(nil, 0.1)
+	check(d.hoverFrame == 'FirstHover', 'AM: under 0.25 s the hover snapshot is not refreshed')
+	T.scripts.OnUpdate(nil, 0.2)
+	check(d.hoverFrame == 'SecondHover', 'AM: crossing 0.25 s refreshes the hover snapshot')
+end
 
 local totalForbidden = 0
 for _, T in ipairs(ALL) do totalForbidden = totalForbidden + T.forbidden end

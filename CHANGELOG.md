@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.3 - 2026-11-29 (mouse-hover snapshot for unnamed buttons)
+
+- New read-only `CPEQDB.diag` keys, refreshed by the 0.25 s OnUpdate poll and
+  written only when the text changes: `hoverFrame` (`GetMouseFocus()` name, or
+  `unnamed:<type>`), `hoverFoci` (`GetMouseFoci()` top 5 names), `hoverParentChain`
+  (the hovered frame plus three parent steps) and `hoverTooltip`
+  (`GameTooltipTextLeft1` text while `GameTooltip` is shown).
+- Every hover read is pcall guarded and drops secret values; nothing creates or
+  modifies a frame, and the existing diag fields are unchanged.
+- `/cpsmart dump` gains one `hover=` line.
+- Tests: 527 checks, 97 scenarios.
+
 ## 0.6.2 - 2026-11-29 (toc grouping + addon icon)
 
 - toc: removed the advisory `## X-Dependency: ConsolePort, ExtraQuestButton`.

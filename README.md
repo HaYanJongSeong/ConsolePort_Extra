@@ -215,14 +215,14 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준: `passed=509 failed=0 scenarios=91`.
+현재 기준: `passed=527 failed=0 scenarios=97`.
 
 ## 진단 스냅샷 (자동 저장, 읽기 전용)
 
 채팅 명령을 입력하지 않아도 상태를 확인할 수 있도록 최신 진단값을 자동으로 기록한다. 저장 위치는 **`WTF/Account/<계정ID>/SavedVariables/ConsolePort_SmartExtraButton.lua`** 의 **`CPEQDB.diag`** 이다(캐릭터별 SavedVariables, 해당 캐릭터로 로그인/로그아웃할 때 디스크에 기록).
 
-- 갱신 시점: `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `PLAYER_TARGET_CHANGED`, `PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`, 매크로 재작성 시, 30초 간격 폴링. 최근 값만 유지하며 히스토리 배열은 만들지 않는다.
-- 기록 키: `version`, `at`, `castmode`, `anchor`, `anchorSource`, `step`, `mode`, `macro1`, `macro2`, `item`, `spell`, `bindingAction`(PAD4), `bindingMatch`, `bindingKeyAlt`(ALT-PAD4), `target`, `targetHostile`, `softenemy`, `softinteract`, `mouseover`, `crosshairOwner`, `softTipFound`, `reapplies`, `lastReapply`.
+- 갱신 시점: `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `PLAYER_TARGET_CHANGED`, `PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`, 매크로 재작성 시, 30초 간격 폴링. 마우스가 올라간 프레임은 별도로 0.25초마다 갱신한다. 최근 값만 유지하며 히스토리 배열은 만들지 않는다.
+- 기록 키: `version`, `at`, `castmode`, `anchor`, `anchorSource`, `step`, `mode`, `macro1`, `macro2`, `item`, `spell`, `bindingAction`(PAD4), `bindingMatch`, `bindingKeyAlt`(ALT-PAD4), `target`, `targetHostile`, `softenemy`, `softinteract`, `mouseover`, `crosshairOwner`, `softTipFound`, `reapplies`, `lastReapply`, `hoverFrame`(마우스 프레임 이름 또는 `unnamed:<타입>`), `hoverFoci`(`GetMouseFoci()` 상위 5개), `hoverParentChain`(프레임 + 부모 3단계), `hoverTooltip`(표시 중인 `GameTooltipTextLeft1`).
 - 오류는 **`CPEQDB.diag.errors`** 에 최근 5개까지 `{at, msg}` 로 남는다. pcall 실패만 기록하며 전역 error 핸들러는 교체하지 않는다.
 - 스냅샷은 타겟·바인딩·매크로·CVar·ConsolePort 설정을 바꾸지 않는다(읽기만). `/cpsmart dump` 는 이 스냅샷을 10줄 이내로 요약 출력한다(선택).
 
