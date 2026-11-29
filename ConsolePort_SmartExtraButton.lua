@@ -347,79 +347,105 @@ local function macroSummary()
 end
 
 -- db is OUR OWN SavedVariablesPerCharacter. Never a ConsolePort db.
--- One-time migration from the previous name (CPSEBDB -> CPEQDB): inherit the
--- old table on first load, then drop the old global so only CPEQDB is saved.
-local db = rawget(_G, 'CPEQDB')
-if type(db) ~= 'table' then
-	local legacy = rawget(_G, 'CPSEBDB')
-	if type(legacy) == 'table' then
-		db = legacy
-	else
-		db = {}
-	end
-	_G.CPEQDB = db
-end
-_G.CPSEBDB = nil
+--
+-- LOAD ORDER (the reason for the split below): the client runs this file's
+-- scope FIRST, loads CPEQDB from disk SECOND and fires ADDON_LOADED THIRD.
+-- So _G.CPEQDB is still empty right here. Publishing our empty table now and
+-- adopting the parsed file table later is what adoptSaved() does: reading the
+-- SavedVariables at file scope used to leave every write in an orphan table
+-- that nothing ever saved back to disk (stale bindMode / spell / item).
+local db = {}
+_G.CPEQDB = db
 
-if db.mode == nil then db.mode = 'item' end
--- Press-1 cast mode: 'soft' (default, auto-cast at target/soft target) or
--- 'aim' (press 1 only starts targeting). Stored in OUR db only.
-if db.castmode ~= 'soft' and db.castmode ~= 'aim' then
-	db.castmode = 'soft'
-end
--- Second-press cast anchor. SoftTip draws the crosshair at CursorCenteredYPos,
--- so the cursor and the crosshair line up and 'cursor' is the default.
--- A stored 'target' from an older build is migrated to 'cursor' exactly once
--- (db.anchorMigrated); after that '/cpeq anchor target' is kept as the user's
--- explicit manual choice.
-local anchorWasMigrated = false
 -- Where the current anchor value came from, for the diagnostic snapshot:
 -- 'default' (fresh save), 'migrated' (old 'target' migrated on this load) or
 -- 'saved' (already present in CPEQDB).
 local anchorSource = 'saved'
-if db.anchor == nil then
-	anchorSource = 'default'
-	db.anchor = 'cursor'
-elseif db.anchor ~= 'cursor' and db.anchor ~= 'target' then
-	db.anchor = 'cursor'
-end
-if not db.anchorMigrated then
-	if db.anchor == 'target' then
-		db.anchor = 'cursor'
-		anchorWasMigrated = true
-		anchorSource = 'migrated'
-	end
-	db.anchorMigrated = true
-end
+local anchorWasMigrated = false
 
--- ExtraActionButton1 branch: 'auto' | 'on' | 'off'. Stored in OUR db only.
-if db.extra ~= 'on' and db.extra ~= 'off' and db.extra ~= 'auto' then
-	db.extra = 'auto'
-end
--- Binding mode: ALWAYS 'off'. This addon never writes key bindings (see the
--- BINDING RULE in the header). Any older save that still carries 'bind'/'alt'
--- or prevPad4 is normalized here so a stale config cannot resurrect writes.
-db.bindMode = 'off'
-db.bind = false
-db.prevPad4 = nil
--- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
-if db.xhair == nil then db.xhair = true end
--- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
-if db.icon == nil then db.icon = true end
--- Auto candidate list (0.10.0). OUR db only: an array of {kind,id,key,meta}
--- plus a 1-based integer index. A stale/corrupt save is normalized in place.
-if type(db.candidates) ~= 'table' then db.candidates = {} end
-for i = #db.candidates, 1, -1 do
-	local c = db.candidates[i]
-	if type(c) ~= 'table'
-		or (c.kind ~= 'item' and c.kind ~= 'spell' and c.kind ~= 'action')
-		or type(tonumber(c.id)) ~= 'number' then
-		table.remove(db.candidates, i)
+-- Adopt the client-loaded SavedVariables into OUR table, restore our table as
+-- the global (that is what the client saves) and only then run the migration,
+-- defaults and normalization -- after the merge, so a stale saved value cannot
+-- survive the normalization. `db` is never reassigned: every function below
+-- closes over it, so the table identity this addon writes to never changes.
+local function adoptSaved()
+	-- The SavedVariables file of this addon takes precedence; the legacy name
+	-- (CPSEBDB -> CPEQDB) is only inherited when CPEQDB has no file yet, and
+	-- both globals are then settled: CPEQDB is ours, CPSEBDB is gone.
+	local saved = rawget(_G, 'CPEQDB')
+	local own = type(saved) == 'table' and saved ~= db
+	if own then
+		for k, v in pairs(saved) do
+			if db[k] == nil then db[k] = v end
+		end
+	else
+		local legacy = rawget(_G, 'CPSEBDB')
+		if type(legacy) == 'table' then
+			for k, v in pairs(legacy) do
+				if db[k] == nil then db[k] = v end
+			end
+		end
 	end
-end
-if type(db.candidateIndex) ~= 'number' or db.candidateIndex < 1
-	or db.candidateIndex > #db.candidates then
-	db.candidateIndex = 1
+	_G.CPEQDB = db
+	_G.CPSEBDB = nil
+
+	if db.mode == nil then db.mode = 'item' end
+	-- Press-1 cast mode: 'soft' (default, auto-cast at target/soft target) or
+	-- 'aim' (press 1 only starts targeting). Stored in OUR db only.
+	if db.castmode ~= 'soft' and db.castmode ~= 'aim' then
+		db.castmode = 'soft'
+	end
+	-- Second-press cast anchor. SoftTip draws the crosshair at CursorCenteredYPos,
+	-- so the cursor and the crosshair line up and 'cursor' is the default.
+	-- A stored 'target' from an older build is migrated to 'cursor' exactly once
+	-- (db.anchorMigrated); after that '/cpeq anchor target' is kept as the user's
+	-- explicit manual choice.
+	anchorWasMigrated = false
+	anchorSource = 'saved'
+	if db.anchor == nil then
+		anchorSource = 'default'
+		db.anchor = 'cursor'
+	elseif db.anchor ~= 'cursor' and db.anchor ~= 'target' then
+		db.anchor = 'cursor'
+	end
+	if not db.anchorMigrated then
+		if db.anchor == 'target' then
+			db.anchor = 'cursor'
+			anchorWasMigrated = true
+			anchorSource = 'migrated'
+		end
+		db.anchorMigrated = true
+	end
+
+	-- ExtraActionButton1 branch: 'auto' | 'on' | 'off'. Stored in OUR db only.
+	if db.extra ~= 'on' and db.extra ~= 'off' and db.extra ~= 'auto' then
+		db.extra = 'auto'
+	end
+	-- Binding mode: ALWAYS 'off'. This addon never writes key bindings (see the
+	-- BINDING RULE in the header). Any older save that still carries 'bind'/'alt'
+	-- or prevPad4 is normalized here so a stale config cannot resurrect writes.
+	db.bindMode = 'off'
+	db.bind = false
+	db.prevPad4 = nil
+	-- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
+	if db.xhair == nil then db.xhair = true end
+	-- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
+	if db.icon == nil then db.icon = true end
+	-- Auto candidate list (0.10.0). OUR db only: an array of {kind,id,key,meta}
+	-- plus a 1-based integer index. A stale/corrupt save is normalized in place.
+	if type(db.candidates) ~= 'table' then db.candidates = {} end
+	for i = #db.candidates, 1, -1 do
+		local c = db.candidates[i]
+		if type(c) ~= 'table'
+			or (c.kind ~= 'item' and c.kind ~= 'spell' and c.kind ~= 'action')
+			or type(tonumber(c.id)) ~= 'number' then
+			table.remove(db.candidates, i)
+		end
+	end
+	if type(db.candidateIndex) ~= 'number' or db.candidateIndex < 1
+		or db.candidateIndex > #db.candidates then
+		db.candidateIndex = 1
+	end
 end
 
 -- Build the second-press macro for either mode. Every stamp goes through here
@@ -1936,6 +1962,32 @@ local function slash(msg)
 	end
 end
 
+-- Everything that reads db runs here, ONCE, from our own ADDON_LOADED -- i.e.
+-- only after adoptSaved() has merged the SavedVariables (the client loads them
+-- after this file's scope ran). The file scope itself only registers events.
+local initialized = false
+local function initOnce()
+	if initialized then return end
+	initialized = true
+	adoptSaved()
+	ensureButton()
+	applyTargetingCVars()
+	-- Global helper macros (create only when absent; no bindings are written).
+	ensureMacros()
+	-- Populate the auto candidate list (read-only, our CPEQDB only).
+	-- candidateActive stays false until the player runs /cpsmart next, so the
+	-- legacy item/spell/action behavior is unchanged for existing installs.
+	collectCandidates()
+	-- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
+	-- otherwise build and own our own (previous behavior). A SoftTip that loads
+	-- later is picked up by the ADDON_LOADED handler below.
+	if softTipApi() then adoptShared() end
+	initCrosshair()
+	if db.xhair == false then setCrosshairEnabled(false) end
+	-- Icon overlay last: it needs currentItem/mode from the initial stamp.
+	refreshIcon()
+end
+
 local function ensureEvents()
 	if events then return events end
 	events = CreateFrame('Frame', 'CPEQEvents')
@@ -1973,9 +2025,11 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ADDON_LOADED' then
-			-- Our own ADDON_LOADED is a second (idempotent) chance to create the
-			-- two helper macros. Existing macros are left untouched.
-			if arg1 == ADDON_NAME then ensureMacros() end
+			-- Our own ADDON_LOADED is where the SavedVariables (loaded by the
+			-- client AFTER this file's scope ran) are adopted and where every
+			-- db-reading initializer runs -- see initOnce(). It is idempotent:
+			-- a second call only re-runs the branches below.
+			if arg1 == ADDON_NAME then initOnce() end
 			-- Any ADDON_LOADED may be the moment ConsolePort_SoftTip appears
 			-- after us. Adopt its crosshair then, so load order does not matter.
 			if not usingShared and softTipApi() then
@@ -2040,23 +2094,10 @@ local function ensureEvents()
 	end)
 end
 
+-- The event frame is the only thing that has to exist before our own
+-- ADDON_LOADED fires; initOnce() (see above) does the db-reading work from
+-- that handler, once the client has loaded the SavedVariables.
 ensureEvents()
-ensureButton()
-applyTargetingCVars()
--- Global helper macros (create only when absent; no bindings are written).
-ensureMacros()
--- Populate the auto candidate list at load (read-only, our CPEQDB only).
--- candidateActive stays false until the player runs /cpsmart next, so the
--- legacy item/spell/action behavior is unchanged for existing installs.
-collectCandidates()
--- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
--- otherwise build and own our own (previous behavior). A SoftTip that loads
--- later is picked up by the ADDON_LOADED handler.
-if softTipApi() then adoptShared() end
-initCrosshair()
-if db.xhair == false then setCrosshairEnabled(false) end
--- Icon overlay last: it needs currentItem/mode from the initial stamp.
-refreshIcon()
 
 M.PRE = PRE
 M.GetFallback = function() return fallback end

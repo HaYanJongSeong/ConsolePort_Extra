@@ -105,8 +105,9 @@ end
 local function loadMod(opts)
 	opts = opts or {}
 	for _, k in ipairs(GLOBALS_TO_CLEAR) do G[k] = nil end
-	if opts.legacyDB then G.CPSEBDB = opts.legacyDB end
-	if opts.dbSeed then G.CPEQDB = opts.dbSeed end
+	-- opts.legacyDB / opts.dbSeed are NOT installed here: they stand for the
+	-- SavedVariables files, which the client loads AFTER this addon's file
+	-- scope ran. See the loader step at the end of loadMod.
 
 	local T = {
 		combat = opts.combat or false,
@@ -669,6 +670,16 @@ local function loadMod(opts)
 		T.timerRuns = (T.timerRuns or 0) + runs
 		return runs
 	end
+	-- SavedVariables load-sequence simulation. The real client runs the file
+	-- scope first (nothing saved yet, so the addon publishes its own empty
+	-- table), then loads the SavedVariables file -- which REPLACES _G.CPEQDB
+	-- with the parsed table, i.e. the orphan situation -- and only then fires
+	-- ADDON_LOADED. Both steps are reproduced here so loadMod hands back the
+	-- addon exactly as the client leaves it: values adopted, global restored,
+	-- normalization applied.
+	if opts.dbSeed then G.CPEQDB = opts.dbSeed end
+	if opts.legacyDB then G.CPSEBDB = opts.legacyDB end
+	T.fireEvent('ADDON_LOADED', 'ConsolePort_SmartExtraButton')
 	return T, M
 end
 
@@ -1864,8 +1875,12 @@ do
 	local legacy = { mode = 'spell', anchor = 'cursor',
 		spell = { id = 12345, name = 'Fake AoE Spell' } }
 	local T, M = loadMod({ legacyDB = legacy, eqbItem = 'item:900' })
-	check(M.GetDB() == legacy, 'Y5: legacy CPSEBDB table inherited')
-	check(rawget(_G, 'CPEQDB') == legacy, 'Y5: CPEQDB points at the legacy table')
+	-- The legacy table is never adopted by identity (that would orphan the
+	-- addon's own table): its values are merged in, and OUR table stays the
+	-- one the client saves.
+	check(M.GetDB() ~= legacy, 'Y5: the addon keeps its own table, not the legacy one')
+	check(rawget(_G, 'CPEQDB') == M.GetDB(),
+		'Y5: CPEQDB points at the addon table (the saved target)')
 	check(rawget(_G, 'CPSEBDB') == nil, 'Y5: old CPSEBDB global cleared')
 	check(M.GetDB().mode == 'spell', 'Y5: inherited mode preserved')
 	check(T.button.attrs.macroSpell2
@@ -2989,6 +3004,39 @@ do
 			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } } } })
 	check(#M2.GetCandidates() == 0,
 		'AG11: explicit IsUsableItem=false drops the candidate')
+end
+
+-- AH1: SavedVariables load-sequence simulation (orphan-table regression) ------
+-- Real order: the file scope runs first (no saved data yet, the addon
+-- publishes its own empty table), then the client loads CPEQDB.lua -- which
+-- REPLACES _G.CPEQDB with the parsed table, i.e. the orphan situation -- and
+-- only then fires ADDON_LOADED. loadMod reproduces those three steps; the
+-- addon must end up with the saved values merged into ITS table, the global
+-- restored to that table, and the normalization applied AFTER the merge so a
+-- stale saved value cannot survive it.
+do
+	local seed = {
+		mode = 'spell', spell = { id = 12345, name = 'Fake AoE Spell' },
+		castmode = 'aim', anchor = 'target', anchorMigrated = false,
+		extra = 'off', xhair = false, icon = false,
+		bindMode = 'bind', bind = true, prevPad4 = 'CLICK Original',
+		keepMe = 'inherited',
+	}
+	local T, M = loadMod({ dbSeed = seed, noEqb = true })
+	local db = M.GetDB()
+	check(db ~= seed, 'AH1: the addon keeps its own table (no identity adoption)')
+	check(rawget(_G, 'CPEQDB') == db,
+		'AH1: _G.CPEQDB is the addon table (db is the saved target)')
+	check(db.keepMe == 'inherited', 'AH1: saved values are merged into db')
+	check(db.mode == 'spell' and type(db.spell) == 'table' and db.spell.id == 12345,
+		'AH1: saved mode and spell survive the adoption')
+	check(db.castmode == 'aim' and db.extra == 'off' and db.xhair == false
+		and db.icon == false, 'AH1: saved settings survive the adoption')
+	check(db.bindMode == 'off' and db.bind == false and db.prevPad4 == nil,
+		'AH1: bindMode normalization runs after the merge (stale bind dropped)')
+	check(db.anchor == 'cursor', 'AH1: a stored anchor=target migrates to cursor')
+	check(T.button.attrs.mode == 'spell',
+		'AH1: the button was stamped from the adopted db, not from an empty one')
 end
 
 
