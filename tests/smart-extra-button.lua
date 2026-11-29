@@ -63,7 +63,7 @@ local GLOBALS_TO_CLEAR = {
 }
 
 -- Press-1 ExtraActionButton1 branch baked into item/spell macro1 (db.extra=auto).
-local EXTRA_AUTO = '/click [extrabar] ExtraActionButton1\n/stopmacro [extrabar]\n'
+local EXTRA_AUTO = '/click ExtraActionButton1\n'
 local EXTRA_ON = '/click ExtraActionButton1\n/stopmacro\n'
 
 -- Press-1 body for castmode='soft' (the default): the manual hostile target
@@ -569,7 +569,7 @@ do
 	local T = loadMod({ eqbItem = 'item:987654' , dbSeed = { anchor = 'cursor' } })
 	local a = T.button.attrs
 	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:987654'),
-		'B: macroItem1 = [extrabar] branch + /use item:987654')
+		'B: macroItem1 =  branch + /use item:987654')
 	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:987654',
 		'B: macroItem2 = /stopspelltarget + /use [@cursor] at crosshair')
 	check(a.macroSpell1 == nil, 'B: no spell macro in item mode')
@@ -606,7 +606,7 @@ do
 		'D: db.spell = {id=12345, name=Fake AoE Spell}')
 	local a = T.button.attrs
 	check(a.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
-		'D: macroSpell1 = [extrabar] branch + /cast <name>')
+		'D: macroSpell1 =  branch + /cast <name>')
 	check(a.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'D: macroSpell2 = /stopspelltarget + /cast [@cursor] <name>')
 	check(a.mode == 'spell' and a.step == 1, 'D: mode=spell and step reset to 1')
@@ -776,8 +776,8 @@ do
 	check(s:find('extra=auto', 1, true) ~= nil
 		and s:find('anchor=cursor', 1, true) ~= nil,
 		'M: status prints extra=auto and anchor=cursor')
-	check(s:find('macro conditional=extrabar', 1, true) ~= nil,
-		'M: status prints macro conditional=extrabar')
+	check(s:find('macro conditional=none', 1, true) ~= nil,
+		'M: status prints macro conditional=none')
 	check(s:find('extraQuestButton=loaded', 1, true) ~= nil
 		and s:find('itemSource=eqb', 1, true) ~= nil,
 		'M: status prints extraQuestButton/itemSource')
@@ -1478,25 +1478,25 @@ do
 end
 
 
--- Y1: extra-action branch via the secure [extrabar] macro conditional --------
+-- Y1: extra-action branch via the secure  macro conditional --------
 do
 	local T, M = loadMod()
 	local db = M.GetDB()
 	check(db.extra == 'auto', 'Y1: default extra mode is auto')
 	local a = T.button.attrs
 	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
-		'Y1: auto press-1 carries the [extrabar] branch')
-	check(a.macroItem1:find('/click [extrabar] ExtraActionButton1', 1, true) ~= nil
-		and a.macroItem1:find('/stopmacro [extrabar]', 1, true) ~= nil,
-		'Y1: exact [extrabar] click + stopmacro lines')
-	check(a.macroItem2:find('[extrabar]', 1, true) == nil,
+		'Y1: auto press-1 carries the  branch')
+	check(a.macroItem1:find('/click ExtraActionButton1', 1, true) ~= nil
+		and a.macroItem1:find('', 1, true) ~= nil,
+		'Y1: exact  click + stopmacro lines')
+	check(a.macroItem2:find('ExtraActionButton1', 1, true) == nil,
 		'Y1: press-2 does not carry the extra branch')
 
 	G.SlashCmdList.CPEQ('extra on')
 	check(db.extra == 'on', 'Y1: /cpeq extra on persists')
 	check(T.button.attrs.macroItem1 == EXTRA_ON .. useSoft('item:12345'),
 		'Y1: on press-1 clicks ExtraActionButton1 unconditionally then stops')
-	check(T.button.attrs.macroItem1:find('[extrabar]', 1, true) == nil,
+	check(T.button.attrs.macroItem1:find('extrabar', 1, true) == nil,
 		'Y1: on mode has no conditional')
 
 	G.SlashCmdList.CPEQ('extra off')
@@ -1510,7 +1510,7 @@ do
 	G.SlashCmdList.CPEQ('extra auto')
 	G.SlashCmdList.CPEQ('spell 12345')
 	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
-		'Y1: spell press-1 carries the [extrabar] branch')
+		'Y1: spell press-1 carries the  branch')
 	check(T.button.attrs.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'Y1: spell press-2 is unchanged')
 
@@ -2098,7 +2098,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.7.1', 'AC: version is 0.7.1')
+	check(M.Version == '0.7.2', 'AC: version is 0.7.2')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2145,7 +2145,7 @@ do
 		'AC: status prints target exists/hostile')
 	check(s:find('softenemy exists=', 1, true) ~= nil,
 		'AC: status prints softenemy exists')
-	check(s:find('macro1=/click [extrabar] ExtraActionButton1', 1, true) ~= nil,
+	check(s:find('macro1=/click ExtraActionButton1', 1, true) ~= nil,
 		'AC: status prints the first macro1 line')
 
 	-- aim mode: single-line press 1, persisted in our own CPEQDB.

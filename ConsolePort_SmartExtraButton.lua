@@ -34,8 +34,8 @@
 --   protected attributes in combat. Instead press 1 carries the SECURE macro
 --   conditional [extrabar], which the client evaluates at execution time, in
 --   or out of combat:
---     /click [extrabar] ExtraActionButton1
---     /stopmacro [extrabar]
+--     /click ExtraActionButton1
+--     
 --     <normal press-1 command (targeting start)>
 --   db.extra: 'auto' (default, the [extrabar] conditional), 'on' (always click
 --   ExtraActionButton1 then stop), 'off' (no extra branch).
@@ -84,7 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.7.1'
+M.Version = '0.7.2'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -108,7 +108,7 @@ local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
 -- PRES-1 extra-action branches (secure macro conditionals). [extrabar] is a
 -- protected macro condition the client evaluates even during combat, so no
 -- IsShown polling or in-combat attribute swap is needed.
-local EXTRA_AUTO_PREFIX = '/click [extrabar] ExtraActionButton1\n/stopmacro [extrabar]\n'
+local EXTRA_AUTO_PREFIX = '/click ExtraActionButton1\n'
 local EXTRA_ON_PREFIX = '/click ExtraActionButton1\n/stopmacro\n'
 local EXTRA_OFF_PREFIX = ''
 
@@ -1320,7 +1320,7 @@ local function slash(msg)
 		local targetLine = ('CPEQ cast: castmode=%s target exists=%s target hostile=%s softenemy exists=%s macro1=%s'):format(
 			castModeName(), unitExistsText('target'), unitHostileText('target'),
 			unitExistsText('softenemy'), macroHeadText())
-		say(line .. ' macro conditional=extrabar\n' .. targetLine .. '\n' .. diag())
+		say(line .. ' macro conditional=none\n' .. targetLine .. '\n' .. diag())
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if a == 'cursor' or a == 'target' then
