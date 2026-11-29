@@ -2098,7 +2098,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.6.3', 'AC: version is 0.6.3')
+	check(M.Version == '0.6.4', 'AC: version is 0.6.4')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2226,7 +2226,10 @@ do
 	local T, M = loadMod(opts)
 	local d = M.GetDB().diag
 	check(type(d) == 'table', 'AE: CPEQDB.diag exists after load')
-	check(d.version == '0.6.3', 'AE: diag.version is the addon version')
+	check(d.version == '0.6.4', 'AE: diag.version is the addon version')
+	check(d.loadedVersion == '0.6.4', 'AE: diag.loadedVersion is the loaded addon version')
+	check(d.loadedAt == 100, 'AE: diag.loadedAt is the load-time stamp')
+	check(d.savedAt == d.at, 'AE: diag.savedAt matches the last write time')
 	check(type(d.at) == 'number', 'AE: diag.at is a number')
 	check(d.castmode == 'soft', 'AE: diag.castmode=soft')
 	check(d.mode == 'item', 'AE: diag.mode=item')
@@ -2428,18 +2431,18 @@ do
 	local d = M.GetDB().diag
 	check(d.hoverFrame == 'unnamed:Button',
 		'AK: a secret frame name falls back to unnamed:<type>')
-	check(d.hoverTooltip == nil, 'AK: a secret tooltip text is dropped')
-	check(d.hoverFoci == nil, 'AK: hoverFoci stays nil without GetMouseFoci')
+	check(d.hoverTooltip == false, 'AK: a secret tooltip text is dropped to false')
+	check(d.hoverFoci == false, 'AK: hoverFoci is false without GetMouseFoci')
 
 	local T2, M2 = loadMod({ eqbItem = 'item:12345' })
 	local d2 = M2.GetDB().diag
-	check(d2.hoverFrame == nil and d2.hoverFoci == nil
-		and d2.hoverParentChain == nil and d2.hoverTooltip == nil,
-		'AK: no mouse APIs leaves the four hover keys nil')
+	check(d2.hoverFrame == false and d2.hoverFoci == false
+		and d2.hoverParentChain == false and d2.hoverTooltip == false,
+		'AK: no mouse APIs leaves the four hover keys present as false')
 
 	local T3, M3 = loadMod({ eqbItem = 'item:12345', hover = { throwFocus = true } })
 	local ok = pcall(M3.RefreshHoverDiag)
-	check(ok and M3.GetDB().diag.hoverFrame == nil,
+	check(ok and M3.GetDB().diag.hoverFrame == false,
 		'AK: a throwing GetMouseFocus is pcall guarded')
 end
 
@@ -2485,6 +2488,80 @@ do
 	check(d.hoverFrame == 'FirstHover', 'AM: under 0.25 s the hover snapshot is not refreshed')
 	T.scripts.OnUpdate(nil, 0.2)
 	check(d.hoverFrame == 'SecondHover', 'AM: crossing 0.25 s refreshes the hover snapshot')
+end
+
+-- AN: forced load snapshots (ADDON_LOADED / PLAYER_LOGIN / first PEW) --------
+do
+	local function fr(n)
+		local f = { kind = 'Button', n = n }
+		function f:GetName() return self.n end
+		function f:GetObjectType() return self.kind end
+		function f:GetParent() return nil end
+		return f
+	end
+	local T, M = loadMod({ eqbItem = 'item:12345', hover = { focus = fr('ForcedHover') } })
+	local db = M.GetDB()
+	local d = db.diag
+	check(d.loadedVersion == '0.6.4' and d.loadedAt == 100 and d.savedAt == 100,
+		'AN: the initial write stores loadedVersion/loadedAt/savedAt')
+
+	-- Count only hover-key writes through a proxy; equality checks still read.
+	local store = {}
+	for k, v in pairs(d) do store[k] = v end
+	local hoverWrites = 0
+	db.diag = setmetatable({}, {
+		__index = function(_, k) return store[k] end,
+		__newindex = function(_, k, v)
+			if type(k) == 'string' and k:sub(1, 5) == 'hover' then
+				hoverWrites = hoverWrites + 1
+			end
+			store[k] = v
+		end,
+	})
+	d = db.diag
+
+	-- Own ADDON_LOADED is forced: all four hover keys are written again and
+	-- savedAt moves, while loadedAt keeps the session start.
+	T.now = 200
+	T.fireEvent('ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	check(d.savedAt == 200 and d.at == 200,
+		'AN: own ADDON_LOADED forces a snapshot with a new savedAt')
+	check(d.loadedVersion == '0.6.4' and d.loadedAt == 100,
+		'AN: loadedAt stays at the session load time')
+	check(hoverWrites == 4, 'AN: own ADDON_LOADED forces all four hover keys')
+
+	-- Another addon's ADDON_LOADED must not force anything.
+	hoverWrites = 0
+	T.now = 250
+	T.fireEvent('ADDON_LOADED', 'SomeOtherAddon')
+	check(d.savedAt == 200, 'AN: a foreign ADDON_LOADED does not force a snapshot')
+	check(hoverWrites == 0, 'AN: a foreign ADDON_LOADED leaves hover alone')
+
+	hoverWrites = 0
+	T.now = 300
+	T.fireEvent('PLAYER_LOGIN')
+	check(d.savedAt == 300 and hoverWrites == 4,
+		'AN: PLAYER_LOGIN forces the full snapshot')
+
+	hoverWrites = 0
+	T.now = 400
+	T.fireEvent('PLAYER_ENTERING_WORLD')
+	check(d.savedAt == 400 and hoverWrites == 4,
+		'AN: the first PLAYER_ENTERING_WORLD forces the full snapshot')
+
+	hoverWrites = 0
+	T.now = 500
+	T.fireEvent('PLAYER_ENTERING_WORLD')
+	check(d.savedAt == 500 and hoverWrites == 0,
+		'AN: a later PLAYER_ENTERING_WORLD does not force hover writes')
+
+	-- Forced writes never clear the error list.
+	d.errors[#d.errors + 1] = { at = 1, msg = 'keep me' }
+	T.now = 600
+	T.fireEvent('PLAYER_LOGIN')
+	check(#d.errors == 1 and d.errors[1].msg == 'keep me',
+		'AN: forced writes preserve diag.errors')
+	check(d.savedAt == 600, 'AN: the forced write refreshes savedAt')
 end
 
 local totalForbidden = 0

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.4 - 2026-11-29 (forced load snapshot + loaded-version stamps)
+
+- `CPEQDB.diag` is now force-written (no value comparison) at the addon's own
+  `ADDON_LOADED`, at `PLAYER_LOGIN`, and at the first `PLAYER_ENTERING_WORLD`
+  of the session (i.e. the one after login or `/reload`).
+- New read-only keys: `loadedVersion` (`M.Version` that actually ran),
+  `loadedAt` (captured once when the file loads) and `savedAt` (time of the
+  last snapshot write). A SavedVariables file still showing an older
+  `loadedVersion` therefore proves the new build was never loaded/reloaded.
+- The four hover keys are force-written once at load and on every forced
+  snapshot; the 0.25 s poll still writes only on change. A missing frame or
+  tooltip is stored as `false` so all four keys always exist in the file.
+- `diag.errors` (last 5) is never cleared by a forced write.
+- Tests: 541 checks, 98 scenarios.
+
 ## 0.6.3 - 2026-11-29 (mouse-hover snapshot for unnamed buttons)
 
 - New read-only `CPEQDB.diag` keys, refreshed by the 0.25 s OnUpdate poll and

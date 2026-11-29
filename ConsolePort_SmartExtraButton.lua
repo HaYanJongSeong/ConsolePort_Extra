@@ -84,7 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.6.3'
+M.Version = '0.6.4'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -226,6 +226,20 @@ local function epochSeconds()
 	local ok, v = pcall(f)
 	if ok and type(v) == 'number' then return v end
 	return nil
+end
+
+-- Session stamps. loadedAt is captured ONCE when this file runs, so the
+-- SavedVariables file always shows which version loaded and when, even after a
+-- later write refreshes at/savedAt. savedAt is the time of the last snapshot
+-- write. Both are written by every snapshot (no value comparison), so a stale
+-- file (old loadedVersion) is distinguishable from a fresh one.
+local diagLoadedAt = epochSeconds()
+if diagLoadedAt == nil then
+	local gt = rawget(_G, 'GetTime')
+	if type(gt) == 'function' then
+		local ok, v = pcall(gt)
+		if ok and type(v) == 'number' then diagLoadedAt = v end
+	end
 end
 
 recordError = function(msg)
@@ -847,6 +861,11 @@ refreshDiag = function()
 	if at == nil then at = nowSeconds() end
 	local sp = db.spell
 	d.version = M.Version
+	-- Load stamps: loadedVersion/loadedAt identify the build that actually ran
+	-- (they never change within a session); savedAt moves with every write.
+	d.loadedVersion = M.Version
+	d.loadedAt = diagLoadedAt
+	d.savedAt = at
 	d.at = at
 	d.castmode = castModeName()
 	d.anchor = db.anchor
@@ -942,15 +961,35 @@ local function setDiagText(d, key, value)
 	if d[key] ~= value then d[key] = value end
 end
 
-local function refreshHoverDiag()
+-- The four hover keys must exist in the SavedVariables file even when nothing
+-- is hovered. Lua drops nil assignments, so "no frame / no tooltip" is stored
+-- as `false`; a string means a real value was read. force=true writes all four
+-- unconditionally (no comparison); the 0.25 s poll compares.
+local function hoverField(v)
+	if v == nil then return false end
+	return v
+end
+
+local function refreshHoverDiag(force)
 	local d = db.diag
 	if type(d) ~= 'table' then d = {}; db.diag = d end
 	if type(d.errors) ~= 'table' then d.errors = {} end
 	local focus = hoverRead(rawget(_G, 'GetMouseFocus'))
-	setDiagText(d, 'hoverFrame', frameLabel(focus))
-	setDiagText(d, 'hoverFoci', hoverFociText())
-	setDiagText(d, 'hoverParentChain', hoverParentChain(focus))
-	setDiagText(d, 'hoverTooltip', hoverTooltipText())
+	local frame = hoverField(frameLabel(focus))
+	local foci = hoverField(hoverFociText())
+	local chain = hoverField(hoverParentChain(focus))
+	local tip = hoverField(hoverTooltipText())
+	if force then
+		d.hoverFrame = frame
+		d.hoverFoci = foci
+		d.hoverParentChain = chain
+		d.hoverTooltip = tip
+	else
+		setDiagText(d, 'hoverFrame', frame)
+		setDiagText(d, 'hoverFoci', foci)
+		setDiagText(d, 'hoverParentChain', chain)
+		setDiagText(d, 'hoverTooltip', tip)
+	end
 end
 
 local function bindingDiag()
@@ -1582,7 +1621,7 @@ local function slash(msg)
 			say('CPEQ dump: no diag snapshot yet')
 		else
 			local function oneLine(v)
-				if v == nil then return 'none' end
+				if v == nil or v == false then return 'none' end
 				return tostring(v):gsub('\n', '|n')
 			end
 			local errs = d.errors or {}
@@ -1653,6 +1692,9 @@ local function ensureEvents()
 	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
 	events:RegisterEvent('PLAYER_SOFT_INTERACT_CHANGED')
 	events:RegisterEvent('PLAYER_TARGET_CHANGED')
+	-- First PLAYER_ENTERING_WORLD of this session (login or /reload): its
+	-- snapshot is forced, unlike later zone-load PEWs.
+	local firstWorld = true
 	local function handleEvent(_, event, arg1)
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
@@ -1667,6 +1709,14 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ADDON_LOADED' then
+			-- Our own ADDON_LOADED is the first moment every file of this addon
+			-- is in place: force a full snapshot so the SavedVariables file can
+			-- never keep showing an older build (loadedVersion is written even
+			-- when no value changed).
+			if arg1 == 'ConsolePort_SmartExtraButton' then
+				refreshDiag()
+				refreshHoverDiag(true)
+			end
 			-- Any ADDON_LOADED may be the moment ConsolePort_SoftTip appears
 			-- after us. Adopt its crosshair then, so load order does not matter.
 			if not usingShared and softTipApi() then
@@ -1689,9 +1739,19 @@ local function ensureEvents()
 		end
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
 			or event == 'PLAYER_ENTERING_WORLD' then
-			if event == 'PLAYER_ENTERING_WORLD' then scheduleReapply() end
+			local firstWorldNow = false
+			if event == 'PLAYER_ENTERING_WORLD' then
+				scheduleReapply()
+				-- The first PLAYER_ENTERING_WORLD of this session is the one
+				-- that follows login or /reload: force a full snapshot there.
+				if firstWorld then
+					firstWorld = false
+					firstWorldNow = true
+				end
+			end
 			refreshIcon()
 			refreshDiag()
+			if firstWorldNow then refreshHoverDiag(true) end
 			return
 		end
 		if event == 'PLAYER_REGEN_ENABLED' then
@@ -1712,6 +1772,9 @@ local function ensureEvents()
 			applyTargetingCVars()
 			refreshItemMacro()
 			refreshIcon()
+			-- Forced full snapshot on login (no value comparison).
+			refreshDiag()
+			refreshHoverDiag(true)
 			return
 		end
 		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
@@ -1770,7 +1833,8 @@ if db.xhair == false then setCrosshairEnabled(false) end
 refreshIcon()
 -- First snapshot so CPEQDB.diag exists before any watched event fires.
 refreshDiag()
-refreshHoverDiag()
+-- Forced first hover record: the four keys exist even with nothing hovered.
+refreshHoverDiag(true)
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
