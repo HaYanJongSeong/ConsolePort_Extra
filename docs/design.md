@@ -14,7 +14,7 @@ counter 1 to 2 and back on every press.
 
 | Step | Action |
 |---|---|
-| 1 | extra branch (below) then the press-1 cast (mode dependent) |
+| 1 | press-1 cast (item/spell macro) OR the direct action fallback (below) |
 | 2 | `/stopspelltarget` then `/cast [@cursor] <spell>` (default) or `[@target]` |
 
 ## Press-1 cast mode: soft (default) vs aim
@@ -68,23 +68,30 @@ The in-game cause of the 0.5.0 "Y does nothing" report is not confirmed; these
 changes deliberately cover both the overwritten and the never-registered cases
 and make the next diagnosis data-driven.
 
-## Extra action: secure `[extrabar]`, not detection
+## Extra action: direct `action`, not macro `/click` (0.9.4)
 
-`[extrabar]` is a protected macro conditional the client evaluates at execution
-time, including during combat. Press 1 is prefixed with:
+WoW 11.0.2 blocks a macro from `/click`ing another button via macrotext
+(https://warcraft.wiki.gg/wiki/MACRO_click). The old `[extrabar]` prefix
+`/click ExtraActionButton1` therefore stopped firing the eye-icon action even
+when Y reached `CPEQButton`. 0.9.4 removed every `/click` line from macrotext:
 
-```
-/click [extrabar] ExtraActionButton1
-/stopmacro [extrabar]
-```
+- In the fallback state `CPEQButton` itself becomes
+  `type='action'`, `action=<id>`. The id is resolved READ-ONLY:
+  `ExtraActionButton1.action` (pcall) -> `CPAPI.ExtraActionButtonID` -> `217`.
+- These are protected attributes, so they are written ONLY out of combat. In
+  combat the addon sets `pending` and applies on `PLAYER_REGEN_ENABLED`.
+- The PRE body increments a read-only `debugClicks` counter on every click, then
+  returns immediately while `useAction` is set: it never overwrites
+  `type`/`action`/`macrotext`/`step`. Only a present item/spell step macro
+  switches the button back to `type='macro'`.
+- `db.extra`: `auto` (default -- extra bar up, or no item/spell cast -> action;
+  otherwise the item/spell macro), `on` (always action), `off` (no action branch).
+- `/cpsmart status` and Diag report `fallback=extra-action(<id>)|item|spell|none`,
+  `actionId` and `debugClicks`.
 
-so when the extra bar is up only ExtraActionButton1 fires and the targeting
-sequence does not start. `db.extra` selects `auto` (conditional, default), `on`
-(unconditional click then stop) or `off` (no branch). Changing the mode rewrites
-macro text, which is insecure and therefore deferred in combat; the already
-stamped conditional keeps working while the mode is unchanged. Polling
-`IsShown()` and swapping protected attributes in combat were rejected because
-they can fail exactly when the extra bar appears.
+`IsShown()` is read out of combat for the `auto` choice and for the icon; it is
+never used to swap protected attributes during combat. A change to
+`ExtraActionButton1.action` is picked up at the next out-of-combat refresh.
 
 ## Anchor default: cursor
 
@@ -97,12 +104,11 @@ with `target` are migrated to `cursor` exactly once (`db.anchorMigrated`), then
 
 1. Direct quest log scan through `C_QuestLog` and global API.
 2. `ExtraQuestButton` `item` attribute, only when that addon is loaded.
-3. `/click ExtraQuestButton`, only when loaded.
-4. `/click ExtraActionButton1` (native fallback).
+3. With no resolved cast the button switches to the direct action fallback
+   (`extra=off` -> `fallback=none`).
 
-The third-party addon is optional. When it is absent the addon never emits a
-`/click ExtraQuestButton` line, so it cannot print a missing-button error; the
-quest log scan or the native extra action covers the press.
+The third-party addon is optional. No `/click ExtraQuestButton` or
+`/click ExtraActionButton1` line is ever stamped -- 11.0.2 blocks that chaining.
 
 ## Crossbar icon overlay
 
@@ -157,6 +163,9 @@ hover on Blizzard's global `GameTooltip`.
 
 - GSE style sequences: the client blocks the state reads they need during combat.
 - Detecting targeting state: unavailable in a secure context.
-- Polling `ExtraActionButton1:IsShown()` to swap protected attributes: fails in
-  combat; the secure `[extrabar]` conditional replaces it.
+- Polling `ExtraActionButton1:IsShown()` to swap protected attributes in combat:
+  fails in combat; out-of-combat state selection + direct `type='action'` replaces it.
+- Macro `/click` chaining to ExtraActionButton1 / ExtraQuestButton: blocked in
+  11.0.2+ (https://warcraft.wiki.gg/wiki/MACRO_click); replaced by the secure
+  `action` attribute on `CPEQButton`.
 - Copying Forever UI wholesale: too much surface area for one button.

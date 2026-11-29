@@ -66,9 +66,12 @@ local GLOBALS_TO_CLEAR = {
 	'EditMacro', 'DeleteMacro', 'PickupMacro',
 }
 
--- Press-1 ExtraActionButton1 branch baked into item/spell macro1 (db.extra=auto).
-local EXTRA_AUTO = '/click ExtraActionButton1\n'
-local EXTRA_ON = '/click ExtraActionButton1\n/stopmacro\n'
+-- 0.9.4: NO '/click' prefix is baked into macro1 any more (WoW 11.0.2 blocks
+-- macro-to-button /click chaining). The extra action is a protected type=action
+-- on CPEQButton, so the item/spell body is the whole macro when one is resolved.
+local EXTRA_AUTO = ''
+local EXTRA_ON = ''
+local EXTRA_ACTION_DEFAULT_ID = 217
 
 -- Press-1 body for castmode='soft' (the default): the manual hostile target
 -- first, then the soft target, then soft interact, then a bare cast that lets
@@ -137,6 +140,8 @@ local function loadMod(opts)
 	G.CPAPI = {
 		SetBinding = function() T.forbidden = T.forbidden + 1 end,
 		GetData = function() T.forbidden = T.forbidden + 1 end,
+		-- Read-only constant; only exercised by the 0.9.4 id-resolution tests.
+		ExtraActionButtonID = opts.cpExtraActionId,
 	}
 	-- ConsolePort table with a settings subtable we snapshot and later compare.
 	-- GetCurrentBindings is the read-only public API used for icon slot lookup.
@@ -443,8 +448,14 @@ local function loadMod(opts)
 	if opts.extraFrame then
 		local icon = { texture = opts.extraTexture or 555666 }
 		function icon:GetTexture() return self.texture end
-		local f = { icon = icon, shown = opts.extraShown and true or false }
+		local f = { icon = icon, shown = opts.extraShown and true or false,
+			action = opts.extraActionField }
 		function f:IsShown() return self.shown end
+		if opts.extraActionAttr ~= nil then
+			function f:GetAttribute(key)
+				if key == 'action' then return opts.extraActionAttr end
+			end
+		end
 		G.ExtraActionButton1 = f
 		T.extraFrame = f
 	end
@@ -669,25 +680,26 @@ do
 	check(a.macroSpell1 == nil, 'B: no spell macro in item mode')
 end
 
--- C: no item + ExtraQuestButton absent -> native ExtraActionButton1 fallback --
+-- C: no item + ExtraQuestButton absent -> direct action (no /click chaining) --
 do
-	local T = loadMod({ noEqb = true })
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraActionButton1',
-		'C: absent EQB fallback uses native /click ExtraActionButton1')
-	check(T.button.attrs.macroItem2 == '/click ExtraActionButton1',
-		'C: step-2 fallback is the native click too')
-	check(T.button.attrs.macroItem1:find('/click ExtraQuestButton', 1, true) == nil,
-		'C: absent EQB never puts /click ExtraQuestButton in macrotext')
-	check(T.button.attrs.hasSecondary == false,
+	local T, M = loadMod({ noEqb = true })
+	local a = T.button.attrs
+	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID,
+		'C: absent EQB fallback sets type=action, action=217')
+	check(a.useAction == true and M.GetFallback() == 'extra-action(217)',
+		'C: fallback state is reported as extra-action(217)')
+	check(a.macroItem1 == nil and a.macroItem2 == nil and a.macrotext == nil,
+		'C: no /click macro is left in the action fallback state')
+	check(a.hasSecondary == false,
 		'C: no secondary fallback when EQB is absent')
 
 	local T2 = loadMod({ eqbItem = '' })
-	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraQuestButton',
-		'C: empty item with EQB loaded falls back to /click ExtraQuestButton')
-	check(T2.button.attrs.macroItemSecondary == '/click ExtraActionButton1',
-		'C: EQB fallback keeps the native secondary click')
-	check(T2.button.attrs.hasSecondary == true,
-		'C: secondary fallback flagged for the PRE body')
+	check(T2.button.attrs.type == 'action'
+		and T2.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
+		'C: empty item with EQB loaded also uses the direct action')
+	check(T2.button.attrs.macroItem1 == nil
+		and T2.button.attrs.macroItemSecondary == nil,
+		'C: EQB fallback no longer puts /click in macrotext')
 end
 
 -- D: /cpsmart spell <id> resolves name and stamps spell macros ---------------
@@ -832,8 +844,10 @@ do
 		'K: QUEST_LOG_UPDATE re-stamps [@cursor] macro too')
 	T.eqb.attrs.item = nil
 	T.fireEvent('ZONE_CHANGED')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraQuestButton',
-		'K: ZONE_CHANGED with no item falls back')
+	check(T.button.attrs.type == 'action'
+		and T.button.attrs.action == EXTRA_ACTION_DEFAULT_ID
+		and T.button.attrs.macroItem1 == nil,
+		'K: ZONE_CHANGED with no item switches to the action fallback')
 end
 
 -- L: M.SetInCombat override + test handles ----------------------------------
@@ -931,8 +945,11 @@ do
 		'N: source never writes mouseAlwaysCentered')
 	check(SOURCE:find('ConsolePortSettings%s*%.%s*[%w_]+%s*=') == nil,
 		'N: source never assigns a ConsolePortSettings field')
-	check(SOURCE:find('GetData%s*%(') == nil and SOURCE:find('CPAPI%.') == nil,
-		'N: source contains no ConsolePort db / CPAPI usage')
+	-- 0.9.4 reads only the public CPAPI.ExtraActionButtonID constant; no
+	-- ConsolePort db call and no CPAPI method call is allowed.
+	local scrubbed = SOURCE:gsub('CPAPI%.ExtraActionButtonID', 'CP_CONST')
+	check(SOURCE:find('GetData%s*%(') == nil and scrubbed:find('CPAPI%.') == nil,
+		'N: source contains no ConsolePort db / CPAPI call (read-only ID allowed)')
 	check(SOURCE:find('SpellIsTargeting%s*%(') == nil,
 		'N: source never calls SpellIsTargeting')
 	check(SOURCE:find('SetOverrideBinding%s*%(') == nil,
@@ -1109,34 +1126,30 @@ end
 -- R: fallback priority with and without the ExtraQuestButton addon -----------
 do
 	local T = loadMod({ noEqb = true })
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraActionButton1',
-		'R: absent EQB -> native ExtraActionButton1 fallback')
-	check(T.button.attrs.macroItemSecondary == nil
-		and T.button.attrs.hasSecondary == false,
+	local a = T.button.attrs
+	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID,
+		'R: absent EQB -> direct native action')
+	check(a.macroItemSecondary == nil and a.hasSecondary == false,
 		'R: absent EQB has no secondary fallback')
 	T.button:Click()
-	check(T.button.attrs.macrotext == EXTRA_AUTO .. '/click ExtraActionButton1',
-		'R: click1 replays the native fallback')
+	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID
+		and a.macrotext == nil and a.debugClicks == 1,
+		'R: click1 leaves the action state untouched, counts the click')
 	T.button:Click()
-	check(T.button.attrs.macrotext == '/click ExtraActionButton1'
-		and T.button.attrs.step == 1,
-		'R: click2 replays the native fallback and wraps to 1')
+	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID
+		and a.macrotext == nil and a.debugClicks == 2,
+		'R: click2 leaves the action state untouched too')
 
 	local T2 = loadMod({ eqbItem = '' })
-	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraQuestButton',
-		'R: loaded EQB falls back to /click ExtraQuestButton')
-	check(T2.button.attrs.macroItemSecondary == '/click ExtraActionButton1'
-		and T2.button.attrs.hasSecondary == true,
-		'R: loaded EQB keeps the native secondary click')
+	check(T2.button.attrs.type == 'action'
+		and T2.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
+		'R: loaded EQB with empty item -> direct native action')
+	check(T2.button.attrs.macroItem1 == nil
+		and T2.button.attrs.macroItemSecondary == nil,
+		'R: loaded EQB no longer chains /click')
 	T2.button:Click()
-	check(T2.button.attrs.macrotext
-		== EXTRA_AUTO .. '/click ExtraQuestButton\n/click ExtraActionButton1',
-		'R: click replays both fallback clicks')
-	T2.button:Click()
-	check(T2.button.attrs.macrotext
-		== '/click ExtraQuestButton\n/click ExtraActionButton1'
-		and T2.button.attrs.step == 1,
-		'R: secondary fallback applies to both steps')
+	check(T2.button.attrs.type == 'action' and T2.button.attrs.macrotext == nil,
+		'R: click does not switch an EQB fallback back to macro')
 end
 
 -- S: ADDON_LOADED picks up a later-loading ExtraQuestButton ------------------
@@ -1664,41 +1677,44 @@ do
 end
 
 
--- Y1: extra-action branch via the secure  macro conditional --------
+-- Y1: extra auto/on/off selects the secure action state (no /click chaining) -
 do
-	local T, M = loadMod()
+	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
-	check(db.extra == 'auto', 'Y1: default extra mode is auto')
 	local a = T.button.attrs
-	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
-		'Y1: auto press-1 carries the  branch')
-	check(a.macroItem1:find('/click ExtraActionButton1', 1, true) ~= nil
-		and a.macroItem1:find('', 1, true) ~= nil,
-		'Y1: exact  click + stopmacro lines')
-	check(a.macroItem2:find('ExtraActionButton1', 1, true) == nil,
-		'Y1: press-2 does not carry the extra branch')
+	check(db.extra == 'auto', 'Y1: default extra mode is auto')
+	check(a.type == 'macro' and a.useAction == false,
+		'Y1: auto + resolved item + hidden bar -> macro state')
+	check(a.macroItem1 == useSoft('item:12345')
+		and a.macroItem1:find('/click', 1, true) == nil,
+		'Y1: no /click prefix in the item macro')
+	check(a.macroItem2 == '/stopspelltarget\n/use [@cursor] item:12345',
+		'Y1: press-2 is unchanged')
+	check(M.GetFallback() == 'item', 'Y1: fallback=item')
 
 	G.SlashCmdList.CPEQ('extra on')
-	check(db.extra == 'on', 'Y1: /cpeq extra on persists')
-	check(T.button.attrs.macroItem1 == EXTRA_ON .. useSoft('item:12345'),
-		'Y1: on press-1 clicks ExtraActionButton1 unconditionally then stops')
-	check(T.button.attrs.macroItem1:find('extrabar', 1, true) == nil,
-		'Y1: on mode has no conditional')
+	check(db.extra == 'on' and a.type == 'action'
+		and a.action == EXTRA_ACTION_DEFAULT_ID and a.macroItem1 == nil,
+		'Y1: on -> always direct action, item macro removed')
+	check(M.GetFallback() == 'extra-action(217)',
+		'Y1: on fallback reports the action id')
 
 	G.SlashCmdList.CPEQ('extra off')
-	check(db.extra == 'off', 'Y1: /cpeq extra off persists')
-	check(T.button.attrs.macroItem1 == useSoft('item:12345'),
-		'Y1: off press-1 is the plain targeting command')
-	check(T.button.attrs.macroItem1:find('ExtraActionButton1', 1, true) == nil,
-		'Y1: off mode has no extra-action branch')
+	check(db.extra == 'off' and a.type == 'macro'
+		and a.macroItem1 == useSoft('item:12345'),
+		'Y1: off -> item macro, no action branch')
+	check(a.action == nil and M.GetFallback() == 'item',
+		'Y1: off clears the action attribute')
 
-	-- Spell mode gets the same press-1 prefix.
+	-- Spell mode gets no prefix either.
 	G.SlashCmdList.CPEQ('extra auto')
 	G.SlashCmdList.CPEQ('spell 12345')
-	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
-		'Y1: spell press-1 carries the  branch')
-	check(T.button.attrs.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
+	check(a.macroSpell1 == castSoft('Fake AoE Spell')
+		and a.macroSpell1:find('/click', 1, true) == nil,
+		'Y1: spell press-1 has no /click prefix')
+	check(a.macroSpell2 == '/stopspelltarget\n/cast [@cursor] Fake AoE Spell',
 		'Y1: spell press-2 is unchanged')
+	check(M.GetFallback() == 'spell', 'Y1: fallback=spell in spell mode')
 
 	-- Invalid value is ignored, usage printed.
 	G.SlashCmdList.CPEQ('extra bogus')
@@ -1706,17 +1722,16 @@ do
 	check((T.prints[#T.prints] or ''):find('usage: /cpeq extra auto|on|off', 1, true) ~= nil,
 		'Y1: invalid extra prints usage')
 
-	-- Changing macrotext is insecure: defer in combat, apply on regen.
+	-- Changing protected attributes is insecure: defer in combat, apply on regen.
 	T.combat = true
 	G.SlashCmdList.CPEQ('extra on')
 	check(db.extra == 'on' and M.IsPending(), 'Y1: in-combat extra change defers')
-	check(T.button.attrs.macroSpell1 == EXTRA_AUTO .. castSoft('Fake AoE Spell'),
-		'Y1: no secure attribute write while in combat')
+	check(a.type == 'macro' and a.macroSpell1 == castSoft('Fake AoE Spell'),
+		'Y1: no protected write while in combat')
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T.button.attrs.macroSpell1 == EXTRA_ON .. castSoft('Fake AoE Spell')
-		and not M.IsPending(),
-		'Y1: regen applies the deferred extra mode')
+	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID
+		and not M.IsPending(), 'Y1: regen applies the deferred action state')
 end
 
 -- Y2: bindings are NEVER written; /cpsmart bind is a read-only diagnostic ---
@@ -1774,9 +1789,10 @@ end
 do
 	local T, M = loadMod({ noEqb = true })
 	check(M.GetItemSource() == 'fallback', 'Y4: absent EQB reports fallback source')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. '/click ExtraActionButton1',
-		'Y4: absent EQB uses the native ExtraActionButton1 fallback')
-	check(T.button.attrs.macroItem1:find('/click ExtraQuestButton', 1, true) == nil,
+	check(T.button.attrs.type == 'action'
+		and T.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
+		'Y4: absent EQB uses the native extra action directly')
+	check(T.button.attrs.macroItem1 == nil,
 		'Y4: absent EQB never references the third-party button')
 	G.SlashCmdList.CPEQ('status')
 	local s = T.prints[#T.prints] or ''
@@ -2211,7 +2227,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.9.3', 'AC: version is 0.9.3')
+	check(M.Version == '0.9.4', 'AC: version is 0.9.4')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2258,8 +2274,8 @@ do
 		'AC: status prints target exists/hostile')
 	check(s:find('softenemy exists=', 1, true) ~= nil,
 		'AC: status prints softenemy exists')
-	check(s:find('macro1=/click ExtraActionButton1', 1, true) ~= nil,
-		'AC: status prints the first macro1 line')
+	check(s:find('macro1=/cast [@target,harm,exists,nodead]', 1, true) ~= nil,
+		'AC: status prints the first macro1 line (no /click prefix)')
 
 	-- aim mode: single-line press 1, persisted in our own CPEQDB.
 	G.SlashCmdList.CPSMART('castmode aim')
@@ -2583,6 +2599,107 @@ do
 	T3.fireEvent('PLAYER_LOGIN')
 	check(updateWarnings(T3) == 1 and T3.macroEdits == 1,
 		'AE10: failed edit is not retried or re-warned')
+end
+
+-- AF: 0.9.4 -- direct action fallback, no /click chaining -------------------
+do
+	-- id resolution: ExtraActionButton1.action (GetAttribute, then field) -> CPAPI -> 217
+	local T = loadMod({ noEqb = true, extraFrame = true, extraActionAttr = 42 })
+	check(T.button.attrs.type == 'action' and T.button.attrs.action == 42,
+		'AF: id read read-only from ExtraActionButton1.action attribute')
+	check(T.M.GetActionId() == 42 and T.M.GetFallback() == 'extra-action(42)',
+		'AF: diagnostics reflect the resolved id')
+
+	local T2 = loadMod({ noEqb = true, extraFrame = true, extraActionField = 63 })
+	check(T2.button.attrs.action == 63,
+		'AF: id read from the ExtraActionButton1.action field')
+
+	local T3 = loadMod({ noEqb = true, cpExtraActionId = 99 })
+	check(T3.button.attrs.action == 99,
+		'AF: id from the read-only CPAPI.ExtraActionButtonID constant')
+
+	local T4 = loadMod({ noEqb = true, extraFrame = true,
+		extraActionAttr = 'secret', extraActionField = -1, cpExtraActionId = 0 })
+	check(T4.button.attrs.action == 217, 'AF: invalid ids fall back to 217')
+	check(type(T4.M.ResolveExtraActionId()) == 'number',
+		'AF: id resolver always returns a number')
+
+	-- PRE never overwrites the action state; debugClicks is pure observation.
+	local b = T4.button
+	local stepBefore = b.attrs.step
+	for _ = 1, 5 do b:Click() end
+	check(b.attrs.type == 'action' and b.attrs.action == 217
+		and b.attrs.macrotext == nil and b.attrs.macroItem1 == nil,
+		'AF: five clicks leave type/action/macrotext untouched')
+	check(b.attrs.step == stepBefore, 'AF: step is untouched in action state')
+	check(b.attrs.debugClicks == 5,
+		'AF: debugClicks counted all five PRE executions')
+	check(T4.M.GetDebugClicks() == '5',
+		'AF: read-only debugClicks handle matches the attribute')
+
+	-- Protected writes are deferred in combat and applied on regen.
+	local T5, M5 = loadMod({ noEqb = true, combat = true })
+	check(M5.GetButton() == nil and M5.IsPending(),
+		'AF: no protected button is written in combat')
+	T5.combat = false
+	T5.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T5.button ~= nil and T5.button.attrs.type == 'action'
+		and T5.button.attrs.action == 217 and not M5.IsPending(),
+		'AF: regen applies the deferred action fallback')
+	check(M5.GetFallback() == 'extra-action(217)',
+		'AF: deferred fallback state is reported')
+
+	-- auto honors a live extra bar even with an item; off/on override it.
+	local T6, M6 = loadMod({ eqbItem = 'item:1', extraFrame = true,
+		extraShown = true })
+	check(T6.button.attrs.type == 'action'
+		and M6.GetFallback() == 'extra-action(217)',
+		'AF: auto + shown extra bar takes the action despite the item')
+	G.SlashCmdList.CPEQ('extra off')
+	check(T6.button.attrs.type == 'macro'
+		and T6.button.attrs.macroItem1 == useSoft('item:1'),
+		'AF: off removes the action branch and restores the item macro')
+	T6.button:Click()
+	check(T6.button.attrs.debugClicks == 1
+		and T6.button.attrs.macrotext == useSoft('item:1'),
+		'AF: PRE switches to macro once an item macro exists')
+	G.SlashCmdList.CPEQ('extra on')
+	check(T6.button.attrs.type == 'action' and T6.button.attrs.action == 217,
+		'AF: on forces the action again')
+
+	-- off with nothing resolved has no action branch at all.
+	local T7, M7 = loadMod({ noEqb = true })
+	G.SlashCmdList.CPEQ('extra off')
+	check(T7.button.attrs.type == 'macro' and T7.button.attrs.action == nil
+		and M7.GetFallback() == 'none' and T7.button.attrs.macroItem1 == nil,
+		'AF: off with no item/spell yields fallback=none')
+
+	-- status + Diag expose fallback / actionId / debugClicks.
+	G.SlashCmdList.CPSMART('status')
+	local s = table.concat(T7.prints, '\n')
+	check(s:find('fallback=', 1, true) ~= nil
+		and s:find('actionId=217', 1, true) ~= nil
+		and s:find('debugClicks=', 1, true) ~= nil,
+		'AF: status shows fallback / actionId / debugClicks')
+	local d = M7.Diag()
+	check(d:find('fallback=', 1, true) ~= nil
+		and d:find('actionId=217', 1, true) ~= nil
+		and d:find('debugClicks=', 1, true) ~= nil,
+		'AF: Diag shows fallback / actionId / debugClicks')
+
+	-- No stamped macro may contain /click any more.
+	local T8 = loadMod({ eqbItem = 'item:88' })
+	G.SlashCmdList.CPSMART('spell 12345')
+	local all = table.concat({
+		tostring(T8.button.attrs.macroItem1 or ''),
+		tostring(T8.button.attrs.macroItem2 or ''),
+		tostring(T8.button.attrs.macroSpell1 or ''),
+		tostring(T8.button.attrs.macroSpell2 or ''),
+	}, '\n')
+	check(all:find('/click', 1, true) == nil,
+		'AF: no /click line remains in any stamped macro')
+	check(T8.button.attrs.type == 'macro' and T8.button.attrs.useAction == false,
+		'AF: a resolved cast keeps the macro state')
 end
 
 local totalForbidden = 0

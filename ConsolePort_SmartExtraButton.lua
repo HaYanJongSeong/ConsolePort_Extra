@@ -23,23 +23,28 @@
 --       /cast [@softenemy,exists,harm,nodead] <spell>
 --       /cast [@softinteract,exists] <spell>
 --       /cast <spell>
---     Item mode uses the same four-line order with /use. '/click' fallbacks
---     (ExtraQuestButton / ExtraActionButton1) are unchanged.
+--     Item mode uses the same four-line order with /use. Since 0.9.4 there is
+--     NO '/click' fallback in macrotext: with no resolved item/spell the button
+--     becomes a secure action button instead (see EXTRA ACTION below).
 --   'aim': press 1 only starts targeting (previous behavior); press 2 casts.
 --   Switch with /cpsmart castmode soft|aim. Ground-targeted spells that reject
 --   @softenemy simply fall through to the bare /cast line -> normal aiming.
 --
--- EXTRA ACTION (ExtraActionButton1) INTEGRATION:
---   Y alone is normally EXTRAACTIONBUTTON1, so the extra action must keep
---   working while the bar is up. We do NOT poll IsShown and we do NOT swap
---   protected attributes in combat. Instead press 1 carries the SECURE macro
---   conditional [extrabar], which the client evaluates at execution time, in
---   or out of combat:
---     /click ExtraActionButton1
---     
---     <normal press-1 command (targeting start)>
---   db.extra: 'auto' (default, the [extrabar] conditional), 'on' (always click
---   ExtraActionButton1 then stop), 'off' (no extra branch).
+-- EXTRA ACTION (ExtraActionButton1) INTEGRATION -- 0.9.4:
+--   Since WoW 11.0.2 a macro can NO LONGER /click another button from macrotext
+--   (https://warcraft.wiki.gg/wiki/MACRO_click). The old
+--   '/click ExtraActionButton1' prefix silently did nothing: Y reached us but
+--   the eye-icon action never fired. CPEQButton now executes the action ITSELF
+--   with protected type='action' / action=<id>, read read-only from
+--   ExtraActionButton1.action, then CPAPI.ExtraActionButtonID, then 217.
+--   Protected attributes are written OUT OF COMBAT only; in combat we defer
+--   via `pending` and apply on PLAYER_REGEN_ENABLED. PRE never touches
+--   type/action/macrotext in the action fallback state.
+--   db.extra: 'auto' (default -- extra bar up, or no item/spell cast, wins),
+--   'on' (always the action), 'off' (no action branch; item/spell only).
+--   PRE also increments a READ-ONLY `debugClicks` counter on every click, so
+--   /script print(CPEQButton:GetAttribute('debugClicks')) proves in-game that
+--   Y reached this button. It affects no behaviour.
 --
 -- SECOND-PRESS ANCHOR (db.anchor, our own CPEQDB, default 'cursor'):
 --   'cursor': /stopspelltarget .. /cast (or /use) [@cursor] <spell|item>
@@ -108,7 +113,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.9.3'
+M.Version = '0.9.4'
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
 
@@ -131,30 +136,67 @@ local currentItem = nil
 local currentSource = 'fallback'
 local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
 
--- PRES-1 extra-action branches (secure macro conditionals). [extrabar] is a
--- protected macro condition the client evaluates even during combat, so no
--- IsShown polling or in-combat attribute swap is needed.
-local EXTRA_AUTO_PREFIX = '/click ExtraActionButton1\n'
-local EXTRA_ON_PREFIX = '/click ExtraActionButton1\n/stopmacro\n'
-local EXTRA_OFF_PREFIX = ''
+-- Native extra-action slot. READ-ONLY resolution, never writes anything:
+-- ExtraActionButton1.action -> CPAPI.ExtraActionButtonID -> 217. 0.9.4 removed
+-- every '/click ExtraActionButton1' macro chain (blocked since 11.0.2).
+local DEFAULT_ACTION_ID = 217
 
--- Item fallbacks. '/click ExtraQuestButton' is only ever put into a macro when
--- the third-party addon reports loaded (see isAddonLoaded below); when it is
--- absent only the native ExtraActionButton1 click is used.
-local FALLBACK_CLICK = '/click ExtraQuestButton'
-local EXTRA_CLICK = '/click ExtraActionButton1'
+local function resolveExtraActionId()
+	local function valid(v)
+		local n = tonumber(v)
+		if n and n > 0 and n == math.floor(n) then return math.floor(n) end
+		return nil
+	end
+	local f = rawget(_G, 'ExtraActionButton1')
+	if f then
+		if type(f.GetAttribute) == 'function' then
+			local ok, v = pcall(f.GetAttribute, f, 'action')
+			if ok then
+				local id = valid(v)
+				if id then return id end
+			end
+		end
+		local ok, v = pcall(function() return f.action end)
+		if ok then
+			local id = valid(v)
+			if id then return id end
+		end
+	end
+	local cpapi = rawget(_G, 'CPAPI')
+	if type(cpapi) == 'table' then
+		local ok, v = pcall(function() return cpapi.ExtraActionButtonID end)
+		if ok then
+			local id = valid(v)
+			if id then return id end
+		end
+	end
+	return DEFAULT_ACTION_ID
+end
+
+local actionId = DEFAULT_ACTION_ID
+local useAction = false
+local fallback = 'none'
 
 -- PRE runs in the restricted environment with `self` = the wrapped button.
 -- It must use only secure attributes (no secret-value reads, no protected API).
+-- The FIRST line is a pure observation counter: it proves a click reached us
+-- (/script print(CPEQButton:GetAttribute('debugClicks'))) and changes nothing.
+-- In the action fallback state we do NOT touch type/action/macrotext/step:
+-- those protected attributes were set out of combat and macro /click chaining
+-- is blocked in 11.0.2+. Only a real item/spell macro switches back to macro.
 local PRE = table.concat({
+	"self:SetAttribute('debugClicks', (tonumber(self:GetAttribute('debugClicks')) or 0) + 1)",
+	"if self:GetAttribute('useAction') then return end",
 	"local mode = self:GetAttribute('mode') or 'item'",
 	"local s = self:GetAttribute('step') or 1",
 	"local key = (mode == 'spell' and 'macroSpell' or 'macroItem') .. s",
 	"local macro = self:GetAttribute(key)",
+	"if not macro then return end",
 	"if mode == 'item' and self:GetAttribute('hasSecondary') then",
 	"  local alt = self:GetAttribute('macroItemSecondary')",
 	"  if alt then macro = macro .. '\\n' .. alt end",
 	"end",
+	"self:SetAttribute('type', 'macro')",
 	"self:SetAttribute('macrotext', macro)",
 	"self:SetAttribute('step', (s % 2) + 1)",
 }, '\n')
@@ -358,14 +400,6 @@ local function secondCast(verb, subject)
 	return '/stopspelltarget\n' .. verb .. ' [' .. anchor .. '] ' .. subject
 end
 
--- Step-1 extra-action branch. Baked into the macro text so the [extrabar]
--- conditional is resolved by the client at execution time (works in combat).
-local function extraPrefix()
-	if db.extra == 'on' then return EXTRA_ON_PREFIX end
-	if db.extra == 'off' then return EXTRA_OFF_PREFIX end
-	return EXTRA_AUTO_PREFIX
-end
-
 -- Press-1 body for the current cast mode. 'aim' keeps the historical single
 -- line that only starts targeting. 'soft' tries, in order:
 --   1. the manual target, but ONLY when it is hostile/alive (harm) -- the line
@@ -392,8 +426,10 @@ local function pressOneBody(verb, subject)
 	}, '\n')
 end
 
+-- 0.9.4: no macro prefix at all. The extra action is a protected `action`
+-- attribute on this button, never a /click line inside macrotext.
 local function pressOneMacro(verb, subject)
-	return extraPrefix() .. pressOneBody(verb, subject)
+	return pressOneBody(verb, subject)
 end
 
 -- Resolve a spell given a name or an ID. For an ID we prefer
@@ -573,20 +609,98 @@ local function itemFromQuestLog()
 	return nil
 end
 
--- OUT OF COMBAT only (the SECURE attributes are rewritten here). Resolution
--- priority, so the addon works with ExtraQuestButton absent:
---   1. our own read-only quest-log scan
---   2. ExtraQuestButton's 'item' attribute, only when it is loaded
---   3. '/click ExtraQuestButton' as the item fallback, only when loaded
---   4. '/click ExtraActionButton1' as the native fallback
+-- READ-ONLY probe: is the native extra bar currently up? Display/state choice
+-- only; it never drives a protected attribute swap while in combat.
+local function extraActionShown()
+	local f = rawget(_G, 'ExtraActionButton1')
+	if not f or type(f.IsShown) ~= 'function' then return false end
+	local ok, shown = pcall(f.IsShown, f)
+	if not ok or not readable(shown) then return false end
+	return shown and true or false
+end
+
+local function extraActionTexture()
+	local f = rawget(_G, 'ExtraActionButton1')
+	if not f then return nil end
+	if type(f.icon) == 'string' then return f.icon end
+	if f.icon and type(f.icon.GetTexture) == 'function' then
+		local ok, tex = pcall(f.icon.GetTexture, f.icon)
+		if ok and tex then return tex end
+	end
+	return nil
+end
+
+-- OUT OF COMBAT only (all writes here are protected). Choose the secure state:
+--   * action fallback: type='action', action=<id> -- CPEQButton itself runs the
+--     extra action (no /click macro chaining, blocked since 11.0.2).
+--   * macro state: type='macro' with the item/spell step macros; PRE stamps
+--     macrotext. PRE never overwrites the action state.
+-- db.extra: 'on' always action; 'off' never action; 'auto' action when the
+-- extra bar is up or there is no item/spell cast, otherwise the macro.
 -- Never writes a setting or another addon's state.
+local function applyFallbackState()
+	if not button then return end
+	if inCombat() then pending = true; return end
+	actionId = resolveExtraActionId()
+	local hasItem = currentItem ~= nil
+	local hasSpell = (db.mode == 'spell' and db.spell ~= nil
+		and db.spell.name ~= nil)
+	local wantAction
+	if db.extra == 'off' then
+		wantAction = false
+	elseif db.extra == 'on' then
+		wantAction = true
+	else
+		wantAction = extraActionShown() or not (hasItem or hasSpell)
+	end
+	button:SetAttribute('mode', db.mode or 'item')
+	useAction = wantAction
+	button:SetAttribute('useAction', wantAction)
+	if wantAction then
+		button:SetAttribute('type', 'action')
+		button:SetAttribute('action', actionId)
+		-- No macro may remain that PRE could switch back to.
+		button:SetAttribute('macrotext', nil)
+		button:SetAttribute('macroItem1', nil)
+		button:SetAttribute('macroItem2', nil)
+		button:SetAttribute('macroItemSecondary', nil)
+		button:SetAttribute('macroSpell1', nil)
+		button:SetAttribute('macroSpell2', nil)
+		button:SetAttribute('hasSecondary', false)
+		fallback = 'extra-action(' .. actionId .. ')'
+		return
+	end
+	button:SetAttribute('type', 'macro')
+	button:SetAttribute('action', nil)
+	button:SetAttribute('macroSpell1', nil)
+	button:SetAttribute('macroSpell2', nil)
+	button:SetAttribute('macroItemSecondary', nil)
+	button:SetAttribute('hasSecondary', false)
+	if hasItem then
+		button:SetAttribute('macroItem1', pressOneBody('/use', currentItem))
+		button:SetAttribute('macroItem2', secondCast('/use', currentItem))
+	else
+		button:SetAttribute('macroItem1', nil)
+		button:SetAttribute('macroItem2', nil)
+	end
+	if hasSpell then
+		fallback = 'spell'
+	elseif hasItem then
+		fallback = 'item'
+	else
+		fallback = 'none'
+	end
+end
+
+-- Resolve the quest item read-only: our own quest-log scan first, then
+-- ExtraQuestButton's 'item' attribute only when that addon is loaded. OUT OF
+-- COMBAT only. Never writes a setting or another addon's state.
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
 	-- ADDON_LOADED for ExtraQuestButton is authoritative; an addon that has
 	-- loaded once stays loaded, so never flip this back to false here.
 	if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
-	local prefix = extraPrefix()
 
 	local resolved, source
 	local id = itemFromQuestLog()
@@ -604,28 +718,9 @@ local function refreshItemMacro()
 			end
 		end
 	end
-
-	if resolved then
-		button:SetAttribute('macroItem1', pressOneMacro('/use', resolved))
-		button:SetAttribute('macroItem2', secondCast('/use', resolved))
-		button:SetAttribute('macroItemSecondary', nil)
-		button:SetAttribute('hasSecondary', false)
-		currentItem, currentSource = resolved, source
-	else
-		local primary, secondary
-		if eqbLoaded then
-			primary = FALLBACK_CLICK
-			secondary = EXTRA_CLICK
-		else
-			primary = EXTRA_CLICK
-			secondary = nil
-		end
-		button:SetAttribute('macroItem1', prefix .. primary)
-		button:SetAttribute('macroItem2', primary)
-		button:SetAttribute('macroItemSecondary', secondary)
-		button:SetAttribute('hasSecondary', secondary ~= nil)
-		currentItem, currentSource = nil, 'fallback'
-	end
+	currentItem = resolved
+	currentSource = resolved and source or 'fallback'
+	applyFallbackState()
 end
 
 --------------------------------------------------------------------------------
@@ -709,25 +804,6 @@ local function showIconTooltip(owner)
 	end)
 end
 
-local function extraActionShown()
-	local f = rawget(_G, 'ExtraActionButton1')
-	if not f or type(f.IsShown) ~= 'function' then return false end
-	local ok, shown = pcall(f.IsShown, f)
-	if not ok or not readable(shown) then return false end
-	return shown and true or false
-end
-
-local function extraActionTexture()
-	local f = rawget(_G, 'ExtraActionButton1')
-	if not f then return nil end
-	if type(f.icon) == 'string' then return f.icon end
-	if f.icon and type(f.icon.GetTexture) == 'function' then
-		local ok, tex = pcall(f.icon.GetTexture, f.icon)
-		if ok and tex then return tex end
-	end
-	return nil
-end
-
 local function itemTexture(item)
 	local id = tonumber(tostring(item or ''):match('(%d+)'))
 	if not id then return nil end
@@ -803,8 +879,8 @@ local function refreshIcon()
 	end
 
 	local src, tex, itemID, spellID
-	local useExtra = (db.extra == 'on')
-		or (db.extra == 'auto' and extraActionShown())
+	-- The icon follows the same secure state the button will execute.
+	local useExtra = useAction
 	if useExtra then
 		tex = extraActionTexture()
 		if tex then src = 'extra' end
@@ -895,7 +971,9 @@ end
 local function stampCurrent()
 	if not button or inCombat() then return end
 	refreshItemMacro()
-	button:SetAttribute('mode', db.mode or 'item')
+	-- In the action fallback state the item/spell macros are intentionally
+	-- absent: PRE must not be given anything to switch back to.
+	if useAction then return end
 	if db.mode == 'spell' and db.spell then
 		stampSpell(db.spell.id, db.spell.name)
 	end
@@ -939,9 +1017,10 @@ local function setSpell(input)
 		if inCombat() then
 			pending = true
 		else
-			button:SetAttribute('mode', 'spell')
 			button:SetAttribute('step', 1)
-			stampSpell(id, name)
+			-- stampCurrent re-derives the state: 'auto' may still prefer the
+			-- action, in which case no spell macro is stamped at all.
+			stampCurrent()
 			refreshIcon()
 		end
 	end
@@ -1046,6 +1125,19 @@ local function cvarText(name)
 	return tostring(v)
 end
 
+-- READ-ONLY observation counter set by PRE on every click. Pure diagnostics.
+local function debugClicksText()
+	if not button then return 'none' end
+	local ok, v = pcall(button.GetAttribute, button, 'debugClicks')
+	if not ok then return 'none' end
+	return tostring(v or 0)
+end
+
+local function stateText()
+	return ('fallback=%s actionId=%s debugClicks=%s'):format(
+		tostring(fallback), tostring(actionId), debugClicksText())
+end
+
 local function diag()
 	local cx, cy = cursorXY()
 	local hx, hy = crosshairXY()
@@ -1076,6 +1168,7 @@ local function diag()
 			tostring(db.extra),
 			db.xhair == false and 'off' or 'on',
 			usingShared and 'shared(SoftTip)' or 'own'),
+		' CPEQ state: ' .. stateText(),
 	}, '\n')
 end
 
@@ -1346,12 +1439,11 @@ local function slash(msg)
 	elseif cmd == 'item' then
 		db.mode = 'item'
 		if button and not inCombat() then
-			button:SetAttribute('mode', 'item')
 			button:SetAttribute('step', 1)
+			stampCurrent()
 		else
 			pending = true
 		end
-		refreshItemMacro()
 		refreshIcon()
 		say('CPEQ: item mode')
 	elseif cmd == 'reset' then
@@ -1381,7 +1473,9 @@ local function slash(msg)
 		local targetLine = ('CPEQ cast: castmode=%s target exists=%s target hostile=%s softenemy exists=%s macro1=%s'):format(
 			castModeName(), unitExistsText('target'), unitHostileText('target'),
 			unitExistsText('softenemy'), macroHeadText())
-		say(line .. ' macro conditional=none\n' .. targetLine .. '\n' .. diag()
+		say(line .. ' macro conditional=none\n' .. targetLine
+			.. '\nCPEQ state: ' .. stateText()
+			.. '\n' .. diag()
 			.. '\nCPEQ key: button=' .. BUTTON_NAME
 			.. '; this addon does not bind keys. Set Y (PAD4) in the game to '
 			.. "'/click " .. BUTTON_NAME .. "'."
@@ -1579,6 +1673,11 @@ if db.xhair == false then setCrosshairEnabled(false) end
 refreshIcon()
 
 M.PRE = PRE
+M.GetFallback = function() return fallback end
+M.GetActionId = function() return actionId end
+M.IsUseAction = function() return useAction end
+M.ResolveExtraActionId = resolveExtraActionId
+M.GetDebugClicks = debugClicksText
 M.EnsureButton = ensureButton
 M.SetSpell = setSpell
 M.RefreshItemMacro = refreshItemMacro

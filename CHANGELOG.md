@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.4 - 2026-11-29 (기타행동: /click 체이닝 제거 → action 직접 실행)
+
+ WoW 11.0.2부터 매크로text가 다른 버튼을 `/click`할 수 없다
+ (https://warcraft.wiki.gg/wiki/MACRO_click). 기존 `CPEQButton`의
+ `/click ExtraActionButton1` 폴백은 Y가 버튼까지 도달해도 눈 아이콘을 실행하지
+ 못했다. 이제 `CPEQButton`이 스스로 `type='action'`, `action=<id>`를 실행한다.
+ id는 읽기 전용으로 `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`
+ → 217 순으로 해석하며, 보호 속성은 전투 밖에서만 쓰고 전투 중에는 `pending`으로
+ 미뤄 전투 종료 시 반영한다.
+
+- PRE는 action 폴백 상태에서 `type`/`action`/`macrotext`/`step`을 건드리지 않는다.
+  item/spell 매크로가 있을 때만 `type='macro'`로 전환한다.
+- `extra` 의미 정리: `auto`(기본, 기타행동이 떠 있거나 실행할 item/spell이 없으면
+  action, 아니면 매크로), `on`(항상 action), `off`(action 분기 없음).
+- 읽기 전용 `debugClicks` PRE 카운터 추가:
+  `/script print(CPEQButton:GetAttribute("debugClicks"))`로 Y 입력 도달 여부를
+  인게임에서 판별한다. 동작에는 영향 없음.
+- `/cpsmart status`와 Diag에 `fallback=extra-action(<id>)|item|spell|none`,
+  `actionId`, `debugClicks` 추가.
+- toc / README / AGENTS / design.md 0.9.4. Tests: 547 checks, 111 scenarios.
+
 ## 0.9.3 - 2026-11-29 (매크로 본문 #showtooltip 자동 마이그레이션)
 
 기존 `CPEQ_Y`/`CPEQ_Clear` 매크로의 본문이 이전 버전(`/click CPEQButton`, `/cleartarget`)이면 전투 밖에서 `#showtooltip`가 붙은 본문으로 자동 갱신한다. 사용자가 수정한 다른 본문은 절대 덮어쓰지 않는다. Tests: 527 checks, 103 scenarios.

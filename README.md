@@ -1,8 +1,8 @@
 # ConsolePort_SmartExtraButton
 
-ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 기타행동(ExtraActionButton1)이 떠 있을 때는 그 행동도 함께 처리한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
+ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.9.3**. **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.9.4** (11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -34,7 +34,7 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 /cpsmart spell <이름|ID>  사용할 AoE 주문 지정 (예: /cpsmart spell 12345)
 /cpsmart item             퀘스트 아이템 모드로 전환
 /cpsmart reset            두 단계 시퀀스를 1단계로 되돌림
-/cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 + 매크로 생성 상태 출력
+/cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 + fallback/actionId/debugClicks + 매크로 생성 상태 출력
 /cpsmart macros           전역 매크로 이름/아이콘/본문 요약 (읽기 전용)
 /cpsmart diag             커서/십자선 진단 전체 출력 (읽기 전용)
 /cpsmart cursor           /cpsmart diag 와 동일 (진단 전용, 앵커를 바꾸지 않음)
@@ -82,17 +82,17 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 1번 누름 매크로는 아래 순서를 그대로 담는다. 위 조건이 false면 다음 줄로 넘어가고, 어느 조건도 맞지 않으면 마지막 줄 때문에 게임이 자체 조준 모드로 들어간다. 그래서 지상 지정 스킬이 `@softenemy`를 거부해도 2번 누름 조준 흐름은 그대로 유지된다.
 
 ```
-/click [extrabar] ExtraActionButton1
-/stopmacro [extrabar]
 /cast [@target,harm,exists,nodead] <이름>
 /cast [@softenemy,exists,harm,nodead] <이름>
 /cast [@softinteract,exists] <이름>
 /cast <이름>
 ```
 
+0.9.4부터 **매크로에 `/click` 줄이 없다.** WoW 11.0.2에서 매크로text가 다른 버튼을 `/click`할 수 없기 때문이다(https://warcraft.wiki.gg/wiki/MACRO_click). 기타행동은 아래 "기타행동 통합"처럼 `CPEQButton`의 보호 속성으로 직접 실행한다.
+
 - **수동 타겟 우선.** RT로 잡아 둔 대상이 해로운 대상이면 그 대상을 쓴다. 아군이거나 해롭지 않으면 `[@target,harm,...]` 조건이 false가 되어 건너뛰며, **타겟은 해제·변경되지 않는다.**
 - `/target`, `/cleartarget`, `/targetenemy`, `/startattack` 같은 타겟 변경 명령은 매크로에 넣지 않는다.
-- 아이템 모드는 같은 순서를 `/use`로 쓴다. 아이템을 못 찾아 `/click ExtraQuestButton`/`ExtraActionButton1`로 폴백할 때는 조건 없이 그대로 클릭한다.
+- 아이템 모드는 같은 순서를 `/use`로 쓴다. 아이템을 못 찾으면 매크로를 찍지 않고 `CPEQButton`을 action 버튼으로 전환한다(`extra=off`면 아무 동작도 하지 않음).
 - 2번 누름은 두 모드 모두 `/stopspelltarget` + `[@cursor]`(앵커가 `target`이면 `[@target]`)로 즉시 시전한다.
 
 ### `castmode=aim`
@@ -108,28 +108,43 @@ SoftTip이 `CursorCenteredYPos` 높이에 십자선을 그리므로 커서와 �
 
 앵커·castmode 변경은 보호 속성 재기록이므로 **전투 밖에서만** 적용된다. 전투 중에 바꾸면 값은 저장되고 `pending` 으로 표시된 뒤 전투 종료(`PLAYER_REGEN_ENABLED`) 때 다시 찍힌다.
 
-## 기타행동(ExtraActionButton1) 통합
+## 기타행동(ExtraActionButton1) 통합 — 0.9.4
 
-Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로, 기타행동이 떠 있을 때 그 동작이 계속 동작해야 한다. 이 애드온은 `IsShown()` 폴링이나 전투 중 보호 속성 교체를 하지 않고, **보안 매크로 조건 `[extrabar]`** 를 1번 누름 매크로에 넣는다. 조건은 클라이언트가 실행 시점에 판정하므로 전투 중에도 확실히 동작한다.
+Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때 그 동작이 계속 동작해야 한다. **WoW 11.0.2부터 매크로가 다른 버튼을 `/click`할 수 없다**(https://warcraft.wiki.gg/wiki/MACRO_click). 예전의 `/click ExtraActionButton1` 프리픽스는 Y가 `CPEQButton`까지 도달해도 눈 아이콘을 실행하지 못했다. 이제 **`CPEQButton`이 스스로 action을 실행한다**:
+
+- `button:SetAttribute('type', 'action')`
+- `button:SetAttribute('action', id)` — `id`는 읽기 전용 pcall로 `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID` → 마지막 폴백 `217`.
+- 보호 속성이라 **전투 밖에서만** 쓰고, 전투 중에는 `pending`으로 미뤄 `PLAYER_REGEN_ENABLED` 때 반영한다.
+- PRE는 action 폴백 상태에서 `type`/`action`/`macrotext`/`step`을 **건드리지 않는다.** item/spell 매크로가 있을 때만 `type='macro'`로 바꾼다.
 
 `/cpsmart extra` 값:
 
-| 값 | 1번 누름 매크로 앞부분 | 의미 |
+| 값 | 동작 | 의미 |
 |---|---|---|
-| `auto` (기본) | `/click [extrabar] ExtraActionButton1`<br>`/stopmacro [extrabar]` | 기타행동이 떠 있으면 그것만 실행하고 시퀀스를 시작하지 않음. 아니면 기존 1단계 실행 |
-| `on` | `/click ExtraActionButton1`<br>`/stopmacro` | 조건 없이 항상 기타행동 클릭 후 중단 |
-| `off` | (없음) | 기존 1단계만 실행 |
+| `auto` (기본) | 기타행동이 떠 있거나 실행할 item/spell이 없으면 action, 아니면 item/spell 매크로 | 기본 smart 분기 |
+| `on` | 항상 action | item/spell이 해석돼도 기타행동만 실행 |
+| `off` | action 분기 없음 | item/spell 매크로만, 없으면 아무 동작 없음 |
 
-2번 누름은 어느 모드에서도 기존 시전 단계(`/stopspelltarget` + `[@cursor]`)다. `auto`/`on`/`off` 변경은 매크로 텍스트 재기록이므로 전투 중에는 보류되고 전투 종료 때 적용된다. 반면 이미 찍힌 `[extrabar]` 조건의 판정은 전투 중에도 그대로 동작한다.
+2번 누름은 어느 모드에서도 기존 시전 단계(`/stopspelltarget` + `[@cursor]`)다. `auto`/`on`/`off` 변경은 보호 속성 재기록이므로 전투 중에는 보류되고 전투 종료 때 적용된다. `ExtraActionButton1.action`이 상황에 따라 바뀌면 **다음 비전투 시점**에 새 id가 반영된다.
+
+### 읽기 전용 클릭 카운터
+
+PRE 실행마다 `debugClicks`를 1 증가시킨다(동작에 영향 없음). 인게임에서 Y 입력이 버튼까지 도달했는지 확인:
+
+```
+/script print(CPEQButton:GetAttribute("debugClicks"))
+```
+
+`/cpsmart status`와 `/cpsmart diag`에도 `debugClicks`가 표시된다.
 
 ## 아이템 해석 우선순위 (전투 밖에서만)
 
 1. 퀘스트 로그를 **읽기 전용**으로 직접 훑는다(`C_QuestLog.GetQuestLogSpecialItemInfo` 등). ExtraQuestButton이 없어도 이 경로만으로 동작한다. **0.9.2: ExtraQuestButton의 `questID→logIndex` 변환 방식을 채택했다.** 이 API는 questID가 아니라 **로그 인덱스**를 받으므로, `C_QuestLog.GetInfo(i)`가 주는 `questLogIndex`를 우선 쓰고 없으면 `C_QuestLog.GetLogIndexForQuestID(questID)`(폴백 `GetQuestLogIndexForQuestID`)로 인덱스를 얻어 호출한다. 전역 `GetQuestLogSpecialItemInfo(i)` 폴백은 인덱스 호출을 유지한다. EQB의 완료 보정(`noCompleteItems`/`completeItems`)은 복사하지 않으며, 완료 퀘스트라도 itemLink가 있으면 그대로 사용한다.
 2. `ExtraQuestButton`이 **로드된 경우에만** 그 `item` 속성을 읽는다(`C_AddOns.IsAddOnLoaded` 확인).
-3. 그래도 없고 `ExtraQuestButton`이 로드돼 있으면 `/click ExtraQuestButton` 을 매크로에 넣는다.
-4. `ExtraQuestButton`이 없으면 `/click ExtraActionButton1` 만 사용한다. 로드되지 않은 애드온의 `/click ExtraQuestButton` 은 매크로에 넣지 않는다.
+3. 그래도 없으면 item 매크로를 찍지 않고(action 폴백으로 전환; `extra=off`면 none). 11.0.2 `/click` 체이닝 금지로 `ExtraQuestButton`/`ExtraActionButton1`을 매크로에서 클릭하지 않는다.
+4. 로드되지 않은 애드온을 가리키는 `/click` 줄은 어느 경우에도 매크로에 넣지 않는다.
 
-`/cpsmart status` 는 `extraQuestButton=loaded|absent`, `itemSource=questlog|eqb|fallback`, `item=` 을 표시한다. 어떤 경우에도 설정을 바꿔 아이템을 만들어내지 않는다.
+`/cpsmart status` 는 `extraQuestButton=loaded|absent`, `itemSource=questlog|eqb|fallback`, `item=`, 그리고 `fallback=extra-action(<id>)|item|spell|none`, `actionId`, `debugClicks` 를 표시한다. 어떤 경우에도 설정을 바꿔 아이템을 만들어내지 않는다.
 
 ## 크로스바 Y 슬롯 아이콘
 
@@ -137,7 +152,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 
 - 슬롯 탐색 근거: ConsolePort `Model/Game/Actionbar.lua` 의 `Widget = 'ConsolePortGamepadBar%dSlot%d'`, `Controller/GamepadActions.lua` 의 `CreateActionSlotHandler(bar,index)`, 그리고 `OnNewBindings` 가 받는 바인딩 테이블. 이 애드온은 공개 API `ConsolePort:GetCurrentBindings()` 를 **읽기 전용**으로 조회해 PAD4 세트의 `ConsolePortGamepadBar%dSlot%d` 이름을 조립한다.
 - 바인딩을 읽을 수 없으면 `ConsolePortGamepadBar1Slot4`, `ConsolePortGamepadBar2Slot4` 후보를 순차 확인한다. 그래도 프레임이 없으면 **아무것도 그리지 않고** `status` 에 `iconSlot=missing` 만 표시한다(추정 배치 금지).
-- 아이콘 소스: `extra`(기타행동 활성) → `spell`(`C_Spell.GetSpellTexture`/`GetSpellTexture`) → `item`(`GetItemIcon`) → `none`. `extra=auto` 는 `ExtraActionButton1:IsShown()` 을 표시용으로만 pcall 확인한다(보호 속성 교체에는 사용하지 않음).
+- 아이콘 소스: `extra`(기타행동 활성) → `spell`(`C_Spell.GetSpellTexture`/`GetSpellTexture`) → `item`(`GetItemIcon`) → `none`. 아이콘은 버튼의 `useAction` 상태를 따라가며, `ExtraActionButton1:IsShown()` 은 전투 밖 상태 선택과 표시용으로만 pcall 확인한다(전투 중 보호 속성 교체에는 사용하지 않음).
 - 갱신: 아이템/주문 변경, 퀘스트 로그 갱신, `ACTIONBAR_UPDATE_STATE`, `SPELLS_CHANGED`, `PLAYER_ENTERING_WORLD`, 전투 종료. 아이콘 프레임은 보호 슬롯에 앵커되므로 **전투 중 갱신은 보류**되고 전투 종료 후 반영된다.
 - 툴팁: 오버레이 `OnEnter` → 전역 `GameTooltip:SetOwner(overlay,'ANCHOR_RIGHT')` 후 아이템은 `SetItemByID`, 주문은 `SetSpellByID`. `OnLeave` → `GameTooltip:Hide()`. 실패는 pcall 로 무시한다. **전역 GameTooltip 금지 규칙은 SoftTip 소유 툴팁에 대한 것이며, 여기서는 Blizzard 기본 툴팁을 표시용으로 쓰는 것이 의도된 예외다.** 새 툴팁 프레임은 만들지 않는다.
 - `/cpsmart icon off` 는 오버레이를 숨기고 `CPEQDB.icon=false` 로 저장한다. `status` 는 `iconSlot`, `iconSource`, `iconTexture`, `icon=on|off` 를 출력한다.
@@ -172,7 +187,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 
 - 보호 환경 제약으로 대상 지정 중 여부를 알 수 없다. 두 번 연속 누르는 것이 자동 시전 제스처다.
 - `castmode=soft`의 마지막 줄은 조건 불충족 시 게임 조준 모드로 들어간다. **지상 지정 스킬이 `@softenemy`를 실제로 받아들이는지는 인게임 미검증**이며, 거부하면 bare `/cast` 폴백으로 기존 조준 흐름이 된다.
-- `[extrabar]` 조건은 클라이언트가 판정하므로 전투 중에도 동작하지만, `extra` / `castmode` 모드 자체를 바꾸는 것은 매크로 재기록이라 전투 밖에서만 적용된다.
+- action 폴백의 보호 속성(`type`/`action`)은 전투 밖에서만 쓴다. `extra` / `castmode` 모드 자체를 바꾸는 것도 보호 속성 재기록이라 전투 밖에서만 적용되고, 전투 중 변경은 `pending`으로 미뤄진다. `ExtraActionButton1.action`이 상황에 따라 바뀌면 다음 비전투 시점에 반영된다.
 - 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar를 맞추지만 환경에 따라 어긋날 수 있다. `/cpsmart diag` 로 확인하고 `/cpsmart anchor target` 폴백을 쓴다.
 - 크로스바 슬롯 이름·레이아웃은 ConsolePort 버전/설정에 따라 다를 수 있다. **인게임 검증 불가**이며, 탐색 실패 시 아이콘을 그리지 않는다. 실제 슬롯 이름이 다르면 `iconSlot=missing` 이 표시된다.
 - 아이콘 오버레이는 보호 슬롯에 앵커되므로 전투 중 갱신되지 않는다.
@@ -189,6 +204,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 - 0.9.1은 `CPEQ_Y`/`CPEQ_Clear` 전역 매크로를 없을 때만 자동 생성한다. **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**하므로 바인딩 사고가 재발하지 않는다.
 - 0.9.2는 퀘스트 아이템 해석 버그를 고쳤다. `GetQuestLogSpecialItemInfo`에 questID를 넘겨 아이템을 찾지 못해 매크로가 `/click ExtraActionButton1`만 남던 문제였다. ExtraQuestButton과 동일하게 `questID→logIndex` 변환 후 인덱스로 호출한다.
 - 0.9.3은 이전 본문의 `CPEQ_Y`/`CPEQ_Clear` 전역 매크로만 전투 밖에서 `#showtooltip`가 붙은 본문으로 자동 갱신한다. 사용자가 수정한 매크로는 그대로 유지한다.
+- 0.9.4는 11.0.2 매크로 `/click` 체이닝 금지(https://warcraft.wiki.gg/wiki/MACRO_click)에 따라 `/click ExtraActionButton1` 폴백을 없애고 `CPEQButton`이 `type='action'`으로 기타행동을 직접 실행한다. PRE의 읽기 전용 `debugClicks`로 Y 도달 여부를 인게임에서 판별한다.
 - 인게임 미검증: 사용자가 직접 연결한 뒤 Y 입력이 버튼 클릭으로 이어지는지, 그리고 강제 종료/재접속 후에도 게임이 바인딩을 정상 보존하는지는 확인하지 않았다. `match=yes`인데도 무반응이면 입력 경로/전투 상태 쪽을 본다.
 
 ## 개발 / 검증
@@ -200,7 +216,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.9.3): `passed=527 failed=0 scenarios=103`.
+현재 기준(0.9.4): `passed=547 failed=0 scenarios=111`.
 
 ## 진단 기록 (ConsolePort_BugFix 로 이전)
 

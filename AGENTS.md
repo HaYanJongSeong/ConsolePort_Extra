@@ -1,9 +1,11 @@
 # Agent notes: ConsolePort_SmartExtraButton
 
 ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
-sequence: quest item use, or a user chosen ground/AoE spell, and keeps the
-native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
-Current version: **0.9.3**. Macros are auto-created; the player assigns them to
+sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
+runs the native extra action DIRECTLY as a protected `type='action'` on
+`CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
+(https://warcraft.wiki.gg/wiki/MACRO_click). Current version: **0.9.4**.
+Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No key binding is ever written by the addon.
 
@@ -57,13 +59,22 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   Press 2 is unchanged (`/stopspelltarget` + `[@cursor]`, or `[@target]`).
   Switch with `/cpsmart castmode soft|aim`; changing it re-stamps `macro1`, so
   it is out of combat only (in combat: persist + `pending`).
-- Press 1 also carries the secure `[extrabar]` branch (`/click [extrabar]
-  ExtraActionButton1` + `/stopmacro [extrabar]`) when `db.extra='auto'`, so the
-  native extra action still fires in and out of combat.
+- **0.9.4 extra action:** NO `/click` in macrotext (11.0.2 blocks macro-to-button
+  chaining: https://warcraft.wiki.gg/wiki/MACRO_click). In the fallback state
+  `CPEQButton` sets protected `type='action'` and `action=<id>` (read read-only
+  from `ExtraActionButton1.action` -> `CPAPI.ExtraActionButtonID` -> 217), out
+  of combat only; in combat set `pending`, apply on regen. PRE skips
+  type/macrotext/step while `useAction` is set. `db.extra`: `auto` (default,
+  extra bar up or no cast -> action; else item/spell macro), `on` (always
+  action), `off` (no action branch).
+- PRE increments read-only `debugClicks` on every click; report via
+  `/script print(CPEQButton:GetAttribute("debugClicks"))` and in
+  status/Diag. It must never affect behaviour.
 - Item mode resolves: own quest log scan, then `ExtraQuestButton`'s `item`
-  attribute only when that addon is loaded, then `/click ExtraQuestButton`
-  (loaded only), then `/click ExtraActionButton1`. The third-party addon is
-  optional and absent installs use the quest log or native fallback.
+  attribute only when that addon is loaded. With no item/spell the button uses
+  the direct action fallback (`extra=off` -> `fallback=none`). The third-party
+  addon is optional; no `/click ExtraQuestButton` / `/click ExtraActionButton1`
+  is ever stamped.
 - **0.9.3:** global macros whose body is EXACTLY a pre-`#showtooltip` legacy
   body (`/click CPEQButton` or `/cleartarget`) are upgraded in place with
   `EditMacro(index, name, icon, body, 1, 1)` out of combat only. Any other
@@ -120,7 +131,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.9.3) is `passed=527 failed=0 scenarios=103`, grow it, never shrink it.
+   Expected baseline (0.9.4) is `passed=547 failed=0 scenarios=111`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
@@ -143,23 +154,27 @@ or ConsolePort settings.
 - State must advance unconditionally 1 to 2 to 1. `SpellIsTargeting()` is not
   readable in a secure context, so cooldown, resource and buff branching is
   impossible.
-- Extra action is handled with the SECURE macro conditional `[extrabar]`, not
-  by polling `IsShown` or swapping protected attributes in combat. `auto` is the
-  default; `on` always clicks ExtraActionButton1 then stops; `off` has no branch.
+- Extra action is a protected `type='action'` on `CPEQButton` (0.9.4+); never a
+  `/click` macro chain (blocked in 11.0.2+, https://warcraft.wiki.gg/wiki/MACRO_click).
+  Protected writes happen out of combat only (`pending` in combat). `auto` is
+  the default; `on` always uses the action; `off` has no action branch.
+  `debugClicks` is a read-only PRE counter, never a behaviour input.
 - Default anchor is `cursor` because SoftTip draws the crosshair at
   `CursorCenteredYPos`. A stored `target` is migrated to `cursor` once
   (`db.anchorMigrated`); `target` remains a manual option.
 - Only two CVars may be written, both targeting related:
   `GamePadCursorCenteredEmulation='1'` and `CursorCenteredYPos='0.675'`.
-  Everything else is read only. `ConsolePortSettings` and the CPAPI are not used.
-  The only ConsolePort call is the read-only `ConsolePort:GetCurrentBindings()`
+  Everything else is read only. `ConsolePortSettings` and CPAPI *methods* are
+  never used; the only CPAPI read is the `ExtraActionButtonID` constant. The
+  only ConsolePort call is the read-only `ConsolePort:GetCurrentBindings()`
   used to find the icon slot.
 - Press-1 `soft` mode must never emit a target-changing command. `[@target,harm,
   exists,nodead]` is skipped (not the target cleared) when the manual target is
   friendly/non-harmful.
 - Never write `CPSEBDB`; on first load it is inherited into `CPEQDB` and the old
   global is dropped.
-- Icons: `[extrabar]` decides the extra branch; `IsShown()` is display-only.
+- Icons follow the secure `useAction` state; `IsShown()` is a read-only input
+  used out of combat and for display only.
   If the ConsolePort slot frame is not found, draw nothing and report
   `iconSlot=missing`. Never guess a slot.
 - No new tooltip frame. The icon overlay may show Blizzard's existing global
