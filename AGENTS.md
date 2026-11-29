@@ -80,6 +80,11 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
 | `assets/crosshairDefault-hit.blp` | Hostile texture (own mode only) |
 | `tests/smart-extra-button.lua` | Stubbed test harness |
 
+Addon list grouping is `RequiredDeps`, the list icon is `IconTexture`. This addon
+uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
+`IconTexture: Interface\Icons\INV_Misc_QuestionMark`. Do not reintroduce
+`X-Dependency` for grouping — WoW ignores it for the addon list.
+
 ## Dev loop
 
 1. Edit the Lua file.

@@ -84,7 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.6.1'
+M.Version = '0.6.2'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.

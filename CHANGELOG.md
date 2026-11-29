@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.2 - 2026-11-29 (toc grouping + addon icon)
+
+- toc: removed the advisory `## X-Dependency: ConsolePort, ExtraQuestButton`.
+- toc: added `## RequiredDeps: ConsolePort` so the addon list groups this addon
+  under ConsolePort, matching `ConsolePort_SoftTip`.
+- toc: added `## OptionalDeps: ExtraQuestButton` — it is still optional and the
+  addon works without it.
+- toc: added `## IconTexture: Interface\Icons\INV_Misc_QuestionMark` (Blizzard
+  built-in quest icon, no new texture file).
+- No Lua behavior change. Tests: 509 checks (version strings updated to 0.6.2).
+
 ## 0.6.1 - 2026-11-29 (automatic read-only diagnostic snapshot)
 
 - New `CPEQDB.diag` snapshot, refreshed on `PLAYER_ENTERING_WORLD`,

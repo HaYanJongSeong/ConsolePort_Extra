@@ -195,7 +195,9 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 - 크로스바 슬롯 이름·레이아웃은 ConsolePort 버전/설정에 따라 다를 수 있다. **인게임 검증 불가**이며, 탐색 실패 시 아이콘을 그리지 않는다. 실제 슬롯 이름이 다르면 `iconSlot=missing` 이 표시된다.
 - 아이콘 오버레이는 보호 슬롯에 앵커되므로 전투 중 갱신되지 않는다.
 - 퀘스트 아이템 재읽기, 주문 지정, 초기화는 전투 밖에서만 일어난다.
-- `X-Dependency`는 안내용이며 하드 의존성이 아니다. **ExtraQuestButton은 선택 사항이며 없어도 동작한다.**
+- toc 메타데이터: `## RequiredDeps: ConsolePort`로 애드온 목록에서 ConsolePort 하위에 묶인다.
+  `## OptionalDeps: ExtraQuestButton` — **ExtraQuestButton은 선택 사항이며 없어도 동작한다.**
+  아이콘은 `## IconTexture: Interface\Icons\INV_Misc_QuestionMark`(Blizzard 기본 퀘스트 아이콘, 새 파일 없음).
 - 공유 십자선의 로드 순서 전환(`ADDON_LOADED`에서 SoftTip 감지)과 `crosshairOwners` 표시는 인게임 검증 전이다.
 
 ### 알려진 인게임 증상 (0.5.0 배포본)

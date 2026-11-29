@@ -2075,7 +2075,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.6.1', 'AC: version is 0.6.1')
+	check(M.Version == '0.6.2', 'AC: version is 0.6.2')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2203,7 +2203,7 @@ do
 	local T, M = loadMod(opts)
 	local d = M.GetDB().diag
 	check(type(d) == 'table', 'AE: CPEQDB.diag exists after load')
-	check(d.version == '0.6.1', 'AE: diag.version is the addon version')
+	check(d.version == '0.6.2', 'AE: diag.version is the addon version')
 	check(type(d.at) == 'number', 'AE: diag.at is a number')
 	check(d.castmode == 'soft', 'AE: diag.castmode=soft')
 	check(d.mode == 'item', 'AE: diag.mode=item')
