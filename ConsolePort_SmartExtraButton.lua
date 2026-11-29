@@ -1,11 +1,12 @@
 -- ConsolePort_SmartExtraButton
--- Standalone child addon. Owns ONE smart secure button bound to Y (PAD4).
+-- Standalone child addon. Owns ONE smart secure button; the player binds it
+-- in-game (Keybindings / macro) to Y (PAD4) or any other key.
 -- Folder/file/toc title are ConsolePort_SmartExtraButton; the internal
 -- descriptors stay CPEQ (CPEQ* globals, CPEQDB SavedVariables) so saved data and
 -- the in-game command family keep working. The folder/file name is the addon
 -- identity; CPEQ is only the internal prefix.
--- It replaces the default "Y = ExtraActionButton1" bind with a /click of OUR
--- OWN button, so the same press can do two-stage ground targeting:
+-- The button is clicked with /click CPEQButton (or a macro bound in-game), so
+-- the same press can do two-stage ground targeting:
 --   press 1: /cast (or /use) the ability
 --   press 2: /stopspelltarget + [@cursor] (default) -> casts instantly at the cursor
 --
@@ -53,17 +54,22 @@
 -- HARD RULE (user): never write/modify ConsolePort settings.
 --   This file does NOT call ConsolePort / CPAPI APIs and does NOT touch
 --   ConsolePort SavedVariables. It creates its own frames, its own
---   SavedVariablesPerCharacter (CPEQDB), and its own Y-key binding.
+--   SavedVariablesPerCharacter (CPEQDB), and ONE secure button.
 --
--- Y BINDING (db.bindMode, default 'bind'):
---   'bind': REAL PAD4 binding via SetBindingClick('PAD4', BUTTON_NAME,
---     'LeftButton') (SetBinding fallback). The value PAD4 had before we first
---     replaced it is stored once in db.prevPad4, then SaveBindings is called so
---     it survives a relog. /cpsmart bind bind|pad4 (legacy alias).
---   'alt': ALT-PAD4 override via SetOverrideBindingClick (the old path), for
---     clients where the real PAD4 binding is taken by ConsolePort.
---   'off': restore db.prevPad4 (or EXTRAACTIONBUTTON1) with SetBinding.
---   '/cpsmart bind' with no value prints the binding diagnostic.
+-- BINDING RULE (0.9.0 incident): this addon NEVER writes key bindings.
+--   0.8.0 called the client's binding-write APIs and a gamepad override. That
+--   fought ConsolePort's own gamepad binding rewrite, so the in-game binding
+--   set was reset when the client was force-closed (the disk copy survived).
+--   Since 0.9.0 no binding write API is called at all:
+--     * db.bindMode is always 'off' (forced on load); the old saved PAD4 value
+--       (db.prevPad4) is deleted.
+--     * The button is CPEQButton; the player sets Y (PAD4) themselves in the
+--       game's Keybindings to '/click CPEQButton' (or a /click macro).
+--     * /cpsmart bind is READ-ONLY: it prints GetBindingAction('PAD4'),
+--       GetBindingAction('ALT-PAD4'), bindMode and the button name. No argument
+--       changes any binding.
+--   Do not reintroduce binding writes. The offline test suite asserts that the
+--   source contains no binding-write API calls.
 --
 --   USER-APPROVED EXCEPTION -- exactly TWO game CVars are written (at load,
 --   on PLAYER_LOGIN, and after combat) so the crosshair alignment survives a
@@ -94,7 +100,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.8.0'
+M.Version = '0.9.0'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -221,15 +227,12 @@ end
 if db.extra ~= 'on' and db.extra ~= 'off' and db.extra ~= 'auto' then
 	db.extra = 'auto'
 end
--- Y-key mode: 'bind' (default, REAL PAD4 binding) | 'alt' (ALT-PAD4 = RB+Y
--- override) | 'off' (restore the previous PAD4 binding / ExtraActionButton1).
--- db.bind stays as a boolean alias for old saves and /cpsmart bind on|off.
--- The old 'pad4' value is a legacy alias for 'bind'.
-if db.bindMode == 'pad4' then db.bindMode = 'bind' end
-if db.bindMode ~= 'bind' and db.bindMode ~= 'alt' and db.bindMode ~= 'off' then
-	db.bindMode = (db.bind == false) and 'off' or 'bind'
-end
-db.bind = (db.bindMode ~= 'off')
+-- Binding mode: ALWAYS 'off'. This addon never writes key bindings (see the
+-- BINDING RULE in the header). Any older save that still carries 'bind'/'alt'
+-- or prevPad4 is normalized here so a stale config cannot resurrect writes.
+db.bindMode = 'off'
+db.bind = false
+db.prevPad4 = nil
 -- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
 if db.xhair == nil then db.xhair = true end
 -- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
@@ -689,160 +692,9 @@ local function refreshIcon()
 	return true
 end
 
--- The Y key is OURS. 'bind' (default) uses a REAL PAD4 binding to a click of
--- our button, because SetOverrideBindingClick on the gamepad key was ignored by
--- the client at runtime (the icon showed but Y did nothing). 'alt' keeps the
--- old ALT-PAD4 override, 'off' restores the binding we replaced. Clear anything
--- our button owned before, so switching modes never leaves a stale override.
-local function bindingKey()
-	if db.bindMode == 'alt' then return 'ALT-PAD4' end
-	return 'PAD4'
-end
-M.GetBindingKey = bindingKey
-
--- Save the binding set so a real SetBinding survives a relog. Guarded: some
--- clients / test stubs expose neither function.
-local function saveBindings()
-	local save = rawget(_G, 'SaveBindings')
-	local current = rawget(_G, 'GetCurrentBindingSet')
-	if type(save) ~= 'function' then return false end
-	local ok
-	if type(current) == 'function' then
-		ok = pcall(save, current())
-	else
-		ok = pcall(save)
-	end
-	return ok and true or false
-end
-
--- Put PAD4 back to the binding we found before our first 'bind' apply. Falls
--- back to the game's built-in ExtraActionButton1 when nothing was saved.
-local function restorePad4()
-	local set = rawget(_G, 'SetBinding')
-	if type(set) ~= 'function' then return false end
-	local prev = db.prevPad4
-	if type(prev) == 'string' and prev ~= '' and prev ~= 'NONE' then
-		pcall(set, 'PAD4', prev)
-	else
-		pcall(set, 'PAD4', 'EXTRAACTIONBUTTON1')
-	end
-	saveBindings()
-	return true
-end
-
--- Remember what PAD4 ran before we replaced it. Only the FIRST apply stores it,
--- so later re-applies / relogs keep the original player binding.
-local function rememberPrevPad4()
-	if db.prevPad4 ~= nil then return end
-	local get = rawget(_G, 'GetBindingAction')
-	if type(get) ~= 'function' then return end
-	local ok, action = pcall(get, 'PAD4')
-	if not ok then return end
-	if type(action) == 'string' and action ~= '' then
-		db.prevPad4 = action
-	else
-		db.prevPad4 = 'NONE'
-	end
-end
-
--- Real PAD4 binding: SetBindingClick if present, otherwise the equivalent
--- SetBinding string form. Returns whether a binding call was made.
-local function bindPad4ToButton()
-	local click = rawget(_G, 'SetBindingClick')
-	if type(click) == 'function' then
-		local ok = pcall(click, 'PAD4', BUTTON_NAME, 'LeftButton')
-		if ok then return true end
-	end
-	local set = rawget(_G, 'SetBinding')
-	if type(set) == 'function' then
-		local ok = pcall(set, 'PAD4', 'CLICK ' .. BUTTON_NAME .. ':LeftButton')
-		if ok then return true end
-	end
-	return false
-end
-
-local function applyBinding()
-	if not button then return false end
-	if ClearOverrideBindings then pcall(ClearOverrideBindings, button) end
-	if db.bindMode == 'off' then
-		restorePad4()
-		return true
-	end
-	if db.bindMode == 'alt' then
-		-- Leaving 'bind' must not leave a real PAD4 binding behind, otherwise
-		-- both Y and RB+Y would click our button.
-		if db.prevPad4 ~= nil then restorePad4() end
-		if SetOverrideBindingClick then
-			SetOverrideBindingClick(button, true, 'ALT-PAD4', BUTTON_NAME)
-		end
-		return true
-	end
-	rememberPrevPad4()
-	bindPad4ToButton()
-	saveBindings()
-	return true
-end
-
--- ConsolePort rewrites gamepad bindings itself (Controller/Layers.lua calls
--- SetOverrideBindingClick on its own proxy) and watches the SetOverrideBinding*
--- family with hooksecurefunc (Controller/Input.lua). Either can overwrite or
--- reset our PAD4 override after we set it, so a hook schedules ONE deferred
--- re-apply. The flags are the recursion guard: our own SetOverrideBindingClick
--- fires the hook too, and without them the hook and apply would ping-pong.
-local reapplyScheduled = false
-local reapplyActive = false
-local reapplyCount = 0
-local lastReapplyAt = 0
-local hookInstalled = false
-
-local function nowSeconds()
-	if type(GetTime) == 'function' then
-		local ok, t = pcall(GetTime)
-		if ok and type(t) == 'number' then return t end
-	end
-	return 0
-end
-
-local function runReapply()
-	reapplyScheduled = false
-	if reapplyActive then return end
-	if not button then return end
-	if inCombat() then pending = true; return end
-	reapplyActive = true
-	applyBinding()
-	reapplyActive = false
-	reapplyCount = reapplyCount + 1
-	lastReapplyAt = nowSeconds()
-end
-
-local function scheduleReapply()
-	if not button or db.bindMode == 'off' then return false end
-	if reapplyActive or reapplyScheduled then return false end
-	reapplyScheduled = true
-	if C_Timer and C_Timer.After then
-		C_Timer.After(0, runReapply)
-	else
-		runReapply()
-	end
-	return true
-end
-M.ReapplyBinding = function() return scheduleReapply() end
-
-local function installBindingHook()
-	if hookInstalled then return end
-	if type(hooksecurefunc) ~= 'function' then return end
-	hookInstalled = true
-	for _, name in ipairs({ 'SetOverrideBindingClick', 'SetOverrideBinding' }) do
-		pcall(hooksecurefunc, name, function()
-			-- Guard: ignore the call we made ourselves.
-			if reapplyActive or reapplyScheduled then return end
-			scheduleReapply()
-		end)
-	end
-end
-
--- READ-ONLY: what the client currently resolves for the bound key, whether that
--- is our button, and the last re-apply bookkeeping. Nothing here writes.
+-- BINDING DIAGNOSTIC (READ-ONLY). This addon never writes key bindings; the
+-- player sets Y (PAD4) in-game to '/click CPEQButton'. Everything below only
+-- calls read APIs (GetBindingAction) and reads our own button/db state.
 local function readBindingAction(key)
 	local f = rawget(_G, 'GetBindingAction')
 	if type(f) ~= 'function' then return nil end
@@ -851,16 +703,7 @@ local function readBindingAction(key)
 	return tostring(action)
 end
 
-local function readBindingKey(action)
-	local f = rawget(_G, 'GetBindingKey')
-	if type(f) ~= 'function' then return nil end
-	local ok, key = pcall(f, action)
-	if not ok or key == nil then return nil end
-	return tostring(key)
-end
-
--- 'yes' only when PAD4 really runs our button. Accepts both the real-binding
--- form 'CLICK CPEQButton:LeftButton' and a bare '<BUTTON_NAME>' action.
+-- 'yes' only when PAD4 really runs our button. Read-only text comparison.
 local function bindingMatch(action)
 	if type(action) ~= 'string' or action == '' or action == 'NONE' then
 		return 'unknown'
@@ -873,10 +716,8 @@ end
 M.BindingMatch = bindingMatch
 
 local function bindingDiag()
-	-- PAD4 is always reported: it is the key the real binding replaces.
-	local key = 'PAD4'
-	local action = readBindingAction(key) or 'none'
-	local match = bindingMatch(action)
+	local pad4 = readBindingAction('PAD4') or 'none'
+	local alt = readBindingAction('ALT-PAD4') or 'none'
 	local shown, enabled = 'none', 'none'
 	if button and type(button.IsShown) == 'function' then
 		local ok, v = pcall(button.IsShown, button)
@@ -886,38 +727,15 @@ local function bindingDiag()
 		local ok, v = pcall(button.IsEnabled, button)
 		if ok then enabled = tostring(v == true) end
 	end
-	local typeAttr = button and button:GetAttribute('type') or 'none'
-	local stepAttr = button and button:GetAttribute('step') or 'none'
-	local macro = button and button:GetAttribute('macrotext') or nil
-	macro = macro and tostring(macro):gsub('\n', '|n') or 'none'
-	if #macro > 60 then macro = macro:sub(1, 60) .. '...' end
-	local age = 'none'
-	if lastReapplyAt > 0 then
-		local t = nowSeconds()
-		age = ('%.1fs'):format((t > 0 and t or lastReapplyAt) - lastReapplyAt)
-	end
 	local hint
-	if match == 'yes' then
-		hint = 'our button is the PAD4 target'
-	elseif match == 'no' then
-		hint = 'PAD4 does not reach our button; try /cpsmart bind alt or report this line'
+	if bindingMatch(pad4) == 'yes' then
+		hint = 'PAD4 already clicks our button; this addon did not bind it'
 	else
-		hint = 'cannot read the binding action on this client'
-	end
-	local prev = db.prevPad4
-	if type(prev) ~= 'string' or prev == '' then prev = 'none' end
-	local overrideAction = 'none'
-	if db.bindMode == 'alt' then
-		overrideAction = readBindingAction('ALT-PAD4') or 'none'
+		hint = 'this addon does not bind; set Y (PAD4) in game to /click CPEQButton'
 	end
 	return table.concat({
-		('CPEQ bind: mode=%s key=%s action=%s match=%s prevPad4=%s override=%s extraKey=%s'):format(
-			tostring(db.bindMode), key, action, match, prev, overrideAction,
-			tostring(readBindingKey('EXTRAACTIONBUTTON1') or 'none')),
-		('CPEQ bind: button=%s shown=%s enabled=%s type=%s step=%s macrotext=%s'):format(
-			BUTTON_NAME, shown, enabled, tostring(typeAttr), tostring(stepAttr), macro),
-		('CPEQ bind: reapplies=%d lastReapply=%s crosshair=%s'):format(
-			reapplyCount, age, usingShared and 'shared(SoftTip)' or 'own'),
+		('CPEQ bind: mode=%s key=PAD4 action=%s altAction=%s match=%s button=%s shown=%s enabled=%s'):format(
+			tostring(db.bindMode), pad4, alt, bindingMatch(pad4), BUTTON_NAME, shown, enabled),
 		'CPEQ bind: hint=' .. hint,
 	}, '\n')
 end
@@ -931,7 +749,6 @@ local function applyWiring()
 		SecureHandlerWrapScript(button, 'OnClick', header, PRE)
 		wrapped = true
 	end
-	applyBinding()
 end
 
 local function stampCurrent()
@@ -1407,13 +1224,12 @@ local function slash(msg)
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
-		local line = ('CPEQ: mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s crosshair=%s'):format(
+		local line = ('CPEQ: mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s crosshair=%s'):format(
 			tostring(db.mode), castModeName(), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
 			button and tostring(button:GetAttribute('step')) or 'none',
-			(db.bindMode == 'off') and 'off'
-				or (db.bindMode == 'alt' and 'ALT-PAD4' or 'PAD4'),
+			BUTTON_NAME,
 			anchorText,
 			db.xhair == false and 'off' or 'on',
 			cvarText('CursorCenteredYPos'),
@@ -1424,7 +1240,10 @@ local function slash(msg)
 		local targetLine = ('CPEQ cast: castmode=%s target exists=%s target hostile=%s softenemy exists=%s macro1=%s'):format(
 			castModeName(), unitExistsText('target'), unitHostileText('target'),
 			unitExistsText('softenemy'), macroHeadText())
-		say(line .. ' macro conditional=none\n' .. targetLine .. '\n' .. diag())
+		say(line .. ' macro conditional=none\n' .. targetLine .. '\n' .. diag()
+			.. '\nCPEQ key: button=' .. BUTTON_NAME
+			.. '; this addon does not bind keys. Set Y (PAD4) in the game to '
+			.. "'/click " .. BUTTON_NAME .. "'.")
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if a == 'cursor' or a == 'target' then
@@ -1457,24 +1276,13 @@ local function slash(msg)
 			say('CPEQ: usage: /cpeq extra auto|on|off')
 		end
 	elseif cmd == 'bind' then
-		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
-		-- 'on' and the legacy 'pad4' are aliases for the real 'bind' mode.
-		if v == 'on' or v == 'pad4' then v = 'bind' end
-		if v == 'bind' or v == 'alt' or v == 'off' then
-			db.bindMode = v
-			db.bind = (v ~= 'off')
-			if button and inCombat() then
-				pending = true
-				say('CPEQ: bind ' .. v .. ' (applies after combat)')
-			else
-				applyWiring()
-				say('CPEQ: bind ' .. v .. ' (' .. (v == 'off' and 'released' or bindingKey()) .. ')')
-			end
-		elseif v == '' then
-			say(bindingDiag())
-		else
-			say('CPEQ: usage: /cpsmart bind bind|alt|off')
-			say(bindingDiag())
+		-- READ-ONLY. This addon never writes bindings. Every argument (bind,
+		-- alt, off, anything) is ignored; only the diagnostic is printed so a
+		-- player can see what PAD4 currently does and bind it themselves.
+		say(bindingDiag())
+		if rest and rest ~= '' then
+			say('CPEQ: bind is read-only; no binding was changed. '
+				.. 'Set Y (PAD4) in the game yourself to /click CPEQButton.')
 		end
 	elseif cmd == 'icon' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
@@ -1516,7 +1324,7 @@ local function slash(msg)
 	else
 		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
-			.. ' bind [pad4|alt|off] |'
+			.. ' bind (read-only) |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
 	end
 end
@@ -1560,18 +1368,13 @@ local function ensureEvents()
 				refreshItemMacro()
 				refreshIcon()
 			elseif arg1 == 'ConsolePort' then
-				-- Slot frames may only exist after ConsolePort finishes loading,
-				-- and ConsolePort rewrites gamepad bindings in that window.
+				-- Slot frames may only exist after ConsolePort finishes loading.
 				refreshIcon()
-				scheduleReapply()
 			end
 			return
 		end
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
 			or event == 'PLAYER_ENTERING_WORLD' then
-			if event == 'PLAYER_ENTERING_WORLD' then
-				scheduleReapply()
-			end
 			refreshIcon()
 			return
 		end
@@ -1584,7 +1387,6 @@ local function ensureEvents()
 			stampCurrent()
 			refreshIcon()
 			pending = false
-			scheduleReapply()
 			return
 		end
 		if event == 'PLAYER_LOGIN' then
@@ -1595,12 +1397,7 @@ local function ensureEvents()
 			return
 		end
 		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
-		-- only (refreshItemMacro defers in combat). Zone changes also re-apply
-		-- the key override because load/zone transitions can reset bindings.
-		if event == 'ZONE_CHANGED' or event == 'ZONE_CHANGED_INDOORS'
-			or event == 'ZONE_CHANGED_NEW_AREA' then
-			scheduleReapply()
-		end
+		-- only (refreshItemMacro defers in combat). No binding is touched.
 		refreshItemMacro()
 		refreshIcon()
 	end
@@ -1618,7 +1415,6 @@ end
 
 ensureEvents()
 ensureButton()
-installBindingHook()
 applyTargetingCVars()
 -- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
 -- otherwise build and own our own (previous behavior). A SoftTip that loads

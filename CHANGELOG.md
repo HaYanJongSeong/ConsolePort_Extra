@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0 - 2026-11-29 (STOP writing bindings; 0.8.0 clobbered them)
+
+In-game incident: with 0.8.0 the game's key bindings were reset when the client
+was force-closed; the on-disk WTF copy stayed intact. Cause: 0.8.0 called
+`SetBindingClick` / `SetBinding` / `SaveBindings` / `ClearOverrideBindings` and
+(for `alt`) `SetOverrideBindingClick` on `PAD4`/`ALT-PAD4`. That fought
+ConsolePort's own gamepad binding rewrite, so the live binding set was lost.
+
+Since 0.9.0 the addon writes **no** key bindings at all. The button still
+exists (`CPEQButton`); the player binds it in game.
+
+- Removed every binding-write path: `SetBindingClick`, `SetBinding`,
+  `SaveBindings`, `GetCurrentBindingSet`, `ClearOverrideBindings`, the
+  `SetOverrideBindingClick` gamepad override, the deferred re-apply hook and
+  the `db.prevPad4` save/restore logic.
+- `db.bindMode` is always `off`, forced on load. A stale `bind`/`alt` value is
+  normalized and `db.prevPad4` is deleted, so an old save cannot resurrect
+  writes.
+- `/cpsmart bind` is **read-only**: it prints `GetBindingAction('PAD4')`,
+  `GetBindingAction('ALT-PAD4')`, `bindMode` and the button name. No argument
+  (`bind`, `alt`, `off`, `on`, `pad4`, anything) changes a binding.
+- `/cpsmart status` prints `binding=off`, `button=CPEQButton` and the in-game
+  instruction: set Y (PAD4) in Keybindings to `/click CPEQButton`.
+- Removed the `GetBindingKey`/re-apply bookkeeping and the now-unused
+  `M.GetBindingKey` / `M.ReapplyBinding` handles. Read-only diagnostics
+  (`M.BindingDiag`, `M.BindingMatch`) remain.
+- Tests: 465 checks, 82 scenarios. Binding scenarios were replaced by checks
+  that the source contains no binding-write call (0 hits for
+  `SetBinding*`/`SaveBindings`/`SetOverrideBindingClick`) and that `/cpsmart
+  bind` makes no change.
+
 ## 0.8.0 - 2026-11-29 (real PAD4 binding instead of an override)
 
 In-game report: with 0.7.2 the crossbar icon updates but Y (PAD4) does nothing,

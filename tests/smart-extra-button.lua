@@ -119,22 +119,15 @@ local function loadMod(opts)
 		T.eqbLoaded = not opts.noEqb
 	end
 
-	-- Real binding API: recording stub. 'bind'/'off' modes use this.
-	G.SetBinding = function(key, action)
-		T.setBindings[#T.setBindings + 1] = { key = key, action = action }
-		T.bindingOps = T.bindingOps + 1
-	end
-	-- 'bind' mode prefers SetBindingClick; omit it to test the fallback.
-	if not opts.noSetBindingClick then
-		G.SetBindingClick = function(key, button, mouse)
-			T.bindingClicks[#T.bindingClicks + 1] =
-				{ key = key, button = button, mouse = mouse }
-			T.bindingOps = T.bindingOps + 1
-		end
-	end
-	G.GetCurrentBindingSet = function() return 1 end
-	G.SaveBindings = function(set) T.saveBindings = T.saveBindings + 1; T.savedSet = set end
-	-- Forbidden API traps: the addon must never call these.
+	-- Binding write APIs are FORBIDDEN since 0.9.0. Defining them as traps
+	-- proves the addon never writes bindings: any call bumps T.forbidden.
+	G.SetBinding = function() T.forbidden = T.forbidden + 1 end
+	G.SetBindingClick = function() T.forbidden = T.forbidden + 1 end
+	G.GetCurrentBindingSet = function() T.forbidden = T.forbidden + 1 end
+	G.SaveBindings = function() T.forbidden = T.forbidden + 1 end
+	G.ClearOverrideBindings = function() T.forbidden = T.forbidden + 1 end
+	G.SetOverrideBindingClick = function() T.forbidden = T.forbidden + 1 end
+	-- Forbidden ConsolePort/CPAPI write traps: the addon must never call these.
 	G.SetOverrideBinding = function() T.forbidden = T.forbidden + 1 end
 	G.CPAPI = {
 		SetBinding = function() T.forbidden = T.forbidden + 1 end,
@@ -155,7 +148,6 @@ local function loadMod(opts)
 			return false
 		end,
 	}
-	G.ClearOverrideBindings = function() T.clearBindings = T.clearBindings + 1 end
 	G.SetCVar = function(name, value)
 		T.setCVar = T.setCVar + 1
 		T.setCVarCalls[name] = tostring(value)
@@ -200,18 +192,6 @@ local function loadMod(opts)
 		local w = { frame = frame, script = script, header = header, body = body }
 		T.wrappedList[#T.wrappedList + 1] = w
 		T.wrapped = w
-	end
-
-	G.SetOverrideBindingClick = function(owner, isPriority, key, btn)
-		T.bindings[#T.bindings + 1] = {
-			owner = owner, isPriority = isPriority, key = key, button = btn,
-		}
-		T.bindingOps = T.bindingOps + 1
-		-- Optional: emulate the client firing hooksecurefunc for this call, so
-		-- the addon's recursion guard can be tested.
-		if opts.hookOnSet then
-			for _, fn in ipairs(T.hooks.SetOverrideBindingClick or {}) do fn() end
-		end
 	end
 
 	G.CreateFrame = function(kind, name, parent, template)
@@ -565,17 +545,10 @@ do
 	check(w and w.script == 'OnClick', 'A: wrap is on OnClick')
 	check(w and w.header == T.header, 'A: wrap uses CPEQHeader')
 	check(w and w.body == M.PRE, 'A: wrap body is exactly M.PRE')
-	check(#T.bindings == 0, 'A: no override in the default bind mode')
-	check(T.clearBindings == 1,
-		'A: ClearOverrideBindings ran before binding (drops old overrides)')
-	local bc = T.bindingClicks[1]
-	check(bc and bc.key == 'PAD4' and bc.button == 'CPEQButton'
-		and bc.mouse == 'LeftButton',
-		'A: SetBindingClick(PAD4,CPEQButton,LeftButton)')
-	check(#T.bindingClicks == 1 and #T.setBindings == 0,
-		'A: exactly one SetBindingClick, no SetBinding fallback')
-	check(T.saveBindings == 1 and T.savedSet == 1,
-		'A: SaveBindings(GetCurrentBindingSet()) once')
+	check(T.forbidden == 0, 'A: no binding write API called at load')
+	check(#T.timers == 0, 'A: no deferred binding re-apply scheduled')
+	check(T.M.GetDB().bindMode == 'off' and T.M.GetDB().bind == false,
+		'A: binding mode is forced off')
 	check(T.events.PLAYER_LOGIN and T.events.QUEST_LOG_UPDATE
 		and T.events.ZONE_CHANGED and T.events.PLAYER_REGEN_ENABLED,
 		'A: all four events registered')
@@ -733,8 +706,8 @@ do
 	check(T.header == nil, 'J: no secure header while in combat')
 	check(T.createFrame >= 1 and T.eventsFrame ~= nil,
 		'J: plain event frame still created in combat')
-	check(#T.wrappedList == 0 and T.bindingOps == 0,
-		'J: no wrap / binding while in combat')
+	check(#T.wrappedList == 0 and T.forbidden == 0,
+		'J: no wrap / binding write while in combat')
 	T.fireEvent('PLAYER_LOGIN')
 	check(T.button == nil, 'J: still no button after PLAYER_LOGIN in combat')
 	T.combat = false
@@ -745,8 +718,7 @@ do
 	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
 		'J: deferred item macro re-stamped on regen')
 	check(#T.wrappedList == 1, 'J: exactly one wrap after regen (no double-wrapping)')
-	check(#T.bindingClicks >= 1 and T.bindingClicks[#T.bindingClicks].key == 'PAD4',
-		'J: binding re-applied on regen')
+	check(T.forbidden == 0, 'J: regen never writes a binding')
 	T.fireEvent('PLAYER_REGEN_ENABLED')
 	check(#T.wrappedList == 1, 'J: still one wrap after a second regen')
 end
@@ -795,8 +767,14 @@ do
 		'M: status prints spell name + id')
 	check(s:find('item=item:333') ~= nil, 'M: status prints current item attr')
 	check(s:find('step=') ~= nil, 'M: status prints step')
-	check(s:find('binding=PAD4', 1, true) ~= nil,
-		'M: status prints binding=PAD4')
+	check(s:find('binding=off', 1, true) ~= nil,
+		'M: status prints binding=off (addon never binds)')
+	check(s:find('button=CPEQButton', 1, true) ~= nil,
+		'M: status prints the button name')
+	local guide = T.prints[#T.prints] or ''
+	check(guide:find('this addon does not bind keys', 1, true) ~= nil
+		and guide:find('/click CPEQButton', 1, true) ~= nil,
+		'M: status prints in-game binding guidance')
 	check(s:find('extra=auto', 1, true) ~= nil
 		and s:find('anchor=cursor', 1, true) ~= nil,
 		'M: status prints extra=auto and anchor=cursor')
@@ -1557,55 +1535,41 @@ do
 		'Y1: regen applies the deferred extra mode')
 end
 
--- Y2: real PAD4 binding ownership and /cpeq bind bind|alt|off ----------------
+-- Y2: bindings are NEVER written; /cpsmart bind is a read-only diagnostic ---
 do
-	local T, M = loadMod({ noEqb = true })
-	check(M.GetDB().bind == true, 'Y2: binding enabled by default')
-	check(M.GetDB().bindMode == 'bind', 'Y2: default mode is bind')
-	check(M.GetDB().prevPad4 == 'CLICK ConsolePortGamepadBar1Slot4:LeftButton',
-		'Y2: prevPad4 stores the original PAD4 action')
-	G.SlashCmdList.CPEQ('status')
-	check((T.prints[#T.prints] or ''):find('binding=PAD4', 1, true) ~= nil,
-		'Y2: status reports binding=PAD4')
+	local T, M = loadMod({ noEqb = true,
+		dbSeed = { bindMode = 'bind', bind = true, prevPad4 = 'CLICK Original' } })
+	local db = M.GetDB()
+	check(db.bindMode == 'off' and db.bind == false,
+		'Y2: a stale bindMode is forced to off on load')
+	check(db.prevPad4 == nil, 'Y2: stale prevPad4 is deleted on load')
+	check(T.forbidden == 0, 'Y2: load wrote no binding API')
+	check(#T.timers == 0, 'Y2: load scheduled no binding re-apply')
 
-	local overrides = #T.bindings
-	G.SlashCmdList.CPEQ('bind off')
-	check(M.GetDB().bind == false and M.GetDB().bindMode == 'off',
-		'Y2: /cpeq bind off persists off mode')
-	check(T.clearBindings >= 2, 'Y2: bind off clears our overrides')
-	check(#T.bindings == overrides, 'Y2: bind off adds no new override')
-	local restored = T.setBindings[#T.setBindings]
-	check(restored and restored.key == 'PAD4'
-		and restored.action == 'CLICK ConsolePortGamepadBar1Slot4:LeftButton',
-		'Y2: bind off restores the saved prevPad4 with SetBinding')
-	check(T.saveBindings >= 2, 'Y2: bind off saves the restored binding set')
 	G.SlashCmdList.CPEQ('status')
-	check((T.prints[#T.prints] or ''):find('binding=off', 1, true) ~= nil,
+	local s = T.prints[#T.prints] or ''
+	check(s:find('binding=off', 1, true) ~= nil,
 		'Y2: status reports binding=off')
 
-	G.SlashCmdList.CPEQ('bind on')
-	check(M.GetDB().bind == true and M.GetDB().bindMode == 'bind',
-		'Y2: /cpeq bind on maps to bind mode')
-	local bc = T.bindingClicks[#T.bindingClicks]
-	check(bc and bc.key == 'PAD4' and bc.button == 'CPEQButton'
-		and bc.mouse == 'LeftButton',
-		'Y2: bind on re-adds the real PAD4 click binding only')
-	check(#T.bindings == overrides, 'Y2: bind on adds no override')
+	-- Every argument is accepted but changes nothing.
+	local writes = T.forbidden
+	for _, arg in ipairs({ 'bind', 'alt', 'off', 'on', 'pad4', 'bogus', '' }) do
+		G.SlashCmdList.CPEQ('bind ' .. arg)
+		check(db.bindMode == 'off' and db.bind == false and db.prevPad4 == nil,
+			'Y2: /cpeq bind ' .. arg .. ' leaves mode/prevPad4 untouched')
+		check(T.forbidden == writes,
+			'Y2: /cpeq bind ' .. arg .. ' makes no binding write')
+	end
+	check(#T.timers == 0, 'Y2: /cpeq bind schedules no deferred work')
 
-	G.SlashCmdList.CPEQ('bind bogus')
-	local bad = (T.prints[#T.prints - 1] or '') .. '\n' .. (T.prints[#T.prints] or '')
-	check(bad:find('usage: /cpsmart bind bind|alt|off', 1, true) ~= nil,
-		'Y2: invalid bind prints usage')
-
-	-- In combat the binding cannot be touched; defer to regen.
-	local clears = T.clearBindings
-	T.combat = true
-	G.SlashCmdList.CPEQ('bind off')
-	check(M.GetDB().bind == false and M.IsPending() and T.clearBindings == clears,
-		'Y2: in-combat bind change defers without touching bindings')
-	T.combat = false
-	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T.clearBindings > clears, 'Y2: regen applies the bind change')
+	local all = table.concat(T.prints, '\n')
+	check(all:find('CPEQ bind:', 1, true) ~= nil,
+		'Y2: /cpeq bind prints the diagnostic')
+	check(all:find('mode=off', 1, true) ~= nil, 'Y2: diag shows mode=off')
+	check(all:find('button=CPEQButton', 1, true) ~= nil,
+		'Y2: diag shows the button name')
+	check(all:find('read-only', 1, true) ~= nil,
+		'Y2: an argument confirms the command is read-only')
 end
 
 -- Y3: /cpeq primary command and both legacy aliases share one handler --------
@@ -1972,223 +1936,89 @@ do
 end
 
 
--- AB1: binding re-apply hook is installed for both binding APIs ---------------
+-- AB1: the source contains NO binding-write calls (0.9.0 safety rule) --------
+do
+	-- Patterns are built from pieces so this test file itself stays readable.
+	local API = {
+		'Set' .. 'Binding', 'Set' .. 'BindingClick',
+		'Save' .. 'Bindings', 'Set' .. 'OverrideBindingClick',
+		'Set' .. 'OverrideBinding', 'Clear' .. 'OverrideBindings',
+		'Get' .. 'CurrentBindingSet',
+	}
+	for _, name in ipairs(API) do
+		check(SOURCE:find(name .. '%s*%(') == nil,
+			'AB1: source has no ' .. name .. ' call')
+	end
+	check(SOURCE:find('hooksecurefunc%s*%(%s*[\'"]Set' .. 'OverrideBinding') == nil,
+		'AB1: source installs no binding-write hook')
+end
+
+-- AB2: loading and all binding-related events write no bindings --------------
 do
 	local T = loadMod()
-	check(T.hooks.SetOverrideBindingClick ~= nil
-		and #T.hooks.SetOverrideBindingClick == 1,
-		'AB1: hooksecurefunc installed for SetOverrideBindingClick')
-	check(T.hooks.SetOverrideBinding ~= nil and #T.hooks.SetOverrideBinding == 1,
-		'AB1: hooksecurefunc installed for SetOverrideBinding')
-	check(#T.bindings == 0 and #T.bindingClicks == 1
-		and T.bindingClicks[1].key == 'PAD4',
-		'AB1: initial single real PAD4 binding')
-end
-
--- AB2: a foreign SetOverrideBindingClick schedules exactly one re-apply ---------
-do
-	local T = loadMod({ dbSeed = { bindMode = 'alt' } })
-	local before = #T.bindings
-	T.fireHook('SetOverrideBindingClick')
-	check(#T.timers == 1, 'AB2: foreign binding change schedules one deferred re-apply')
-	check(#T.bindings == before,
-		'AB2: re-apply is deferred, not executed inside the hook')
-	T.runTimers()
-	check(#T.bindings == before + 1
-		and T.bindings[#T.bindings].key == 'ALT-PAD4'
-		and T.bindings[#T.bindings].button == 'CPEQButton',
-		'AB2: deferred re-apply restores the ALT-PAD4 -> CPEQButton override')
-	check(#T.timers == 0, 'AB2: no timer left behind')
-end
-
--- AB3: recursion guard -- our own SetOverrideBindingClick does not loop ---------
-do
-	local T = loadMod({ hookOnSet = true, dbSeed = { bindMode = 'alt' } })
-	-- Load already set the binding once; the hook fires for it while the hook
-	-- list is still empty, so only external calls can schedule.
-	local before = #T.bindings
-	T.fireHook('SetOverrideBindingClick')
-	check(#T.timers == 1, 'AB3: one re-apply scheduled')
-	T.runTimers()
-	check(#T.bindings == before + 1,
-		'AB3: re-apply adds exactly one binding despite the hook firing on it')
-	check(#T.timers == 0,
-		'AB3: our own SetOverrideBindingClick did not schedule another re-apply')
-	check(T.timerRuns <= 2, 'AB3: bounded timer runs (no recursion)')
-end
-
--- AB4: load/zone/regen events also re-apply the override ----------------------
-do
-	local T = loadMod({ dbSeed = { bindMode = 'alt' } })
-	local before = #T.bindings
-	T.fireEvent('PLAYER_ENTERING_WORLD')
-	check(#T.timers == 1, 'AB4: PLAYER_ENTERING_WORLD schedules a re-apply')
-	T.runTimers()
-	check(#T.bindings == before + 1, 'AB4: entering world re-applied the override')
-	T.fireEvent('ZONE_CHANGED')
-	T.runTimers()
-	check(#T.bindings == before + 2, 'AB4: ZONE_CHANGED re-applied the override')
+	check(T.hooks.SetOverrideBindingClick == nil and T.hooks.SetOverrideBinding == nil,
+		'AB2: no binding hooks installed at load')
+	local writes = T.forbidden
+	for _, ev in ipairs({ 'PLAYER_ENTERING_WORLD', 'ZONE_CHANGED',
+		'ZONE_CHANGED_NEW_AREA', 'PLAYER_REGEN_ENABLED', 'PLAYER_LOGIN' }) do
+		T.fireEvent(ev)
+		T.runTimers()
+	end
 	T.fireEvent('ADDON_LOADED', 'ConsolePort')
 	T.runTimers()
-	check(#T.bindings == before + 3,
-		'AB4: ADDON_LOADED(ConsolePort) re-applied the override')
-	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(#T.bindings >= before + 3, 'AB4: regen path also re-applies')
+	check(T.forbidden == writes, 'AB2: events wrote no binding API')
+	check(#T.timers == 0, 'AB2: events scheduled no deferred binding work')
 end
 
--- AB5: in-combat foreign binding change is deferred via pending ---------------
+-- AB3: write handles are gone from the public surface -------------------------
 do
-	local T, M = loadMod()
-	local before = T.bindingOps
-	T.combat = true
-	T.fireHook('SetOverrideBindingClick')
-	T.runTimers()
-	check(T.bindingOps == before, 'AB5: no binding write in combat')
-	check(M.IsPending() == true, 'AB5: in-combat re-apply is marked pending')
+	local _, M = loadMod()
+	check(M.GetBindingKey == nil, 'AB3: M.GetBindingKey (write path) removed')
+	check(M.ReapplyBinding == nil, 'AB3: M.ReapplyBinding (write path) removed')
+	check(type(M.BindingDiag) == 'function' and type(M.BindingMatch) == 'function',
+		'AB3: read-only binding diagnostics remain')
 end
 
--- AB6: bind modes bind / alt / off, with defaults and legacy aliases ---------
+-- AB4: /cpsmart bind diagnostic shows PAD4, ALT-PAD4, mode, button ------------
 do
-	local T, M = loadMod()
-	local db = M.GetDB()
-	check(db.bindMode == 'bind' and db.bind == true,
-		'AB6: default bind mode is bind')
-	check(M.GetBindingKey() == 'PAD4', 'AB6: default key is PAD4')
-	T.runTimers()
-	G.SlashCmdList.CPSMART('bind alt')
-	check(db.bindMode == 'alt' and db.bind == true,
-		'AB6: /cpsmart bind alt persists alt mode')
-	check(T.bindings[#T.bindings].key == 'ALT-PAD4',
-		'AB6: alt mode binds ALT-PAD4')
-	local altOverrideCount = #T.bindings
-	local altClickCount = #T.bindingClicks
-	check(altClickCount == 1,
-		'AB6: alt mode adds no real PAD4 binding after the first switch')
-	check(T.setBindings[#T.setBindings].action ==
-		'CLICK ConsolePortGamepadBar1Slot4:LeftButton',
-		'AB6: switching bind -> alt restores the original PAD4 binding')
-	G.SlashCmdList.CPSMART('status')
-	check((T.prints[#T.prints] or ''):find('binding=ALT-PAD4', 1, true) ~= nil,
-		'AB6: status reports binding=ALT-PAD4')
-	G.SlashCmdList.CPSMART('bind off')
-	check(db.bindMode == 'off' and db.bind == false,
-		'AB6: bind off persists off mode')
-	T.fireHook('SetOverrideBindingClick')
-	T.runTimers()
-	check(#T.bindings == altOverrideCount and #T.bindingClicks == altClickCount,
-		'AB6: off mode never re-adds an override or click binding')
-	G.SlashCmdList.CPSMART('bind on')
-	check(db.bindMode == 'bind' and db.bind == true,
-		'AB6: legacy bind on maps to bind')
-	check(T.bindingClicks[#T.bindingClicks].key == 'PAD4',
-		'AB6: bind on restores the real PAD4 binding')
-	G.SlashCmdList.CPSMART('bind pad4')
-	check(db.bindMode == 'bind', 'AB6: explicit bind pad4 maps to bind')
-end
-
--- AB6b: real-binding details -- fallback, prevPad4, off restore, alt only -----
-do
-	-- SetBindingClick is missing -> SetBinding('PAD4','CLICK <button>:LeftButton')
-	local T = loadMod({ noSetBindingClick = true })
-	check(#T.bindingClicks == 0 and #T.setBindings == 1,
-		'AB6b: no SetBindingClick -> one SetBinding fallback')
-	check(T.setBindings[1].key == 'PAD4'
-		and T.setBindings[1].action == 'CLICK CPEQButton:LeftButton',
-		'AB6b: fallback uses CLICK CPEQButton:LeftButton')
-end
-do
-	-- prevPad4 is captured once and never overwritten by later applies.
-	local T, M = loadMod({ dbSeed = { bindMode = 'bind', prevPad4 = 'CLICK Original' } })
-	check(M.GetDB().prevPad4 == 'CLICK Original',
-		'AB6b: an existing prevPad4 is kept on load')
-	T.fireEvent('ZONE_CHANGED')
-	T.runTimers()
-	check(M.GetDB().prevPad4 == 'CLICK Original',
-		'AB6b: re-apply does not overwrite prevPad4')
-	check(T.saveBindings >= 2, 'AB6b: each bind apply saves the binding set')
-end
-do
-	-- off with no usable saved value restores the stock ExtraActionButton1.
-	local T, M = loadMod({ dbSeed = {
-		bindMode = 'off', prevPad4 = 'NONE', bind = false,
-	} })
-	local last = T.setBindings[#T.setBindings]
-	check(last and last.key == 'PAD4' and last.action == 'EXTRAACTIONBUTTON1',
-		'AB6b: off + NONE restores EXTRAACTIONBUTTON1')
-	check(#T.bindingClicks == 0, 'AB6b: off never adds a click binding')
-end
-do
-	-- alt mode: override only, and the real PAD4 binding is put back first.
-	local T, M = loadMod({ dbSeed = {
-		bindMode = 'alt', prevPad4 = 'CLICK ConsolePortGamepadBar1Slot4',
-	} })
-	check(#T.bindingClicks == 0 and #T.setBindings == 1,
-		'AB6b: alt adds no real PAD4 click binding')
-	check(T.setBindings[1].action == 'CLICK ConsolePortGamepadBar1Slot4',
-		'AB6b: alt restores the saved PAD4 binding')
-	check(#T.bindings == 1 and T.bindings[1].key == 'ALT-PAD4'
-		and T.bindings[1].isPriority == true,
-		'AB6b: alt uses SetOverrideBindingClick on ALT-PAD4 only')
-end
-do
-	local T, M = loadMod()
-	check(M.BindingMatch('CLICK CPEQButton:LeftButton') == 'yes',
-		'AB6b: match accepts CLICK <button>:LeftButton')
-	check(M.BindingMatch('CPEQButton') == 'yes',
-		'AB6b: match accepts a bare button action')
-	check(M.BindingMatch('CLICK Other') == 'no', 'AB6b: match rejects others')
-	check(M.BindingMatch(nil) == 'unknown', 'AB6b: match reports unknown')
-end
-
--- AB7: /cpsmart bind prints the read-only diagnostic ---------------------------
-do
-	local T, M = loadMod({ pad4Action = 'CLICK CPEQButton:LeftButton' })
+	local T, M = loadMod({
+		pad4Action = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton',
+		altBindingAction = 'CLICK SomethingElse',
+	})
 	G.SlashCmdList.CPSMART('bind')
-	local s = T.prints[#T.prints] or ''
-	check(s:find('CPEQ bind:', 1, true) ~= nil or
-		((T.prints[#T.prints - 1] or ''):find('CPEQ bind:', 1, true) ~= nil),
-		'AB7: /cpsmart bind prints the binding diagnostic')
-	local all = table.concat(T.prints, '\n')
-	check(all:find('mode=bind', 1, true) ~= nil, 'AB7: diag shows mode')
-	check(all:find('key=PAD4', 1, true) ~= nil, 'AB7: diag shows key')
-	check(all:find('action=CLICK CPEQButton:LeftButton', 1, true) ~= nil,
-		'AB7: diag shows GetBindingAction result')
-	check(all:find('match=yes', 1, true) ~= nil, 'AB7: diag matches our button')
-	check(all:find('prevPad4=', 1, true) ~= nil,
-		'AB7: diag shows the saved previous PAD4 action')
-	check(all:find('button=CPEQButton', 1, true) ~= nil, 'AB7: diag shows button name')
-	check(all:find('shown=true', 1, true) ~= nil, 'AB7: diag shows the shown state')
-	check(all:find('enabled=true', 1, true) ~= nil, 'AB7: diag shows the enabled state')
-	check(all:find('type=macro', 1, true) ~= nil, 'AB7: diag shows the macro type attribute')
-	check(all:find('step=', 1, true) ~= nil, 'AB7: diag shows the step attribute')
-	check(all:find('macrotext=', 1, true) ~= nil, 'AB7: diag shows the macrotext head')
-	check(all:find('reapplies=', 1, true) ~= nil, 'AB7: diag shows the re-apply count')
-	check(all:find('lastReapply=', 1, true) ~= nil, 'AB7: diag shows the last re-apply time')
-	check(all:find('crosshair=own', 1, true) ~= nil,
-		'AB7: diag shows the crosshair sharing state')
-	check(all:find('hint=', 1, true) ~= nil, 'AB7: diag prints a verdict hint')
-	check(M.BindingDiag ~= nil and M.BindingDiag():find('match=', 1, true) ~= nil,
-		'AB7: M.BindingDiag returns the same report')
-end
-
--- AB8: overwritten binding is reported as match=no with a hint ----------------
-do
-	local T = loadMod({ bindingAction = 'CLICK ConsolePortGamepadBar1Slot4' })
 	local s = T.M.BindingDiag()
-	check(s:find('match=no', 1, true) ~= nil,
-		'AB8: a foreign PAD4 target reports match=no')
-	check(s:find('PAD4 does not reach our button', 1, true) ~= nil,
-		'AB8: diag hint explains a non-matching binding')
+	check(s:find('mode=off', 1, true) ~= nil, 'AB4: diag shows mode=off')
+	check(s:find('key=PAD4', 1, true) ~= nil, 'AB4: diag shows the PAD4 key')
+	check(s:find('action=CLICK ConsolePortGamepadBar1Slot4:LeftButton', 1, true) ~= nil,
+		'AB4: diag shows the live PAD4 action')
+	check(s:find('altAction=CLICK SomethingElse', 1, true) ~= nil,
+		'AB4: diag shows the live ALT-PAD4 action')
+	check(s:find('button=CPEQButton', 1, true) ~= nil,
+		'AB4: diag shows the button name')
+	check(s:find('hint=', 1, true) ~= nil, 'AB4: diag prints a hint')
+	check(T.forbidden == 0, 'AB4: the diagnostic wrote no binding')
 end
 
--- AB9: missing binding APIs degrade to "unknown", never error -----------------
+-- AB5: match classification is read-only text comparison ----------------------
+do
+	local _, M = loadMod()
+	check(M.BindingMatch('CLICK CPEQButton:LeftButton') == 'yes',
+		'AB5: match accepts CLICK <button>:LeftButton')
+	check(M.BindingMatch('CPEQButton') == 'yes',
+		'AB5: match accepts a bare button action')
+	check(M.BindingMatch('CLICK Other') == 'no', 'AB5: match rejects others')
+	check(M.BindingMatch(nil) == 'unknown', 'AB5: match reports unknown')
+end
+
+-- AB6: missing binding read APIs degrade to action=none, never error ---------
 do
 	local T = loadMod()
 	G.GetBindingAction = nil
-	G.GetBindingKey = nil
 	local ok, s = pcall(T.M.BindingDiag)
 	check(ok and type(s) == 'string' and s:find('action=none', 1, true) ~= nil,
-		'AB9: missing GetBindingAction degrades to action=none')
+		'AB6: missing GetBindingAction degrades to action=none')
+	check(s:find('altAction=none', 1, true) ~= nil,
+		'AB6: missing ALT-PAD4 read degrades to none')
 end
 
 
@@ -2197,7 +2027,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.8.0', 'AC: version is 0.8.0')
+	check(M.Version == '0.9.0', 'AC: version is 0.9.0')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 

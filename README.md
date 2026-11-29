@@ -6,46 +6,20 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 
 `ConsolePort_CombatModeCrosshair`의 십자선 기능을 이 애드온 하나로 합병했다. **단, `ConsolePort_SoftTip`이 설치돼 있으면 십자선은 SoftTip이 소유**하고 이 애드온은 그 십자선을 공유한다(아래 "두 애드온 동시 사용" 참고). SoftTip이 없으면 예전처럼 자체 십자선 프레임(`CPEQCrosshairFrame`)과 전용 블프 파일(`assets/crosshairDefault*.blp`)을 사용한다. 이 애드온은 어떤 경우에도 자체 툴팁 프레임을 만들지 않는다. 단, 크로스바 Y 슬롯 아이콘의 호버 툴팁은 Blizzard 전역 `GameTooltip`을 **표시용으로만** 사용한다.
 
-## 설치 / 바인딩
+## 설치 / 바인딩 (애드온은 바인딩을 쓰지 않는다)
 
 - `Interface/AddOns/ConsolePort_SmartExtraButton/`에 넣고 활성화한다.
-- 이 애드온이 로드되면 `PAD4`(Y)를 **실제 바인딩**으로 **자기 버튼**(`CPEQButton`) 클릭에 연결한다. 0.7.x의 `SetOverrideBindingClick` 오버라이드는 게임패드 키에 도달하지 않아 기본 경로에서 제거했다.
-- 처음 적용하기 전의 `PAD4` 동작을 `CPEQDB.prevPad4`에 한 번만 저장하고 `SaveBindings`로 저장한다. `/cpsmart bind off`는 이 값을 `SetBinding`으로 복원하며, 저장값이 없으면 `EXTRAACTIONBUTTON1`로 되돌린다.
-- `/cpsmart bind alt`는 예전 `ALT-PAD4`(RB+Y) 오버라이드 경로를 유지한다. 이때 실제 `PAD4` 바인딩은 먼저 원래 값으로 복원해 Y와 RB+Y가 동시에 발동하지 않게 한다.
+- **0.9.0 사고 경위:** 0.8.0은 `SetBindingClick`/`SetBinding`/`SaveBindings`/`ClearOverrideBindings`와 `SetOverrideBindingClick`(PAD4·ALT-PAD4)으로 게임패드 바인딩을 직접 썼다. ConsolePort도 게임패드 바인딩을 스스로 다시 쓰기 때문에 두 주체가 충돌했고, 클라이언트를 강제 종료했을 때 인게임 바인딩이 초기화됐다(디스크의 WTF 사본은 정상이었다).
+- **0.9.0 규칙:** 이 애드온은 키 바인딩을 **전혀 쓰지 않는다.** `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`, `ClearOverrideBindings`, `SetOverrideBindingClick` 호출이 코드에 없다. `db.bindMode`는 로드 시 항상 `off`로 강제되고, 예전 저장값의 `db.prevPad4`는 삭제된다.
+- 버튼 `CPEQButton`은 그대로 존재한다. 사용자가 게임의 **키 설정**에서 Y(PAD4) 또는 원하는 키를 `/click CPEQButton`(또는 `/click` 매크로)에 직접 연결한다.
+- `/cpsmart status`는 `binding=off`, `button=CPEQButton`과 함께 게임 내에서 직접 연결하라는 안내를 출력한다.
+- `/cpsmart bind`는 **읽기 전용 진단**이다. `GetBindingAction('PAD4')`, `GetBindingAction('ALT-PAD4')`, `bindMode`, 버튼 이름만 출력한다. `bind`, `alt`, `off`, `on`, `pad4` 등 **어떤 인자도 바인딩을 변경하지 않는다.**
 - 이전 폴더 `AddOns/ConsolePort_ExtraQuestButton/`이 남아 있으면 두 벌이 동시에 로드된다. 배포 스크립트는 이 폴더를 **삭제하지 않고 경고만** 출력한다. 정리는 사용자 승인 후 수동으로 한다.
 
-## 바인딩 재적용과 폴백 모드
+### 버튼과 클릭 대상
 
-ConsolePort는 게임패드 바인딩을 스스로 다시 쓴다(`Controller/Layers.lua`의 `SetOverrideBindingClick(proxy, false, chord..button, proxy:GetName())`). 또 `Controller/Input.lua`에서 `SetOverrideBinding*` 계열을 `hooksecurefunc`로 감시한다. 그래서 이 애드온이 건 오버라이드가 로드 직후나 지역 이동 때 덮이거나 초기화될 수 있다.
-
-대응:
-
-- `SetOverrideBindingClick` / `SetOverrideBinding`을 `hooksecurefunc`로 감시하고, PAD4 관련 변경이 감지되면 **다음 프레임에 한 번** 재적용한다(`C_Timer.After(0, ...)`).
-- 재적용은 `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `ZONE_CHANGED*`, `ADDON_LOADED(ConsolePort)` 에서도 수행한다.
-- 재진입 가드 플래그로 우리 자신의 `SetOverrideBindingClick` 호출이 훅을 다시 타 무한 루프가 되지 않게 한다. 전투 중에는 재적용하지 않고 `pending`으로 미룬다.
-- 버튼은 `RegisterForClicks('LeftButtonUp')`만 등록한다(다운/업 중복 클릭 방지). 바인딩/오버라이드 클릭 대상이므로 `Enable()` + `Show()` 상태를 유지한다. 화면에 텍스처가 없어 "표시" 비용은 없으며, 숨김 상태의 보호 버튼은 클릭 대상으로 신뢰할 수 없기 때문에 `SetAlpha(0)`+`Hide()`로 대체하지 않는다.
-
-키 모드(`/cpsmart bind`):
-
-| 값 | 동작 |
-|---|---|
-| `bind` (기본) | `SetBindingClick('PAD4', 'CPEQButton', 'LeftButton')` 실제 바인딩. 없으면 `SetBinding('PAD4', 'CLICK CPEQButton:LeftButton')` 폴백 |
-| `alt` | `ALT-PAD4`(RB+Y) → `CPEQButton` 오버라이드. 실제 `PAD4` 바인딩은 먼저 원래 값으로 복원 |
-| `off` | 저장한 `prevPad4`(없거나 `NONE`이면 `EXTRAACTIONBUTTON1`)를 `SetBinding`으로 복원 |
-
-`/cpsmart bind on|off`, `pad4`는 예전 별칭으로 계속 동작한다(`on`=`pad4`=`bind`, `off`=`off`).
-`bind` 모드는 적용 전에 `ClearOverrideBindings(button)`으로 이전 오버라이드를 제거하고, `SaveBindings(GetCurrentBindingSet())`으로 저장한다.
-
-`/cpsmart bind`(인자 없음)는 **읽기 전용** 진단을 출력한다.
-
-```
-CPEQ bind: mode=bind key=PAD4 action=<GetBindingAction('PAD4')> match=yes|no|unknown prevPad4=<CPEQDB.prevPad4> override=<ALT-PAD4 action or none> extraKey=<GetBindingKey('EXTRAACTIONBUTTON1')>
-CPEQ bind: button=CPEQButton shown=true enabled=true type=macro step=1 macrotext=<앞부분>
-CPEQ bind: reapplies=<n> lastReapply=<n.ns> crosshair=shared(SoftTip)|own
-CPEQ bind: hint=<판정 힌트>
-```
-
-`match=yes`는 `action`이 `CLICK CPEQButton:LeftButton`이거나 `CPEQButton`을 포함할 때다. `match=no`면 PAD4가 우리 버튼으로 해석되지 않는 것이므로 `alt` 모드로 교차 확인하거나 이 4줄을 그대로 보고한다.
+- 버튼은 `RegisterForClicks('LeftButtonUp')`만 등록한다(다운/업 중복 클릭 방지).
+- 이제 바인딩의 대상이 아니라 `/click CPEQButton`의 대상이지만, 화면에 텍스처가 없어 `Enable()` + `Show()` 상태를 유지하는 비용은 없다. 숨김 상태의 보호 버튼은 매크로 클릭 대상으로 신뢰할 수 없으므로 `SetAlpha(0)`+`Hide()`로 대체하지 않는다.
 
 ## 사용법
 
@@ -62,8 +36,7 @@ CPEQ bind: hint=<판정 힌트>
 /cpsmart target           /cpsmart anchor target 의 짧은 별칭
 /cpsmart castmode soft|aim  1번 누름 방식 (기본 soft, 아래 참고)
 /cpsmart extra auto|on|off  기타행동 분기 (기본 auto, 아래 참고)
-/cpsmart bind bind|alt|off 키 바인딩 모드 (기본 bind, 아래 참고)
-/cpsmart bind            바인딩 진단 출력 (읽기 전용)
+/cpsmart bind             바인딩 진단만 출력 (읽기 전용, 인자는 무시되고 아무것도 변경하지 않음)
 /cpsmart icon on|off      크로스바 Y 슬롯 아이콘 표시 (기본 on)
 /cpsmart xhair on|off     십자선 점유/표시 제어 (기본 on, CPEQDB 저장)
 /cpsmart y <0.01..0.99>   CursorCenteredYPos CVar 를 즉시 변경하고 십자선 재배치
@@ -185,7 +158,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 
 이미 값이 맞으면 아무것도 쓰지 않는다. 전투 중에는 기록하지 않고 전투 종료 때까지 보류한다. 기록 내역은 `/cpsmart cvars` 로 확인할 수 있다(읽기 전용).
 
-**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort 읽기는 아이콘 슬롯 조회(`GetCurrentBindings`)뿐이다. 이 애드온이 만드는 것은 **자기 프레임 / 자기 `CPEQDB` / 자기 키 오버라이드 바인딩 / 위 두 CVar** 뿐이다.
+**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort 읽기는 아이콘 슬롯 조회(`GetCurrentBindings`)뿐이다. 이 애드온이 만드는 것은 **자기 프레임 / 자기 `CPEQDB` / 위 두 CVar** 뿐이며, 키 바인딩은 만들지도 쓰지도 않는다.
 
 ## 제한
 
@@ -204,8 +177,8 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 ### 알려진 인게임 증상 (0.5.0 배포본)
 
 - 증상: Y를 눌러도 반응이 없고 크로스바 아이콘만 정상 갱신됨 → 매크로/아이콘 해석은 되지만 클릭이 버튼에 전달되지 않는 상태.
-- 0.8.0은 오버라이드 대신 **실제 `PAD4` 바인딩**을 기본으로 쓴다. 이전 `PAD4` 동작은 `prevPad4`에 저장되고 `off`에서 복원된다. 기존 재적용 훅 + 이벤트 재적용 + 재진입 가드는 `alt` 경로에 유지된다.
-- 인게임 미검증: 바인딩이 실제로 저장되어 재접속 후에도 유지되는지, 그리고 Y 입력이 버튼 클릭으로 이어지는지는 확인하지 않았다. `/cpsmart bind` 4줄 출력이 다음 판단 근거다. `match=no`면 PAD4가 우리 버튼으로 해석되지 않는 것이고, `match=yes`인데도 무반응이면 입력 경로/전투 상태 쪽을 본다.
+- 0.9.0은 0.8.0의 바인딩 쓰기를 전부 제거했다. 애드온은 이제 **어떤 바인딩도 쓰지 않는다.** 사용자가 게임 키 설정에서 Y(PAD4)를 `/click CPEQButton`에 직접 연결해야 한다. `/cpsmart status`가 버튼 이름과 안내를, `/cpsmart bind`가 읽기 전용 진단을 출력한다.
+- 인게임 미검증: 사용자가 직접 연결한 뒤 Y 입력이 버튼 클릭으로 이어지는지, 그리고 강제 종료/재접속 후에도 게임이 바인딩을 정상 보존하는지는 확인하지 않았다. `match=yes`인데도 무반응이면 입력 경로/전투 상태 쪽을 본다.
 
 ## 개발 / 검증
 

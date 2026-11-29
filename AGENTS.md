@@ -16,26 +16,23 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
 
 ## What it does
 
-- Owns a secure button `CPEQButton`. `db.bindMode` is `bind` (default: REAL
-  `SetBindingClick('PAD4', BUTTON_NAME, 'LeftButton')`, `SetBinding` fallback),
-  `alt` (`ALT-PAD4` override, the old path) or `off` (restore `prevPad4` with
-  `SetBinding`, else `EXTRAACTIONBUTTON1`). The value PAD4 had before the first
-  `bind` apply is stored once in `CPEQDB.prevPad4` and saved with
-  `SaveBindings(GetCurrentBindingSet())`. `bind` clears our overrides with
-  `ClearOverrideBindings`; switching to `alt`/`off` restores the real PAD4
-  binding first. The 0.7.x `SetOverrideBindingClick('PAD4')` did not reach the
-  gamepad key in game, which is why `bind` exists.
-- Binding re-apply: ConsolePort rewrites gamepad bindings and watches
-  `SetOverrideBinding*` (Controller/Layers.lua, Input.lua). The addon hooks both
-  setters and schedules ONE deferred re-apply with a re-entry guard, and also
-  re-applies on `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `ZONE_CHANGED*`
-  and `ADDON_LOADED(ConsolePort)`. In combat it only sets `pending`.
-  `/cpsmart bind bind|alt|off` selects the mode (`pad4`/`on` alias `bind`);
-  `/cpsmart bind` prints a read-only diagnostic (mode, `GetBindingAction('PAD4')`,
-  `prevPad4`, match, alt override action, button shown/enabled/type/step/
-  macrotext, re-apply count/time, crosshair mode, hint).
+- Owns a secure button `CPEQButton`. **The addon writes NO key bindings.**
+  0.8.0 used the binding-write APIs and a gamepad override; that fought
+  ConsolePort's gamepad binding rewrite and the in-game binding set was reset
+  on a force-close. Since 0.9.0:
+  - `db.bindMode` is always `off`, forced on load; a stale `bind`/`alt` is
+    normalized and `db.prevPad4` is deleted, so an old save cannot resurrect
+    writes.
+  - The player binds Y (PAD4) (or any key) in-game to `/click CPEQButton`.
+  - `/cpsmart bind` is READ-ONLY: it prints `GetBindingAction('PAD4')`,
+    `GetBindingAction('ALT-PAD4')`, `bindMode` and the button name. Every
+    argument is ignored; no binding is changed.
+  - Never reintroduce `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`,
+    `ClearOverrideBindings` or `SetOverrideBindingClick`, and never install a
+    binding re-apply hook or event path. The offline suite asserts the source
+    contains none of those calls.
 - The button registers `LeftButtonUp` only (no down/up double click) and stays
-  `Enable()`d + `Show()`n; a hidden protected button is not a reliable binding
+  `Enable()`d + `Show()`n; a hidden protected button is not a reliable macro
   click target, so it is never hidden behind `SetAlpha(0)`.
 - Press 1 cast mode (`db.castmode`, default `soft`): `soft` auto-casts at the
   manual hostile target, then the soft enemy target, then the soft interact
@@ -152,11 +149,12 @@ or ConsolePort settings.
   fails.
 - In-combat icon refresh is deferred to `PLAYER_REGEN_ENABLED`.
 - In-game symptom on 0.7.2: Y does nothing while the crossbar icon updates, and
-  `GetBindingAction('PAD4')` still returned `EXTRAACTIONBUTTON1`, so the
-  `PAD4` override was not reaching the gamepad key. 0.8.0 switches the default
-  to a real `PAD4` binding. Whether that binding is actually saved and survives
-  a relog is NOT verified in game; ask for the `/cpsmart bind` output before
-  changing the theory again.
+  `GetBindingAction('PAD4')` still returned `EXTRAACTIONBUTTON1`. 0.8.0 tried a
+  real `PAD4` binding, but that write conflicted with ConsolePort and reset the
+  live binding set on force-close. 0.9.0 therefore removes all binding writes:
+  the player binds Y themselves. Whether the player's own binding survives a
+  relog is owned by the game, not this addon; `/cpsmart bind` only reports what
+  the client currently resolves.
 - The shared-crosshair handoff with `ConsolePort_SoftTip`, including the late
   load order path, is unverified in game.
 - Whether a ground-targeted spell accepts `@softenemy` is unverified in game. The

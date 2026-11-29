@@ -47,40 +47,22 @@ selects the step-1 body; step 2 is identical in both modes.
 starts targeting. `/cpsmart castmode soft|aim` persists the choice in `CPEQDB`;
 re-stamping happens out of combat only.
 
-## Why PAD4 replaces the old ALT-PAD4
+## Bindings: the addon writes none (0.9.0)
 
-Y alone is `EXTRAACTIONBUTTON1` in the default ConsolePort layout, so binding the
-smart button to Y means the extra action must stay reachable from the same
-press. The old build used `ALT-PAD4` (RB+Y), which left plain Y untouched and
-required a chord. The rename moves the override to plain `PAD4`; install calls
-`ClearOverrideBindings` on our own button so the previous `ALT-PAD4` override is
-dropped, and `/cpeq bind off` releases our override so the game's native Y
-binding returns.
+0.8.0 wrote `PAD4` bindings (`SetBindingClick`/`SetBinding`/`SaveBindings`) and
+used `ClearOverrideBindings`/`SetOverrideBindingClick`. ConsolePort also
+rewrites gamepad bindings, and the in-game binding set was reset on a
+force-close. 0.9.0 removes every binding write:
 
-## Binding reliability: re-apply, single click, diagnostics
-
-ConsolePort owns the gamepad binding layer: `Controller/Layers.lua` re-creates
-its action bindings with `SetOverrideBindingClick(proxy, false, chord..button,
-proxy:GetName())`, and `Controller/Input.lua` watches the `SetOverrideBinding*`
-family with `hooksecurefunc`. Either path can overwrite or reset our override
-right after we set it, so a one-shot `SetOverrideBindingClick` at load is not
-enough.
-
-- Both setters are hooked. A hook hit schedules exactly one `C_Timer.After(0)`
-  re-apply. A re-entry flag suppresses the hook while our own setter runs, so the
-  hook and the re-apply cannot ping-pong.
-- The same re-apply runs on `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`,
-  `ZONE_CHANGED*` and `ADDON_LOADED(ConsolePort)`. In combat it only sets
-  `pending`.
-- The button registers `LeftButtonUp` only. `AnyUp` (or Down+Up) can produce a
-  double click or none depending on the input path.
-- The button stays shown and enabled. A hidden protected button is not a reliable
-  override click target, so hiding it (e.g. `SetAlpha(0)` + `Hide()`) is not an
-  option; there is no texture, so being shown has no visual cost.
-- `/cpsmart bind` reads `GetBindingAction('PAD4')` and checks whether the result
-  contains our button name (`match=yes|no|unknown`). `match=no` means another
-  addon owns the key. `pad4|alt|off` lets the user cross-check with `ALT-PAD4`
-  without editing any external binding, and `off` restores the native binding.
+- `db.bindMode` is always `off`; a stale `bind`/`alt` is normalized and
+  `db.prevPad4` is deleted on load.
+- The button `CPEQButton` remains. The player sets Y (PAD4) — or any key — in
+  the game's Keybindings to `/click CPEQButton`.
+- No re-apply hook, no `C_Timer` re-apply and no binding event path exists.
+- `/cpsmart bind` is read-only: `GetBindingAction('PAD4')`,
+  `GetBindingAction('ALT-PAD4')`, `bindMode`, button name. Arguments are ignored.
+- `match=yes|no|unknown` is a text check of the PAD4 action. `match=no` means
+  the key does something else; the player can rebind it in game.
 
 The in-game cause of the 0.5.0 "Y does nothing" report is not confirmed; these
 changes deliberately cover both the overwritten and the never-registered cases
