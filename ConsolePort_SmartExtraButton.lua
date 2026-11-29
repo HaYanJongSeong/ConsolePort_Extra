@@ -126,7 +126,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.10.1'
+M.Version = '0.10.2'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -576,6 +576,12 @@ end
 local eqbLoaded = false
 
 -- Scan the quest log ourself when ExtraQuestButton is absent/disabled.
+-- 12.1.x splits this across two APIs (verified in game):
+--   count : C_QuestLog.GetNumQuestLogEntries()   -- present
+--   item  : GetQuestLogSpecialItemInfo(logIndex)  -- GLOBAL, takes a log index
+-- The count API exists only under C_QuestLog and the item API exists only as the
+-- global; the global GetNumQuestLogEntries was removed in 9.0.1 and the
+-- complementary item form was never shipped, so neither complement is probed.
 -- GetQuestLogSpecialItemInfo takes a LOG INDEX, never a questID. Follow
 -- ExtraQuestButton's getValidQuestItem pattern: questID -> GetLogIndexForQuestID
 -- -> GetQuestLogSpecialItemInfo(index). GetInfo may hand back questLogIndex
@@ -584,6 +590,25 @@ local eqbLoaded = false
 -- quests are NOT filtered out: if the API still returns an item link we use it
 -- (no EQB noCompleteItems/completeItems correction here). Collect every readable
 -- return first, then prefer an item link string over a bare number.
+
+-- Quest log size comes only from C_QuestLog; the 9.0.1-removed global
+-- GetNumQuestLogEntries is never read.
+local function questLogCount()
+	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	if not C_QuestLog or type(C_QuestLog.GetNumQuestLogEntries) ~= 'function' then
+		return nil
+	end
+	local num = safeCall(C_QuestLog.GetNumQuestLogEntries)
+	if type(num) ~= 'number' or num <= 0 then return nil end
+	return num
+end
+
+-- Quest special item by LOG INDEX through the global function, which is the
+-- only form 12.1.x ships. An absent API simply yields no item.
+local function questSpecialItem(logIndex)
+	return safeCall(rawget(_G, 'GetQuestLogSpecialItemInfo'), logIndex)
+end
+
 local function itemFromQuestLog()
 	local values = {}
 	local function collect(...)
@@ -599,9 +624,8 @@ local function itemFromQuestLog()
 	end
 
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
-	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function'
-		and type(C_QuestLog.GetQuestLogSpecialItemInfo) == 'function' then
-		local num = safeCall(C_QuestLog.GetNumQuestLogEntries)
+	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function' then
+		local num = questLogCount()
 		if type(num) == 'number' and num > 0 then
 			for i = 1, num do
 				local info
@@ -635,17 +659,7 @@ local function itemFromQuestLog()
 				if not validIndex(logIndex) then logIndex = i end
 
 				-- Index-based call (completed quests included when itemLink exists).
-				collect(safeCall(C_QuestLog.GetQuestLogSpecialItemInfo, logIndex))
-			end
-		end
-	end
-
-	if type(GetNumQuestLogEntries) == 'function'
-		and type(GetQuestLogSpecialItemInfo) == 'function' then
-		local num = safeCall(GetNumQuestLogEntries)
-		if type(num) == 'number' and num > 0 then
-			for i = 1, num do
-				collect(safeCall(GetQuestLogSpecialItemInfo, i))
+				collect(questSpecialItem(logIndex))
 			end
 		end
 	end
@@ -722,8 +736,9 @@ local function addCandidate(list, seen, kind, id, meta)
 	list[#list + 1] = { kind = kind, id = n, key = key, meta = meta or {} }
 end
 
--- GetQuestLogSpecialItemInfo takes a LOG INDEX, never a questID. Collect all
--- readable returns first so a secret value can never reach tostring().
+-- GetQuestLogSpecialItemInfo is a GLOBAL API on 12.1.x and takes a LOG INDEX,
+-- never a questID. Collect all readable returns first so a secret value can
+-- never reach tostring().
 local function itemIdFromQuestInfo(index)
 	local values = {}
 	local function collect(...)
@@ -733,9 +748,7 @@ local function itemIdFromQuestInfo(index)
 			if readable(v) then values[#values + 1] = v end
 		end
 	end
-	local C_QuestLog = rawget(_G, 'C_QuestLog')
-	collect(safeCall(C_QuestLog and C_QuestLog.GetQuestLogSpecialItemInfo, index))
-	collect(safeCall(GetQuestLogSpecialItemInfo, index))
+	collect(questSpecialItem(index))
 	for _, v in ipairs(values) do
 		if type(v) == 'string' then
 			local id = v:match('item:(%d+)')
@@ -768,9 +781,9 @@ local function collectCandidates()
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
 
-	-- 1. Full quest log. GetInfo may hand back questLogIndex directly.
-	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function'
-		and type(C_QuestLog.GetQuestLogSpecialItemInfo) == 'function' then
+	-- 1. Full quest log: count from C_QuestLog, item from the GLOBAL
+	-- GetQuestLogSpecialItemInfo(logIndex). GetInfo may hand back questLogIndex.
+	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function' then
 		local num = isPositiveInt(safeCall(C_QuestLog.GetNumQuestLogEntries))
 		if num then
 			for i = 1, num do
@@ -787,20 +800,6 @@ local function collectCandidates()
 				if itemID and usableItem(itemID) then
 					addCandidate(list, seen, 'item', itemID,
 						{ questID = questID, source = 'questlog' })
-				end
-			end
-		end
-	end
-
-	-- Classic/global signature (index based, kept for older clients).
-	if type(GetNumQuestLogEntries) == 'function'
-		and type(GetQuestLogSpecialItemInfo) == 'function' then
-		local num = isPositiveInt(safeCall(GetNumQuestLogEntries))
-		if num then
-			for i = 1, num do
-				local itemID = itemIdFromQuestInfo(i)
-				if itemID and usableItem(itemID) then
-					addCandidate(list, seen, 'item', itemID, { source = 'questlog' })
 				end
 			end
 		end

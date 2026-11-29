@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 - 2026-11-29 (12.1.x 퀘스트 아이템 API 분리)
+
+- 퀘스트 아이템 해석을 12.1.x 실측 API로 통일했다: 개수는 `C_QuestLog.GetNumQuestLogEntries()`, 아이템은 글로벌 `GetQuestLogSpecialItemInfo(로그 인덱스)`만 쓰며, 항상 거짓이던 `C_QuestLog.GetQuestLogSpecialItemInfo`·전역 `GetNumQuestLogEntries` 조건을 `itemFromQuestLog()`·`collectCandidates()`·`itemIdFromQuestInfo()`에서 제거했다.
+
 ## 0.10.1 - 2026-11-29 (버전 필드 노출)
 
 - `_G.CPEQ.Version`(=`M.Version`)를 코드 버전으로 노출하고 `/cpsmart status` 첫 줄에 `version=` 을 출력한다. toc `## Version`과 코드 버전의 일치를 테스트로 검증.

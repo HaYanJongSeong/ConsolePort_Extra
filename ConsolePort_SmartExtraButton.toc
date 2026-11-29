@@ -1,6 +1,6 @@
 ## Interface: 120105, 120107, 16001
 ## Title: ConsolePort_SmartExtraButton
-## Version: 0.10.1
+## Version: 0.10.2
 ## Notes: Smart secure button CPEQButton plus a quest item / assigned AoE spell; with no cast (or extra=on) the button itself runs the native extra action (protected type=action, since macro /click chaining is blocked in 11.0.2+). This addon writes NO key bindings: the global macros CPEQ_Y (/click CPEQButton) and CPEQ_Clear (/cleartarget) are auto-created only when absent, and you assign them to Y (PAD4), B (PAD2) or any slot in the game's own UI. /cpsmart status shows macro creation status; /cpsmart macros is read-only. Press 1 soft-casts at the manual hostile target, else the soft target, else aiming mode (/cpsmart castmode soft|aim). Press 2 casts/uses at the crosshair. Shares the crosshair owned by ConsolePort_SoftTip when that addon is installed.
 ## SavedVariablesPerCharacter: CPEQDB
 ## RequiredDeps: ConsolePort

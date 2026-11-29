@@ -537,15 +537,16 @@ local function loadMod(opts)
 					isComplete = (qm.complete and qm.complete[i]) or false,
 				}
 			end,
-			-- Retail API takes a LOG INDEX, never a questID.
-			GetQuestLogSpecialItemInfo = function(index)
-				T.questCalls.modernInfo = (T.questCalls.modernInfo or 0) + 1
-				T.questCalls.modernIndexes[#T.questCalls.modernIndexes + 1] = index
-				local ret = qm.items and qm.items[questIDAt(index)]
-				if type(ret) == 'table' then return unpackFn(ret) end
-				return ret
-			end,
 		}
+		-- 12.1.x verified shape: the item call is a GLOBAL taking a LOG INDEX,
+		-- and C_QuestLog carries no member of that name (never stubbed here).
+		G.GetQuestLogSpecialItemInfo = function(index)
+			T.questCalls.modernInfo = (T.questCalls.modernInfo or 0) + 1
+			T.questCalls.modernIndexes[#T.questCalls.modernIndexes + 1] = index
+			local ret = qm.items and qm.items[questIDAt(index)]
+			if type(ret) == 'table' then return unpackFn(ret) end
+			return ret
+		end
 		if not qm.noLogIndexForQuestID then
 			function G.C_QuestLog.GetLogIndexForQuestID(questID)
 				T.questCalls.logIndexCalls = (T.questCalls.logIndexCalls or 0) + 1
@@ -575,10 +576,14 @@ local function loadMod(opts)
 	end
 	if opts.questClassic then
 		local qc = opts.questClassic
-		G.GetNumQuestLogEntries = function()
-			T.questCalls.classicNum = (T.questCalls.classicNum or 0) + 1
-			return qc.count or #(qc.entries or {})
-		end
+		-- 12.1.x: the count lives under C_QuestLog (the global was removed in
+		-- 9.0.1) while the item call stays the global one, keyed by log index.
+		G.C_QuestLog = {
+			GetNumQuestLogEntries = function()
+				T.questCalls.classicNum = (T.questCalls.classicNum or 0) + 1
+				return qc.count or #(qc.entries or {})
+			end,
+		}
 		G.GetQuestLogSpecialItemInfo = function(index)
 			T.questCalls.classicInfo = (T.questCalls.classicInfo or 0) + 1
 			local ret = qc.entries and qc.entries[index]
@@ -1137,6 +1142,55 @@ do
 	})
 	check(T5.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:555555'),
 		'P2: index-based path kept when no conversion API exists')
+end
+
+-- P3: 12.1.x regression -- the item call is ONLY the global function ----------
+-- C_QuestLog has no GetQuestLogSpecialItemInfo member, the count still comes
+-- from C_QuestLog.GetNumQuestLogEntries, and GetQuestLogSpecialItemInfo is
+-- reached through the global with a converted LOG INDEX.
+do
+	local T = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 2,
+			ids = { 6001, 6002 },
+			-- Slot 2 resolves to log index 7, where quest 6002 really lives.
+			logIndexes = { [2] = 7 },
+			questAt = { [1] = 6001, [7] = 6002 },
+			items = { [6002] = { '|Hitem:765432:0:0|h[GlobalOnly]|h' } },
+		},
+	})
+	check(G.C_QuestLog ~= nil and G.C_QuestLog.GetQuestLogSpecialItemInfo == nil,
+		'P3: C_QuestLog carries no GetQuestLogSpecialItemInfo (12.1.x)')
+	check(type(G.GetQuestLogSpecialItemInfo) == 'function',
+		'P3: the item API exists only as the global function')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:765432'),
+		'P3: item resolved through the global GetQuestLogSpecialItemInfo')
+	check(T.questCalls.modernIndexes[#T.questCalls.modernIndexes] == 7,
+		'P3: the global call received the converted log index, not slot 2')
+	check((T.questCalls.modernNum or 0) >= 1,
+		'P3: count still comes from C_QuestLog.GetNumQuestLogEntries')
+
+	-- Candidate discovery uses the same global-only shape.
+	local T2, M2 = loadMod({
+		noEqb = true,
+		dbSeed = { extra = 'off' },
+		questModern = {
+			ids = { 6002 },
+			indexById = { [6002] = 1 },
+			items = { [6002] = { '|Hitem:765432:0:0|h[GlobalOnly]|h' } },
+		},
+	})
+	local c2
+	for _, c in ipairs(M2.GetCandidates()) do
+		if c.key == 'item:765432' then c2 = c end
+	end
+	check(c2 ~= nil and c2.meta.source == 'questlog',
+		'P3: candidate scan resolves the item through the global too')
+	check(T2.questCalls.modernIndexes[#T2.questCalls.modernIndexes] == 1,
+		'P3: candidate scan called the global with a log index')
+	check(G.C_QuestLog.GetQuestLogSpecialItemInfo == nil,
+		'P3: still no C_QuestLog item member after a second scenario')
 end
 
 -- Q: classic globals signature (item link string and bare numeric return) ----
@@ -2287,7 +2341,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.10.1', 'AC: version is 0.10.1')
+	check(M.Version == '0.10.2', 'AC: version is 0.10.2')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3043,7 +3097,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.10.1', 'Y: code version is 0.10.1')
+	check(M.Version == '0.10.2', 'Y: code version is 0.10.2')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
