@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.1 - 2026-11-29 (이벤트 등록 가드 + TOC Interface 통일)
+
+- 모든 `RegisterEvent` 호출(20건)을 `RegisterEventSafe`로 교체했다. 헬퍼
+  (`Secret` / `EventValid` / `RegisterEventSafe`)는 **로컬 함수**로,
+  ConsolePort_SoftTip의 `C_EventUtils.IsEventValid` +
+  `pcall(frame.RegisterEvent, ...)` 패턴을 그대로 복사했다(공용 모듈화 없음).
+  등록 중 `IsEventValid`가 false를 반환하거나 `RegisterEvent`가 pcall로
+  실패하면 **그 이벤트만 조용히 건너뛴다**.
+- 왜 필요한가: 등록 루프는 **파일 스코프**에서 돈다(자기 `ADDON_LOADED`
+  핸들러 안이 아니다 — 그 핸들러는 파일 스코프 이후에만 실행되므로 그 안에서는
+  등록할 수 없다, 기존 상태 유지 + 주석 명시). 따라서 여기서 throw 가 나면
+  파일 스코프가 끊겨 `initOnce()`(버튼/아이콘/후보 스캔) 전체가 건너뛴다.
+  가드가 이 위험을 없앴다.
+- 건너뛴 개수는 `/cpsmart status`의 `eventsSkipped=<n>` 한 줄로 노출된다.
+- TOC `## Interface`는 세 애드온 공통 `120105, 120107, 16001`로 통일.
+- Tests: 이벤트 가드 회귀 2 시나리오(AI1: `IsEventValid` false, AI2:
+  `RegisterEvent` throw) 추가 — `passed=677 failed=0 scenarios=136`
+  (0.11.0의 666/134).
+
 ## 0.11.0 - 2026-11-29 (Y(PAD4) 보안 스니펫 + state driver — ExtraQuestButton 패턴 차용)
 
 p3lim의 **ExtraQuestButton**이 검증한 3가지 패턴을 그대로 가져와 Y(PAD4) 문제를

@@ -52,6 +52,8 @@ local GLOBALS_TO_CLEAR = {
 	-- 0.10.0 auto-candidate read-only host APIs.
 	'C_ZoneAbility', 'C_ActionBar',
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
+	-- 0.11.1 event registration guard (C_EventUtils.IsEventValid).
+	'C_EventUtils',
 	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
 	'ConsolePortForeverModCrosshairFrame',
 	'CPEQCrosshairFrame', 'CPEQIconOverlay',
@@ -107,6 +109,12 @@ end
 local function loadMod(opts)
 	opts = opts or {}
 	for _, k in ipairs(GLOBALS_TO_CLEAR) do G[k] = nil end
+	-- 0.11.1: the registration guard consults C_EventUtils.IsEventValid.
+	if opts.invalidEvents then
+		G.C_EventUtils = {
+			IsEventValid = function(e) return opts.invalidEvents[e] ~= true end,
+		}
+	end
 	-- opts.legacyDB / opts.dbSeed are NOT installed here: they stand for the
 	-- SavedVariables files, which the client loads AFTER this addon's file
 	-- scope ran. See the loader step at the end of loadMod.
@@ -287,7 +295,12 @@ local function loadMod(opts)
 			attrs = {}, _events = {}, _scripts = {}, clicks = nil,
 			textures = {}, animGroups = {}, points = {}, _shown = true,
 		}
-		function fr:RegisterEvent(e) self._events[e] = true; T.events[e] = true end
+		function fr:RegisterEvent(e)
+			if opts.eventThrow and opts.eventThrow[e] then
+				error('RegisterEvent rejected ' .. tostring(e))
+			end
+			self._events[e] = true; T.events[e] = true
+		end
 		function fr:SetScript(k, fn) self._scripts[k] = fn; T.scripts[k] = fn end
 		function fr:RegisterForClicks(...) self.clicks = { ... } end
 		function fr:SetAttribute(k, v)
@@ -2533,7 +2546,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.0', 'AC: version is 0.11.0')
+	check(M.Version == '0.11.1', 'AC: version is 0.11.1')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3289,7 +3302,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.0', 'Y: code version is 0.11.0')
+	check(M.Version == '0.11.1', 'Y: code version is 0.11.1')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3310,6 +3323,47 @@ do
 	local firstLine = s:match('^[^\n]*') or ''
 	check(firstLine:find('version=' .. tostring(M.Version), 1, true) ~= nil,
 		'Y: /cpsmart status first line carries version=' .. tostring(M.Version))
+end
+
+-- AI: 0.11.1 -- event registration guard -----------------------------------
+-- An event this client does not know (or refuses to register) must cost
+-- exactly that event: the rest of the list registers and file scope completes,
+-- so the ADDON_LOADED handler -- and with it initOnce() -- still runs.
+do
+	-- AI1: C_EventUtils.IsEventValid returns false for one event.
+	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
+	check(M ~= nil and M.Version == '0.11.1',
+		'AI1: file scope completed despite a rejected event (version 0.11.1)')
+	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
+		'AI1: the event IsEventValid rejects is not registered')
+	local registered = 0
+	for _ in pairs(T.events) do registered = registered + 1 end
+	check(registered == 19,
+		'AI1: the other 19 events are registered (got ' .. tostring(registered) .. ')')
+	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
+		and T.events.PLAYER_SOFT_INTERACT_CHANGED == true,
+		'AI1: ADDON_LOADED, first and last events still registered')
+	check(M.GetButton() ~= nil,
+		'AI1: initOnce() ran from ADDON_LOADED (button exists)')
+	G.SlashCmdList.CPSMART('status')
+	check((T.prints[#T.prints] or ''):find('eventsSkipped=1', 1, true) ~= nil,
+		'AI1: /cpsmart status exposes eventsSkipped=1')
+
+	-- AI2: RegisterEvent itself throws for one event (pcall failure).
+	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
+	check(M2 ~= nil and M2.Version == '0.11.1',
+		'AI2: file scope completed despite a throwing RegisterEvent')
+	check(T2.events.UPDATE_BINDINGS == nil,
+		'AI2: the event RegisterEvent throws on is not registered')
+	local registered2 = 0
+	for _ in pairs(T2.events) do registered2 = registered2 + 1 end
+	check(registered2 == 19,
+		'AI2: the other 19 events are registered (got ' .. tostring(registered2) .. ')')
+	check(T2.events.ADDON_LOADED == true and M2.GetButton() ~= nil,
+		'AI2: initOnce() still ran from ADDON_LOADED')
+	G.SlashCmdList.CPSMART('status')
+	check((T2.prints[#T2.prints] or ''):find('eventsSkipped=1', 1, true) ~= nil,
+		'AI2: /cpsmart status exposes eventsSkipped=1')
 end
 
 local totalForbidden = 0

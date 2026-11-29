@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.0'
+M.Version = '0.11.1'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -181,6 +181,10 @@ local bindingStamp = 0 -- change trigger for the '_onattributechanged' re-run
 local currentItem = nil
 local currentSource = 'fallback'
 local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
+-- 0.11.1: events the registration guard had to skip. Counted by
+-- RegisterEventSafe() (declared next to ensureEvents() below) and reported
+-- as `eventsSkipped=<n>` on one line of /cpsmart status.
+local eventsSkipped = 0
 
 -- Native extra-action slot. READ-ONLY resolution, never writes anything:
 -- ExtraActionButton1.action -> CPAPI.ExtraActionButtonID -> 217. 0.9.4 removed
@@ -2126,7 +2130,8 @@ local function slash(msg)
 			.. ' driver=' .. tostring(lastDriver or 'none')
 			.. ' handler=' .. (lastSnippet and 'on' or 'off')
 			.. '\nCPEQ_Y=' .. macroStatusText('CPEQ_Y')
-			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear'))
+			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear')
+			.. '\nCPEQ events: eventsSkipped=' .. tostring(eventsSkipped))
 	elseif cmd == 'macros' then
 		-- READ-ONLY: current macro name / icon / first body line. Never edits.
 		for _, line in ipairs(macroSummary()) do say(line) end
@@ -2258,34 +2263,81 @@ local function initOnce()
 	refreshIcon()
 end
 
+-- 0.11.1 -- EVENT REGISTRATION GUARD ---------------------------------------
+-- Same pattern as ConsolePort_SoftTip's EventValid/RegisterEventSafe, copied
+-- into this file on purpose (these addons share no module).
+--
+-- Registration runs at FILE SCOPE, not inside our own ADDON_LOADED: a handler
+-- can only ever fire for events registered before the client fires them, and
+-- ADDON_LOADED fires right after this file's scope. A throw here would
+-- therefore abort file scope -- the event list would stop mid-way and
+-- initOnce() (button, icon, candidate scan) would never run. One event name
+-- this client does not know must cost exactly that one event.
+
+-- A "secret" (restricted) value cannot be compared; treat it as unknown and
+-- let RegisterEvent itself decide.
+local function Secret(value)
+	local isSecret = rawget(_G, 'issecretvalue')
+	if type(isSecret) ~= 'function' then return false end
+	local ok, secret = pcall(isSecret, value)
+	return ok and secret == true
+end
+
+local function EventValid(event)
+	local ok, api = pcall(function()
+		return C_EventUtils and C_EventUtils.IsEventValid
+	end)
+	if not ok or not api then return true end
+	local ok2, valid = pcall(api, event)
+	if not ok2 or valid == nil then return true end
+	if Secret(valid) then return true end
+	return valid ~= false
+end
+
+-- Returns false and bumps eventsSkipped instead of throwing. The pcall covers
+-- the method lookup too, so even a frame without RegisterEvent cannot throw
+-- from file scope.
+local function RegisterEventSafe(f, event)
+	if not EventValid(event) then
+		eventsSkipped = eventsSkipped + 1
+		return false
+	end
+	local ok = pcall(function() return f.RegisterEvent(f, event) end)
+	if not ok then
+		eventsSkipped = eventsSkipped + 1
+		return false
+	end
+	return true
+end
+
 local function ensureEvents()
 	if events then return events end
 	events = CreateFrame('Frame', 'CPEQEvents')
-	events:RegisterEvent('PLAYER_LOGIN')
-	events:RegisterEvent('QUEST_LOG_UPDATE')
-	events:RegisterEvent('QUEST_ACCEPTED')
-	events:RegisterEvent('QUEST_TURNED_IN')
-	events:RegisterEvent('ADDON_LOADED')
-	events:RegisterEvent('ZONE_CHANGED')
-	events:RegisterEvent('PLAYER_REGEN_ENABLED')
-	events:RegisterEvent('ACTIONBAR_UPDATE_STATE')
-	events:RegisterEvent('SPELLS_CHANGED')
-	events:RegisterEvent('PLAYER_ENTERING_WORLD')
+	RegisterEventSafe(events, 'PLAYER_LOGIN')
+	RegisterEventSafe(events, 'QUEST_LOG_UPDATE')
+	RegisterEventSafe(events, 'QUEST_ACCEPTED')
+	RegisterEventSafe(events, 'QUEST_TURNED_IN')
+	RegisterEventSafe(events, 'ADDON_LOADED')
+	RegisterEventSafe(events, 'ZONE_CHANGED')
+	RegisterEventSafe(events, 'PLAYER_REGEN_ENABLED')
+	RegisterEventSafe(events, 'ACTIONBAR_UPDATE_STATE')
+	RegisterEventSafe(events, 'SPELLS_CHANGED')
+	RegisterEventSafe(events, 'PLAYER_ENTERING_WORLD')
 	-- 0.10.0 auto-candidate refresh. QUEST_LOG_UPDATE is kept (it was already
 	-- here) but the watch/spell/action/bag paths below are the precise ones;
 	-- every one of them only re-reads read-only client APIs.
-	events:RegisterEvent('QUEST_WATCH_LIST_CHANGED')
-	events:RegisterEvent('QUEST_WATCH_UPDATE')
-	events:RegisterEvent('QUEST_DATA_LOAD_RESULT')
-	events:RegisterEvent('UNIT_QUEST_LOG_CHANGED')
-	events:RegisterEvent('ACTIONBAR_SLOT_CHANGED')
-	events:RegisterEvent('BAG_UPDATE_DELAYED')
-	events:RegisterEvent('UPDATE_BINDINGS')
-	events:RegisterEvent('UPDATE_EXTRA_ACTIONBAR')
+	RegisterEventSafe(events, 'QUEST_WATCH_LIST_CHANGED')
+	RegisterEventSafe(events, 'QUEST_WATCH_UPDATE')
+	RegisterEventSafe(events, 'QUEST_DATA_LOAD_RESULT')
+	RegisterEventSafe(events, 'UNIT_QUEST_LOG_CHANGED')
+	RegisterEventSafe(events, 'ACTIONBAR_SLOT_CHANGED')
+	RegisterEventSafe(events, 'BAG_UPDATE_DELAYED')
+	RegisterEventSafe(events, 'UPDATE_BINDINGS')
+	RegisterEventSafe(events, 'UPDATE_EXTRA_ACTIONBAR')
 	-- Soft-target events for the merged crosshair. Reused on OUR event frame;
 	-- no second (unnamed) event frame is created for the crosshair.
-	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
-	events:RegisterEvent('PLAYER_SOFT_INTERACT_CHANGED')
+	RegisterEventSafe(events, 'PLAYER_SOFT_ENEMY_CHANGED')
+	RegisterEventSafe(events, 'PLAYER_SOFT_INTERACT_CHANGED')
 	local function handleEvent(_, event, arg1)
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
@@ -2379,6 +2431,10 @@ end
 -- The event frame is the only thing that has to exist before our own
 -- ADDON_LOADED fires; initOnce() (see above) does the db-reading work from
 -- that handler, once the client has loaded the SavedVariables.
+-- KEPT AT FILE SCOPE, deliberately NOT inside the ADDON_LOADED handler: the
+-- handler cannot run before this file has registered ADDON_LOADED. Every
+-- registration goes through RegisterEventSafe() (0.11.1) precisely because
+-- a throw here would abort file scope and initOnce() would never be reached.
 ensureEvents()
 
 M.PRE = PRE
