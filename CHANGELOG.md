@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.1 - 2026-11-29 (automatic read-only diagnostic snapshot)
+
+- New `CPEQDB.diag` snapshot, refreshed on `PLAYER_ENTERING_WORLD`,
+  `PLAYER_REGEN_ENABLED`, `PLAYER_TARGET_CHANGED`,
+  `PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`, on every macro
+  rewrite, and by a 30 s poll. It stores only the latest values (no history).
+- Fields: `version, at, castmode, anchor, anchorSource, step, mode, macro1,
+  macro2, item, spell, bindingAction, bindingMatch, bindingKeyAlt, target,
+  targetHostile, softenemy, softinteract, mouseover, crosshairOwner,
+  softTipFound, reapplies, lastReapply`.
+- `CPEQDB.diag.errors` keeps the last 5 `{at, msg}` entries from pcall-guarded
+  client reads and event dispatch; the global error handler is not replaced.
+- New read-only `/cpsmart dump` prints a <=10 line summary of the snapshot.
+- The snapshot is written to
+  `WTF/Account/<id>/SavedVariables/ConsolePort_SmartExtraButton.lua` and never
+  changes the target, bindings, macros, CVars or ConsolePort settings.
+
 ## 0.6.0 - 2026-11-29 (press-1 cast mode: soft / aim)
 
 - New `/cpsmart castmode soft|aim`, persisted as `CPEQDB.castmode`, default

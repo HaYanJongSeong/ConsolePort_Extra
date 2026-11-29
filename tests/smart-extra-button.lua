@@ -2075,7 +2075,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.6.0', 'AC: version is 0.6.0')
+	check(M.Version == '0.6.1', 'AC: version is 0.6.1')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2189,6 +2189,149 @@ do
 		'AD: status reports target hostile=yes')
 	check(s:find('softenemy exists=yes', 1, true) ~= nil,
 		'AD: status reports softenemy exists=yes')
+end
+
+
+-- AE: CPEQDB.diag snapshot fields (read-only) --------------------------------
+do
+	local opts = { eqbItem = 'item:12345', units = {
+		target = { exists = true, hostile = true },
+		softenemy = { exists = true },
+		softinteract = { exists = true },
+		mouseover = { exists = true },
+	} }
+	local T, M = loadMod(opts)
+	local d = M.GetDB().diag
+	check(type(d) == 'table', 'AE: CPEQDB.diag exists after load')
+	check(d.version == '0.6.1', 'AE: diag.version is the addon version')
+	check(type(d.at) == 'number', 'AE: diag.at is a number')
+	check(d.castmode == 'soft', 'AE: diag.castmode=soft')
+	check(d.mode == 'item', 'AE: diag.mode=item')
+	check(d.anchor == 'cursor' and d.anchorSource == 'default',
+		'AE: diag.anchor=cursor anchorSource=default on a fresh save')
+	check(d.step == 1, 'AE: diag.step=1')
+	check(d.macro1 == T.button.attrs.macroItem1
+		and d.macro1 == EXTRA_AUTO .. useSoft('item:12345'),
+		'AE: diag.macro1 is the full press-1 item macro')
+	check(d.macro2 == T.button.attrs.macroItem2
+		and d.macro2 == '/stopspelltarget\n/use [@cursor] item:12345',
+		'AE: diag.macro2 is the full press-2 item macro')
+	check(d.item == 'item:12345', 'AE: diag.item records the resolved item')
+	check(d.spell == nil, 'AE: diag.spell is empty in item mode')
+	check(d.bindingAction == 'CLICK CPEQButton', 'AE: diag.bindingAction reads PAD4')
+	check(d.bindingMatch == true, 'AE: diag.bindingMatch=true for our button')
+	check(d.bindingKeyAlt == 'CLICK CPEQButton',
+		'AE: diag.bindingKeyAlt reads ALT-PAD4')
+	check(d.target == true and d.targetHostile == true,
+		'AE: diag.target/targetHostile read UnitExists/UnitCanAttack')
+	check(d.softenemy == true and d.softinteract == true and d.mouseover == true,
+		'AE: diag reads soft targets and mouseover')
+	check(d.crosshairOwner == 'own' and d.softTipFound == false,
+		'AE: diag.crosshairOwner=own, softTipFound=false without SoftTip')
+	check(d.reapplies == 0 and d.lastReapply == 0,
+		'AE: diag binding counters start at 0')
+	check(type(d.errors) == 'table' and #d.errors == 0,
+		'AE: diag.errors starts empty')
+end
+
+-- AF: snapshot refresh points (events, macro rewrite, 30 s polling) ----------
+do
+	local opts = { eqbItem = 'item:12345' }
+	local T, M = loadMod(opts)
+	local db = M.GetDB()
+	local d = db.diag
+	check(d.target == false, 'AF: initial target is absent')
+
+	-- PLAYER_ENTERING_WORLD
+	opts.units = { target = { exists = true, hostile = true } }
+	T.fireEvent('PLAYER_ENTERING_WORLD')
+	check(d.target == true and d.targetHostile == true,
+		'AF: PLAYER_ENTERING_WORLD refreshes the snapshot')
+
+	-- PLAYER_TARGET_CHANGED: clear it, event must re-read
+	opts.units = {}
+	T.fireEvent('PLAYER_TARGET_CHANGED')
+	check(d.target == false, 'AF: PLAYER_TARGET_CHANGED refreshes the snapshot')
+
+	-- PLAYER_SOFT_ENEMY_CHANGED / PLAYER_SOFT_INTERACT_CHANGED
+	opts.units = { softenemy = { exists = true } }
+	T.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
+	check(d.softenemy == true, 'AF: PLAYER_SOFT_ENEMY_CHANGED refreshes')
+	opts.units = { softinteract = { exists = true } }
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED')
+	check(d.softinteract == true, 'AF: PLAYER_SOFT_INTERACT_CHANGED refreshes')
+
+	-- PLAYER_REGEN_ENABLED
+	opts.units = { mouseover = { exists = true } }
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(d.mouseover == true, 'AF: PLAYER_REGEN_ENABLED refreshes')
+
+	-- macro rewrite: switching to spell mode restamps and refreshes
+	G.SlashCmdList.CPSMART('spell 12345')
+	check(d.mode == 'spell' and d.macro1 == T.button.attrs.macroSpell1
+		and d.spell == 'Fake AoE Spell',
+		'AF: the spell macro rewrite refreshes diag.macro1/mode/spell')
+
+	-- 30 s polling: under 30 s no change, crossing 30 s refreshes
+	T.now = 500
+	T.scripts.OnUpdate(nil, 10)
+	opts.units = { target = { exists = true, hostile = true } }
+	check(d.target == false, 'AF: OnUpdate under 30 s does not refresh')
+	T.scripts.OnUpdate(nil, 25)
+	check(d.target == true, 'AF: 30 s polling refreshes the snapshot')
+	check(d.at == 500, 'AF: polled snapshot carries the new timestamp')
+end
+
+-- AG: error capture (last 5) and read-only behaviour -------------------------
+do
+	local T, M = loadMod({ eqbItem = 'item:12345' })
+	local db = M.GetDB()
+	local before = {
+		cvars = T.setCVar, bindings = #T.bindings,
+		macro1 = T.button.attrs.macroItem1, step = T.button.attrs.step,
+	}
+	G.GetBindingAction = function() error('bind boom') end
+	for i = 1, 7 do M.RefreshDiag() end
+	local errs = db.diag.errors
+	check(type(errs) == 'table' and #errs == 5,
+		'AG: errors are capped at the last 5 entries')
+	local last = errs[#errs]
+	check(type(last) == 'table' and type(last.at) == 'number'
+		and type(last.msg) == 'string' and last.msg:find('bind boom', 1, true) ~= nil,
+		'AG: an error entry carries {at, msg} from the pcall failure')
+	check(db.diag.bindingAction == nil, 'AG: a failed read leaves bindingAction empty')
+	-- a throwing unit probe is captured by the event path without escaping
+	G.UnitExists = function() error('unit boom') end
+	local ok = pcall(T.fireEvent, 'PLAYER_TARGET_CHANGED')
+	check(ok, 'AG: event dispatch is pcall-guarded (error did not escape)')
+	check(#db.diag.errors == 5 and db.diag.errors[5].msg:find('unit boom', 1, true) ~= nil,
+		'AG: the event-path failure is recorded in diag.errors')
+	check(T.setCVar == before.cvars and #T.bindings == before.bindings
+		and T.button.attrs.macroItem1 == before.macro1
+		and T.button.attrs.step == before.step,
+		'AG: a snapshot never changes CVars, bindings or macros')
+end
+
+-- AH: /cpsmart dump prints a <=10 line summary -------------------------------
+do
+	local T, M = loadMod({ eqbItem = 'item:12345' })
+	G.SlashCmdList.CPSMART('dump')
+	local out = T.prints[#T.prints] or ''
+	local lines = 1
+	for _ in out:gmatch('\n') do lines = lines + 1 end
+	check(out:find('CPEQ dump:', 1, true) == 1, 'AH: dump prints a CPEQ dump header')
+	check(lines <= 10, 'AH: dump stays within 10 lines (got ' .. lines .. ')')
+	check(out:find('macro1=', 1, true) ~= nil and out:find('bind PAD4=', 1, true) ~= nil,
+		'AH: dump includes macro and binding fields')
+end
+
+-- AI: dump without a snapshot degrades cleanly -------------------------------
+do
+	local T, M = loadMod()
+	M.GetDB().diag = nil
+	G.SlashCmdList.CPSMART('dump')
+	check((T.prints[#T.prints] or ''):find('no diag snapshot', 1, true) ~= nil,
+		'AI: dump reports a missing snapshot instead of erroring')
 end
 
 

@@ -84,7 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.6.0'
+M.Version = '0.6.1'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -101,6 +101,10 @@ local sharedOwner = nil
 
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events
+-- Defined later (needs the rewrites and binding readers); called from the
+-- macro stampers and the event handlers below.
+local refreshDiag
+local recordError
 local wrapped, pending
 local currentItem = nil
 local currentSource = 'fallback'
@@ -189,7 +193,12 @@ end
 -- (db.anchorMigrated); after that '/cpeq anchor target' is kept as the user's
 -- explicit manual choice.
 local anchorWasMigrated = false
+-- Where the current anchor value came from, for the diagnostic snapshot:
+-- 'default' (fresh save), 'migrated' (old 'target' migrated on this load) or
+-- 'saved' (already present in CPEQDB).
+local anchorSource = 'saved'
 if db.anchor == nil then
+	anchorSource = 'default'
 	db.anchor = 'cursor'
 elseif db.anchor ~= 'cursor' and db.anchor ~= 'target' then
 	db.anchor = 'cursor'
@@ -198,8 +207,51 @@ if not db.anchorMigrated then
 	if db.anchor == 'target' then
 		db.anchor = 'cursor'
 		anchorWasMigrated = true
+		anchorSource = 'migrated'
 	end
 	db.anchorMigrated = true
+end
+
+-- Read-only diagnostic snapshot, persisted in CPEQDB.diag so it can be read
+-- from WTF/Account/<id>/SavedVariables/ConsolePort_SmartExtraButton.lua
+-- without typing any in-game command. Only the newest values are kept (no
+-- history array); errors keep at most the last 5 entries.
+if type(db.diag) ~= 'table' then db.diag = {} end
+if type(db.diag.errors) ~= 'table' then db.diag.errors = {} end
+local DIAG_MAX_ERRORS = 5
+
+local function epochSeconds()
+	local f = rawget(_G, 'time')
+	if type(f) ~= 'function' then return nil end
+	local ok, v = pcall(f)
+	if ok and type(v) == 'number' then return v end
+	return nil
+end
+
+recordError = function(msg)
+	local d = db.diag
+	if type(d) ~= 'table' then return end
+	local list = d.errors
+	if type(list) ~= 'table' then list = {}; d.errors = list end
+	local at = epochSeconds()
+	if at == nil then
+		local gt = rawget(_G, 'GetTime')
+		if type(gt) == 'function' then
+			local ok, v = pcall(gt)
+			if ok and type(v) == 'number' then at = v end
+		end
+	end
+	list[#list + 1] = { at = at, msg = tostring(msg) }
+	while #list > DIAG_MAX_ERRORS do table.remove(list, 1) end
+end
+
+-- pcall reader for the diagnostic snapshot: a failing client API must never
+-- abort the snapshot, and the failure is recorded in CPEQDB.diag.errors.
+local function tryRead(fn, ...)
+	if type(fn) ~= 'function' then return nil end
+	local ok, v = pcall(fn, ...)
+	if not ok then recordError(v); return nil end
+	return v
 end
 
 -- ExtraActionButton1 branch: 'auto' | 'on' | 'off'. Stored in OUR db only.
@@ -310,6 +362,7 @@ end
 local function stampSpell(id, name)
 	button:SetAttribute('macroSpell1', pressOneMacro('/cast', name))
 	button:SetAttribute('macroSpell2', secondCast('/cast', name))
+	if refreshDiag then refreshDiag() end
 end
 
 -- Read-only helpers for self-contained quest-item discovery. Nothing here
@@ -464,6 +517,7 @@ local function refreshItemMacro()
 		button:SetAttribute('hasSecondary', secondary ~= nil)
 		currentItem, currentSource = nil, 'fallback'
 	end
+	if refreshDiag then refreshDiag() end
 end
 
 --------------------------------------------------------------------------------
@@ -766,6 +820,56 @@ local function readBindingKey(action)
 	local ok, key = pcall(f, action)
 	if not ok or key == nil then return nil end
 	return tostring(key)
+end
+
+-- READ-ONLY diagnostic snapshot written to CPEQDB.diag. It records what the
+-- addon currently intends to do and what the client reports; it never changes
+-- the target, a binding, a macro, a CVar or a ConsolePort setting. Only the
+-- latest values are kept (no history array). Every client read is pcall
+-- guarded; a failure lands in CPEQDB.diag.errors (last 5) and never aborts the
+-- snapshot.
+refreshDiag = function()
+	local d = db.diag
+	if type(d) ~= 'table' then d = {}; db.diag = d end
+	if type(d.errors) ~= 'table' then d.errors = {} end
+	local mode = (db.mode == 'spell') and 'spell' or 'item'
+	local key1 = (mode == 'spell') and 'macroSpell1' or 'macroItem1'
+	local key2 = (mode == 'spell') and 'macroSpell2' or 'macroItem2'
+	local function attr(key)
+		if not button or type(button.GetAttribute) ~= 'function' then return nil end
+		local ok, v = pcall(button.GetAttribute, button, key)
+		if not ok then recordError(v); return nil end
+		return v
+	end
+	local action = tryRead(rawget(_G, 'GetBindingAction'), 'PAD4')
+	local altAction = tryRead(rawget(_G, 'GetBindingAction'), 'ALT-PAD4')
+	local at = epochSeconds()
+	if at == nil then at = nowSeconds() end
+	local sp = db.spell
+	d.version = M.Version
+	d.at = at
+	d.castmode = castModeName()
+	d.anchor = db.anchor
+	d.anchorSource = anchorSource
+	d.step = attr('step')
+	d.mode = mode
+	d.macro1 = attr(key1)
+	d.macro2 = attr(key2)
+	d.item = currentItem
+	d.spell = (type(sp) == 'table') and sp.name or nil
+	d.bindingAction = action
+	d.bindingMatch = (type(action) == 'string'
+		and action:find(BUTTON_NAME, 1, true) ~= nil) or false
+	d.bindingKeyAlt = altAction
+	d.target = tryRead(rawget(_G, 'UnitExists'), 'target')
+	d.targetHostile = tryRead(rawget(_G, 'UnitCanAttack'), 'player', 'target')
+	d.softenemy = tryRead(rawget(_G, 'UnitExists'), 'softenemy')
+	d.softinteract = tryRead(rawget(_G, 'UnitExists'), 'softinteract')
+	d.mouseover = tryRead(rawget(_G, 'UnitExists'), 'mouseover')
+	d.crosshairOwner = usingShared and 'shared(SoftTip)' or 'own'
+	d.softTipFound = (rawget(_G, 'CPSoftTip') ~= nil)
+	d.reapplies = reapplyCount
+	d.lastReapply = lastReapplyAt
 end
 
 local function bindingDiag()
@@ -1390,6 +1494,42 @@ local function slash(msg)
 		-- Diagnostic alias only: /cpeq cursor prints read-only diagnostics,
 		-- it does NOT set the anchor. Use /cpeq anchor cursor for that.
 		say(diag())
+	elseif cmd == 'dump' then
+		-- Compact read-only summary of CPEQDB.diag (max 10 lines).
+		local d = db.diag
+		if type(d) ~= 'table' or d.at == nil then
+			say('CPEQ dump: no diag snapshot yet')
+		else
+			local function oneLine(v)
+				if v == nil then return 'none' end
+				return tostring(v):gsub('\n', '|n')
+			end
+			local errs = d.errors or {}
+			local lastErr = errs[#errs]
+			local lines = {
+				('CPEQ dump: v=%s at=%s mode=%s castmode=%s step=%s anchor=%s(%s)'):format(
+					tostring(d.version), tostring(d.at), tostring(d.mode),
+					tostring(d.castmode), tostring(d.step), tostring(d.anchor),
+					tostring(d.anchorSource)),
+				'CPEQ dump: macro1=' .. oneLine(d.macro1),
+				'CPEQ dump: macro2=' .. oneLine(d.macro2),
+				('CPEQ dump: item=%s spell=%s'):format(
+					tostring(d.item), tostring(d.spell)),
+				('CPEQ dump: bind PAD4=%s match=%s alt=%s'):format(
+					tostring(d.bindingAction), tostring(d.bindingMatch),
+					tostring(d.bindingKeyAlt)),
+				('CPEQ dump: target=%s hostile=%s softenemy=%s softinteract=%s mouseover=%s'):format(
+					tostring(d.target), tostring(d.targetHostile),
+					tostring(d.softenemy), tostring(d.softinteract),
+					tostring(d.mouseover)),
+				('CPEQ dump: crosshair=%s softTip=%s reapplies=%s lastReapply=%s'):format(
+					tostring(d.crosshairOwner), tostring(d.softTipFound),
+					tostring(d.reapplies), tostring(d.lastReapply)),
+				('CPEQ dump: errors=%d last=%s'):format(
+					#errs, lastErr and tostring(lastErr.msg) or 'none'),
+			}
+			say(table.concat(lines, '\n'))
+		end
 	elseif cmd == 'cvars' then
 		-- Read-only report: current vs wanted values and whether this session
 		-- wrote them. Never calls SetCVar itself.
@@ -1405,7 +1545,7 @@ local function slash(msg)
 				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
 				wrote('CursorCenteredYPos')))
 	else
-		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
+		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | dump | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
 			.. ' bind [pad4|alt|off] |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
@@ -1429,12 +1569,18 @@ local function ensureEvents()
 	-- no second (unnamed) event frame is created for the crosshair.
 	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
 	events:RegisterEvent('PLAYER_SOFT_INTERACT_CHANGED')
-	events:SetScript('OnEvent', function(_, event, arg1)
+	events:RegisterEvent('PLAYER_TARGET_CHANGED')
+	local function handleEvent(_, event, arg1)
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
+			refreshDiag()
 			if db.xhair == false then return end
 			handleCrosshairReaction(event == 'PLAYER_SOFT_ENEMY_CHANGED'
 				and 'softenemy' or 'softinteract')
+			return
+		end
+		if event == 'PLAYER_TARGET_CHANGED' then
+			refreshDiag()
 			return
 		end
 		if event == 'ADDON_LOADED' then
@@ -1462,6 +1608,7 @@ local function ensureEvents()
 			or event == 'PLAYER_ENTERING_WORLD' then
 			if event == 'PLAYER_ENTERING_WORLD' then scheduleReapply() end
 			refreshIcon()
+			refreshDiag()
 			return
 		end
 		if event == 'PLAYER_REGEN_ENABLED' then
@@ -1474,6 +1621,7 @@ local function ensureEvents()
 			refreshIcon()
 			pending = false
 			scheduleReapply()
+			refreshDiag()
 			return
 		end
 		if event == 'PLAYER_LOGIN' then
@@ -1492,6 +1640,27 @@ local function ensureEvents()
 		end
 		refreshItemMacro()
 		refreshIcon()
+	end
+
+	-- Existing event dispatch is pcall-guarded (no global error handler is
+	-- replaced): a failure is recorded in CPEQDB.diag.errors and posted to chat
+	-- so it is visible without a taint trace.
+	events:SetScript('OnEvent', function(frame, event, arg1)
+		local ok, err = pcall(handleEvent, frame, event, arg1)
+		if not ok then
+			recordError('event ' .. tostring(event) .. ': ' .. tostring(err))
+			say('CPEQ: event ' .. tostring(event) .. ' failed: ' .. tostring(err))
+		end
+	end)
+	-- 30 s polling keeps the snapshot fresh when no watched event fires.
+	-- OnUpdate only accumulates a number and reads the same state.
+	local diagElapsed = 0
+	events:SetScript('OnUpdate', function(_, elapsed)
+		diagElapsed = diagElapsed + (tonumber(elapsed) or 0)
+		if diagElapsed >= 30 then
+			diagElapsed = 0
+			refreshDiag()
+		end
 	end)
 end
 
@@ -1507,6 +1676,8 @@ initCrosshair()
 if db.xhair == false then setCrosshairEnabled(false) end
 -- Icon overlay last: it needs currentItem/mode from the initial stamp.
 refreshIcon()
+-- First snapshot so CPEQDB.diag exists before any watched event fires.
+refreshDiag()
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
@@ -1521,6 +1692,8 @@ M.ResetStep = resetStep
 M.IsPending = function() return pending end
 M.slash = slash
 M.Diag = diag
+M.RefreshDiag = function() refreshDiag() end
+M.GetDiag = function() return db.diag end
 M.SetAnchor = setAnchor
 M.SetCastMode = setCastMode
 M.GetCastMode = castModeName

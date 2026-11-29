@@ -86,12 +86,28 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline is `passed=430 failed=0 scenarios=82`, grow it, never shrink it.
+   Expected baseline is `passed=509 failed=0 scenarios=91`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
 5. `sha256sum` repo and install copies, they must match.
 6. Commit with a clean tree.
+
+## Diagnostics (read only)
+
+The newest state is auto-written to `CPEQDB.diag` in
+`WTF/Account/<id>/SavedVariables/ConsolePort_SmartExtraButton.lua`, so it can
+be inspected without typing a chat command. It refreshes on
+`PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `PLAYER_TARGET_CHANGED`,
+`PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`, every macro
+rewrite, and a 30 s poll. Keys: `version, at, castmode, anchor, anchorSource,
+step, mode, macro1, macro2, item, spell, bindingAction, bindingMatch,
+bindingKeyAlt, target, targetHostile, softenemy, softinteract, mouseover,
+crosshairOwner, softTipFound, reapplies, lastReapply`. Failures of pcall-guarded
+client reads go to `CPEQDB.diag.errors` (last 5 `{at, msg}`); the global error
+handler is not replaced. `/cpsmart dump` prints a <=10 line summary. The
+snapshot never changes the target, bindings, macros, CVars or ConsolePort
+settings.
 
 ## Hard constraints
 

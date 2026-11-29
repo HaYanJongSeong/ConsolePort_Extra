@@ -53,6 +53,7 @@ CPEQ bind: hint=<판정 힌트>
 /cpsmart reset            두 단계 시퀀스를 1단계로 되돌림
 /cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 상태 출력
 /cpsmart diag             커서/십자선 진단 전체 출력 (읽기 전용)
+/cpsmart dump             CPEQDB.diag 저장 스냅샷 요약 출력 (읽기 전용, 10줄 이내)
 /cpsmart cursor           /cpsmart diag 와 동일 (진단 전용, 앵커를 바꾸지 않음)
 /cpsmart cvars            두 타게팅 CVar 의 현재값/목표값/기록 여부 출력 (읽기 전용)
 /cpsmart anchor cursor    두 번째 누름을 [@cursor] 에 시전 (기본값)
@@ -212,7 +213,16 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준: `passed=470 failed=0 scenarios=86`.
+현재 기준: `passed=509 failed=0 scenarios=91`.
+
+## 진단 스냅샷 (자동 저장, 읽기 전용)
+
+채팅 명령을 입력하지 않아도 상태를 확인할 수 있도록 최신 진단값을 자동으로 기록한다. 저장 위치는 **`WTF/Account/<계정ID>/SavedVariables/ConsolePort_SmartExtraButton.lua`** 의 **`CPEQDB.diag`** 이다(캐릭터별 SavedVariables, 해당 캐릭터로 로그인/로그아웃할 때 디스크에 기록).
+
+- 갱신 시점: `PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `PLAYER_TARGET_CHANGED`, `PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`, 매크로 재작성 시, 30초 간격 폴링. 최근 값만 유지하며 히스토리 배열은 만들지 않는다.
+- 기록 키: `version`, `at`, `castmode`, `anchor`, `anchorSource`, `step`, `mode`, `macro1`, `macro2`, `item`, `spell`, `bindingAction`(PAD4), `bindingMatch`, `bindingKeyAlt`(ALT-PAD4), `target`, `targetHostile`, `softenemy`, `softinteract`, `mouseover`, `crosshairOwner`, `softTipFound`, `reapplies`, `lastReapply`.
+- 오류는 **`CPEQDB.diag.errors`** 에 최근 5개까지 `{at, msg}` 로 남는다. pcall 실패만 기록하며 전역 error 핸들러는 교체하지 않는다.
+- 스냅샷은 타겟·바인딩·매크로·CVar·ConsolePort 설정을 바꾸지 않는다(읽기만). `/cpsmart dump` 는 이 스냅샷을 10줄 이내로 요약 출력한다(선택).
 
 ## 저장소 안내
 
