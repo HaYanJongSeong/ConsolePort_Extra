@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.9.1 - 2026-11-29 (auto-created macros, still NO key bindings)
+
+Macros are auto-created; the player assigns them to slots in the game's own UI
+(매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정). This keeps the
+0.8.0 binding incident from recurring: the addon still writes **zero** key
+bindings.
+
+- At load (`PLAYER_LOGIN` and our own `ADDON_LOADED` are idempotent extra
+  chances) two GLOBAL macros are created ONLY when they are absent:
+  - `CPEQ_Y` — icon `INV_Misc_QuestionMark`, body `/click CPEQButton`
+  - `CPEQ_Clear` — icon `Spell_Shadow_MindBlink`, body `/cleartarget`
+- `CreateMacro(name, icon, body, false)` is pcall-guarded. On failure one chat
+  warning line is printed; there is no retry loop/timer. An existing macro is
+  never edited, so user icon/body edits survive every reload.
+- `/cpsmart status` adds `CPEQ_Y=created|exists|failed` and
+  `CPEQ_Clear=created|exists|failed`. New `/cpsmart macros` prints a read-only
+  name/icon/first-body-line summary.
+- toc version/README/AGENTS updated to 0.9.1. The macro code calls no binding
+  API (`SetBinding*`, `SaveBindings`, `SetOverrideBindingClick`,
+  `ClearOverrideBindings`) and no `SetCVar`; the two pre-existing approved
+  targeting CVar writes are unchanged.
+- Tests: 504 checks, 93 scenarios (new AE1-AE8 cover fresh creation, exact
+  body strings, existing-macro preservation, failure + single warning + no
+  retry, status lines, read-only `/cpsmart macros`, missing-API degradation and
+  zero forbidden API calls in the macro block).
+
 ## 0.9.0 - 2026-11-29 (STOP writing bindings; 0.8.0 clobbered them)
 
 In-game incident: with 0.8.0 the game's key bindings were reset when the client

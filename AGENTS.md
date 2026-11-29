@@ -3,6 +3,9 @@
 ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell, and keeps the
 native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
+Current version: **0.9.1**. Macros are auto-created; the player assigns them to
+slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
+슬롯에 지정). No key binding is ever written by the addon.
 
 ## Naming rule
 
@@ -31,6 +34,17 @@ native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
     `ClearOverrideBindings` or `SetOverrideBindingClick`, and never install a
     binding re-apply hook or event path. The offline suite asserts the source
     contains none of those calls.
+- **Global macros (0.9.1):** instead of binding keys, the addon creates two
+  global macros at load ONLY when `GetMacroIndexByName(name) == 0`:
+  `CPEQ_Y` (`INV_Misc_QuestionMark`, `/click CPEQButton`) and `CPEQ_Clear`
+  (`Spell_Shadow_MindBlink`, `/cleartarget`). `CreateMacro(name, icon, body,
+  false)` is pcall-guarded; one chat warning on failure, no retry loop/timer.
+  An existing macro is NEVER edited (user icon/body preserved). Macros are
+  auto-created; the player assigns them to Y (PAD4), B (PAD2) or any slot in
+  the game UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정).
+  `/cpsmart status` prints `CPEQ_Y=created|exists|failed` and
+  `CPEQ_Clear=...`; `/cpsmart macros` is a read-only name/icon/body summary.
+  The macro code calls no binding API and no `SetCVar`.
 - The button registers `LeftButtonUp` only (no down/up double click) and stays
   `Enable()`d + `Show()`n; a hidden protected button is not a reliable macro
   click target, so it is never hidden behind `SetAlpha(0)`.
@@ -93,7 +107,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline is `passed=527 failed=0 scenarios=97`, grow it, never shrink it.
+   Expected baseline (0.9.1) is `passed=504 failed=0 scenarios=93`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).

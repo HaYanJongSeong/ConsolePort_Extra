@@ -71,6 +71,14 @@
 --   Do not reintroduce binding writes. The offline test suite asserts that the
 --   source contains no binding-write API calls.
 --
+-- GLOBAL MACROS (0.9.1): instead of binding keys, the addon creates two global
+--   macros at load ONLY when they are absent: CPEQ_Y (/click CPEQButton) and
+--   CPEQ_Clear (/cleartarget). Existing macros are never edited, so player edits
+--   survive. The player drags them onto Y (PAD4), B (PAD2) or any slot in the
+--   game's own UI. /cpsmart status shows each macro's creation status and
+--   /cpsmart macros is a read-only summary. CreateMacro is pcall-guarded with
+--   one chat warning and no retry loop. No binding API is involved.
+--
 --   USER-APPROVED EXCEPTION -- exactly TWO game CVars are written (at load,
 --   on PLAYER_LOGIN, and after combat) so the crosshair alignment survives a
 --   full game restart:
@@ -100,7 +108,9 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.9.0'
+M.Version = '0.9.1'
+
+local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -175,6 +185,81 @@ end
 
 local function say(...)
 	if print then print(...) end
+end
+
+-- GLOBAL MACROS (0.9.1): two helper macros the player can drag onto Y (PAD4)
+-- and B (PAD2) in the game's own UI. Creating a macro is NOT binding a key.
+-- Each macro is created ONLY when it does not exist yet; an existing macro is
+-- never edited (icon and body survive every reload, user edits preserved).
+-- A failure posts ONE chat line; there is no retry loop/timer. No binding API.
+local MACRO_DEFS = {
+	{ name = 'CPEQ_Y', icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton' },
+	{ name = 'CPEQ_Clear', icon = 'Spell_Shadow_MindBlink', body = '/cleartarget' },
+}
+local MACRO_STATUS = { CPEQ_Y = 'pending', CPEQ_Clear = 'pending' }
+
+local function ensureMacros()
+	if type(GetMacroIndexByName) ~= 'function' or type(CreateMacro) ~= 'function' then
+		for _, def in ipairs(MACRO_DEFS) do
+			if MACRO_STATUS[def.name] == 'pending' then
+				MACRO_STATUS[def.name] = 'failed'
+				say('CPEQ: warning: could not create macro ' .. def.name
+					.. ': macro API unavailable')
+			end
+		end
+		return
+	end
+	for _, def in ipairs(MACRO_DEFS) do
+		-- One decision per macro per session: later PLAYER_LOGIN / ADDON_LOADED
+		-- calls are harmless no-ops (no retry loop, no repeated warning).
+		if MACRO_STATUS[def.name] == 'pending' then
+			local ok, index = pcall(GetMacroIndexByName, def.name)
+			if ok and type(index) == 'number' and index > 0 then
+				MACRO_STATUS[def.name] = 'exists'
+			else
+				local created, err = pcall(CreateMacro, def.name, def.icon,
+					def.body, false)
+				if created then
+					MACRO_STATUS[def.name] = 'created'
+				else
+					MACRO_STATUS[def.name] = 'failed'
+					say('CPEQ: warning: could not create macro ' .. def.name
+						.. ': ' .. tostring(err))
+				end
+			end
+		end
+	end
+end
+
+local function macroStatusText(name)
+	return tostring(MACRO_STATUS[name] or 'pending')
+end
+
+-- READ-ONLY snapshot of the live macros (name / icon / first body line).
+local function macroSummary()
+	local lines = {}
+	if type(GetMacroIndexByName) ~= 'function' or type(GetMacroInfo) ~= 'function' then
+		lines[#lines + 1] = 'CPEQ macros: macro API unavailable'
+		return lines
+	end
+	for _, def in ipairs(MACRO_DEFS) do
+		local ok, index = pcall(GetMacroIndexByName, def.name)
+		if not (ok and type(index) == 'number' and index > 0) then
+			lines[#lines + 1] = ('CPEQ macro: name=%s body=missing status=%s')
+				:format(def.name, macroStatusText(def.name))
+		else
+			local read, name, icon, body = pcall(GetMacroInfo, index)
+			if not read then
+				lines[#lines + 1] = ('CPEQ macro: name=%s body=unreadable')
+					:format(def.name)
+			else
+				local first = tostring(body or ''):match('^([^\r\n]*)') or ''
+				lines[#lines + 1] = ('CPEQ macro: name=%s icon=%s body=%s')
+					:format(tostring(name or def.name), tostring(icon or 'none'), first)
+			end
+		end
+	end
+	return lines
 end
 
 -- db is OUR OWN SavedVariablesPerCharacter. Never a ConsolePort db.
@@ -1243,7 +1328,12 @@ local function slash(msg)
 		say(line .. ' macro conditional=none\n' .. targetLine .. '\n' .. diag()
 			.. '\nCPEQ key: button=' .. BUTTON_NAME
 			.. '; this addon does not bind keys. Set Y (PAD4) in the game to '
-			.. "'/click " .. BUTTON_NAME .. "'.")
+			.. "'/click " .. BUTTON_NAME .. "'."
+			.. '\nCPEQ_Y=' .. macroStatusText('CPEQ_Y')
+			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear'))
+	elseif cmd == 'macros' then
+		-- READ-ONLY: current macro name / icon / first body line. Never edits.
+		for _, line in ipairs(macroSummary()) do say(line) end
 	elseif cmd == 'anchor' then
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if a == 'cursor' or a == 'target' then
@@ -1322,7 +1412,8 @@ local function slash(msg)
 				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
 				wrote('CursorCenteredYPos')))
 	else
-		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
+		say('CPEQ: /cpeq spell <name|id> | item | reset | status | macros (read-only)'
+			.. ' | diag | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
 			.. ' bind (read-only) |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
@@ -1355,6 +1446,9 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ADDON_LOADED' then
+			-- Our own ADDON_LOADED is a second (idempotent) chance to create the
+			-- two helper macros. Existing macros are left untouched.
+			if arg1 == ADDON_NAME then ensureMacros() end
 			-- Any ADDON_LOADED may be the moment ConsolePort_SoftTip appears
 			-- after us. Adopt its crosshair then, so load order does not matter.
 			if not usingShared and softTipApi() then
@@ -1392,6 +1486,7 @@ local function ensureEvents()
 		if event == 'PLAYER_LOGIN' then
 			-- Re-assert after a fresh login in case load order differs.
 			applyTargetingCVars()
+			ensureMacros()
 			refreshItemMacro()
 			refreshIcon()
 			return
@@ -1416,6 +1511,8 @@ end
 ensureEvents()
 ensureButton()
 applyTargetingCVars()
+-- Global helper macros (create only when absent; no bindings are written).
+ensureMacros()
 -- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
 -- otherwise build and own our own (previous behavior). A SoftTip that loads
 -- later is picked up by the ADDON_LOADED handler.
@@ -1443,6 +1540,11 @@ M.SetCastMode = setCastMode
 M.GetCastMode = castModeName
 M.ApplyCVars = applyTargetingCVars
 M.GetCVarWrites = function() return lastCVarWrites end
+-- Global macro test handles (create-only, read-only reporting).
+M.EnsureMacros = ensureMacros
+M.GetMacroStatus = macroStatusText
+M.GetMacroDefs = function() return MACRO_DEFS end
+M.MacroSummary = macroSummary
 -- Crosshair test handles (merged child addon).
 M.InitCrosshair = initCrosshair
 M.GetCrosshair = function() return crosshairFrame end

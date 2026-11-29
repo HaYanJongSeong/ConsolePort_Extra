@@ -61,6 +61,9 @@ local GLOBALS_TO_CLEAR = {
 	'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
 	'GetSpellTexture', 'C_Item',
 	'ConsolePortGamepadBar1Slot4', 'ConsolePortGamepadBar2Slot4',
+	-- Global macro APIs (0.9.1 create-only feature).
+	'GetMacroIndexByName', 'CreateMacro', 'GetMacroInfo', 'GetMacroInfoByName',
+	'EditMacro', 'DeleteMacro', 'PickupMacro',
 }
 
 -- Press-1 ExtraActionButton1 branch baked into item/spell macro1 (db.extra=auto).
@@ -110,6 +113,8 @@ local function loadMod(opts)
 		forbidden = 0, prints = {}, questCalls = {}, tooltip = {},
 		crosshairFrame = nil, iconOverlay = nil, tooltipCreations = 0,
 		hooks = {}, timers = {}, now = 100,
+		macroCreates = 0, macroCreateCalls = {}, macroStore = {},
+		macroInfoReads = 0, macroEdits = 0, macroDeletes = 0,
 	}
 	ALL[#ALL + 1] = T
 	-- ExtraQuestButton load state; fake global present unless noEqb is set.
@@ -186,6 +191,46 @@ local function loadMod(opts)
 		for i = 1, select('#', ...) do parts[i] = tostring((select(i, ...))) end
 		T.prints[#T.prints + 1] = table.concat(parts, '\t')
 	end
+
+	-- Global macro stubs. opts.macros = { [name] = { icon=..., body=... } }
+	-- pre-seeds EXISTING macros; no opts.macros = fresh install (nothing exists).
+	-- opts.macroCreateFail = true (or a name) makes CreateMacro throw.
+	-- opts.noMacroAPI = true removes the read/create globals entirely.
+	local seedMacros = opts.macros or {}
+	for name, def in pairs(seedMacros) do
+		T.macroNextIndex = (T.macroNextIndex or 0) + 1
+		T.macroStore[name] = { name = name, icon = def.icon, body = def.body,
+			index = T.macroNextIndex }
+	end
+	T.macroNextIndex = T.macroNextIndex or 0
+	if not opts.noMacroAPI then
+		G.GetMacroIndexByName = function(name)
+			local m = T.macroStore[name]
+			return m and m.index or 0
+		end
+		G.CreateMacro = function(name, icon, body, perCharacter)
+			T.macroCreates = T.macroCreates + 1
+			T.macroCreateCalls[#T.macroCreateCalls + 1] = {
+				name = name, icon = icon, body = body, perCharacter = perCharacter,
+			}
+			if opts.macroCreateFail == true or opts.macroCreateFail == name then
+				error('CreateMacro blocked')
+			end
+			T.macroNextIndex = T.macroNextIndex + 1
+			T.macroStore[name] = { name = name, icon = icon, body = body,
+				index = T.macroNextIndex }
+			return T.macroNextIndex
+		end
+	end
+	G.GetMacroInfo = function(index)
+		T.macroInfoReads = T.macroInfoReads + 1
+		for _, m in pairs(T.macroStore) do
+			if m.index == index then return m.name, m.icon, m.body, false end
+		end
+		return nil
+	end
+	G.EditMacro = function() T.macroEdits = T.macroEdits + 1 end
+	G.DeleteMacro = function() T.macroDeletes = T.macroDeletes + 1 end
 
 	-- Record the wrap; Click() below replays body with G.self = the button.
 	G.SecureHandlerWrapScript = function(frame, script, header, body)
@@ -2027,7 +2072,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.9.0', 'AC: version is 0.9.0')
+	check(M.Version == '0.9.1', 'AC: version is 0.9.1')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2143,6 +2188,187 @@ do
 		'AD: status reports softenemy exists=yes')
 end
 
+
+-- AE1: fresh install -> exactly two global macros with exact name/icon/body ----
+do
+	local T, M = loadMod()
+	check(T.macroCreates == 2, 'AE1: fresh load creates exactly 2 macros')
+	check(#T.macroCreateCalls == 2, 'AE1: two CreateMacro calls recorded')
+	local byName = {}
+	for _, c in ipairs(T.macroCreateCalls) do byName[c.name] = c end
+	local y, clr = byName.CPEQ_Y, byName.CPEQ_Clear
+	check(y ~= nil and y.icon == 'INV_Misc_QuestionMark' and y.body == '/click CPEQButton'
+		and y.perCharacter == false,
+		'AE1: CPEQ_Y exact icon/body/perCharacter=false (global macro)')
+	check(clr ~= nil and clr.icon == 'Spell_Shadow_MindBlink'
+		and clr.body == '/cleartarget' and clr.perCharacter == false,
+		'AE1: CPEQ_Clear exact icon/body/perCharacter=false (global macro)')
+	check(M.GetMacroStatus('CPEQ_Y') == 'created'
+		and M.GetMacroStatus('CPEQ_Clear') == 'created',
+		'AE1: both creation statuses are created')
+	check(T.macroEdits == 0 and T.macroDeletes == 0,
+		'AE1: no EditMacro / DeleteMacro call')
+end
+
+-- AE2: pre-existing macros are preserved byte-for-byte -----------------------
+do
+	local yBody = '/click MyButton\n/say hi'
+	local cBody = '/cleartarget\n/clearfocus'
+	local T, M = loadMod({ macros = {
+		CPEQ_Y = { icon = 'MY_ICON', body = yBody },
+		CPEQ_Clear = { icon = 'MY_CLEAR', body = cBody },
+	} })
+	check(T.macroCreates == 0, 'AE2: existing macros -> zero CreateMacro calls')
+	check(M.GetMacroStatus('CPEQ_Y') == 'exists'
+		and M.GetMacroStatus('CPEQ_Clear') == 'exists',
+		'AE2: both statuses report exists')
+	check(T.macroStore.CPEQ_Y.icon == 'MY_ICON'
+		and T.macroStore.CPEQ_Y.body == yBody,
+		'AE2: CPEQ_Y user icon/body untouched')
+	check(T.macroStore.CPEQ_Clear.icon == 'MY_CLEAR'
+		and T.macroStore.CPEQ_Clear.body == cBody,
+		'AE2: CPEQ_Clear user icon/body untouched')
+	check(T.macroEdits == 0 and T.macroDeletes == 0,
+		'AE2: no edit/delete of an existing macro')
+end
+
+-- AE3: mixed state -> only the missing macro is created ----------------------
+do
+	local T, M = loadMod({ macros = {
+		CPEQ_Y = { icon = 'KEEP', body = '/click KEEP' },
+	} })
+	check(T.macroCreates == 1, 'AE3: only the missing macro is created')
+	check(T.macroCreateCalls[1] and T.macroCreateCalls[1].name == 'CPEQ_Clear',
+		'AE3: CPEQ_Clear is the created one')
+	check(M.GetMacroStatus('CPEQ_Y') == 'exists'
+		and M.GetMacroStatus('CPEQ_Clear') == 'created',
+		'AE3: statuses are independent per macro')
+end
+
+-- AE4: CreateMacro failure -> pcall, one warning, no retry loop --------------
+do
+	local T, M = loadMod({ macroCreateFail = 'CPEQ_Y' })
+	check(M.GetMacroStatus('CPEQ_Y') == 'failed', 'AE4: failed macro status=failed')
+	check(M.GetMacroStatus('CPEQ_Clear') == 'created',
+		'AE4: the other macro is still created')
+	local function warnings()
+		local n = 0
+		for _, s in ipairs(T.prints) do
+			if s:find('could not create macro CPEQ_Y', 1, true) then n = n + 1 end
+		end
+		return n
+	end
+	check(warnings() == 1, 'AE4: exactly one chat warning for the failure')
+	check(#T.timers == 0, 'AE4: no retry timer scheduled')
+	T.fireEvent('PLAYER_LOGIN')
+	T.fireEvent('ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	check(T.macroCreates == 2 and warnings() == 1,
+		'AE4: login/ADDON_LOADED do not retry or re-warn')
+end
+
+-- AE5: /cpsmart status adds the two creation-status lines -------------------
+do
+	local T = loadMod()
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('\nCPEQ_Y=created', 1, true) ~= nil,
+		'AE5: status prints CPEQ_Y=created')
+	check(s:find('\nCPEQ_Clear=created', 1, true) ~= nil,
+		'AE5: status prints CPEQ_Clear=created')
+
+	local T2 = loadMod({ macros = {
+		CPEQ_Y = { icon = 'I', body = '/x' },
+		CPEQ_Clear = { icon = 'J', body = '/y' },
+	} })
+	G.SlashCmdList.CPSMART('status')
+	local s2 = T2.prints[#T2.prints] or ''
+	check(s2:find('\nCPEQ_Y=exists', 1, true) ~= nil
+		and s2:find('\nCPEQ_Clear=exists', 1, true) ~= nil,
+		'AE5: status prints exists for pre-existing macros')
+
+	local T3 = loadMod({ macroCreateFail = true })
+	G.SlashCmdList.CPSMART('status')
+	local s3 = T3.prints[#T3.prints] or ''
+	check(s3:find('\nCPEQ_Y=failed', 1, true) ~= nil
+		and s3:find('\nCPEQ_Clear=failed', 1, true) ~= nil,
+		'AE5: status prints failed when CreateMacro fails')
+end
+
+-- AE6: /cpsmart macros is a read-only name/icon/body summary ----------------
+do
+	local T = loadMod()
+	G.SlashCmdList.CPSMART('macros')
+	local a = T.prints[#T.prints - 1] or ''
+	local b = T.prints[#T.prints] or ''
+	check(a:find('name=CPEQ_Y', 1, true) ~= nil
+		and a:find('icon=INV_Misc_QuestionMark', 1, true) ~= nil
+		and a:find('body=/click CPEQButton', 1, true) ~= nil,
+		'AE6: macros prints CPEQ_Y name/icon/body')
+	check(b:find('name=CPEQ_Clear', 1, true) ~= nil
+		and b:find('icon=Spell_Shadow_MindBlink', 1, true) ~= nil
+		and b:find('body=/cleartarget', 1, true) ~= nil,
+		'AE6: macros prints CPEQ_Clear name/icon/body')
+	local creates, reads, edits = T.macroCreates, T.macroInfoReads, T.macroEdits
+	G.SlashCmdList.CPSMART('macros')
+	check(T.macroCreates == creates and T.macroEdits == edits
+		and T.macroInfoReads == reads + 2,
+		'AE6: /cpsmart macros is read-only (2 info reads, no create/edit)')
+
+	local T2 = loadMod({ macros = {
+		CPEQ_Y = { icon = 'CUSTOM', body = '/click MyButton\n/foo' },
+		CPEQ_Clear = { icon = 'X', body = '/cleartarget' },
+	} })
+	G.SlashCmdList.CPSMART('macros')
+	check((T2.prints[#T2.prints - 1] or ''):find('body=/click MyButton', 1, true) ~= nil,
+		'AE6: macros reports the live user-edited body')
+end
+
+-- AE7: missing API degrades; own ADDON_LOADED / PLAYER_LOGIN are no-ops ------
+do
+	local T, M = loadMod({ noMacroAPI = true })
+	check(M.GetMacroStatus('CPEQ_Y') == 'failed'
+		and M.GetMacroStatus('CPEQ_Clear') == 'failed',
+		'AE7: absent macro API -> status=failed for both')
+	local warns = 0
+	for _, s in ipairs(T.prints) do
+		if s:find('could not create macro', 1, true) then warns = warns + 1 end
+	end
+	check(warns == 2, 'AE7: one warning per macro when API unavailable')
+	G.SlashCmdList.CPSMART('macros')
+	check((T.prints[#T.prints] or ''):find('macro API unavailable', 1, true) ~= nil,
+		'AE7: /cpsmart macros degrades gracefully')
+
+	local T2, M2 = loadMod()
+	local calls = T2.macroCreates
+	T2.fireEvent('ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	T2.fireEvent('PLAYER_LOGIN')
+	T2.fireEvent('ADDON_LOADED', 'ConsolePort')
+	check(T2.macroCreates == calls and M2.GetMacroStatus('CPEQ_Y') == 'created',
+		'AE7: own ADDON_LOADED / PLAYER_LOGIN are idempotent no-ops')
+end
+
+-- AE8: no forbidden API call in the macro code; exact defs are in the source -
+do
+	local startAt = SOURCE:find('-- GLOBAL MACROS (0.9.1): two helper macros',
+		1, true)
+	local stopAt = SOURCE:find('-- db is OUR OWN', 1, true)
+	check(startAt ~= nil and stopAt ~= nil and startAt < stopAt,
+		'AE8: macro code block markers present')
+	local block = SOURCE:sub(startAt or 1, stopAt or #SOURCE)
+	local FORBIDDEN = {
+		'Set' .. 'Binding', 'Save' .. 'Bindings',
+		'Set' .. 'OverrideBindingClick', 'Clear' .. 'OverrideBindings',
+		'SetCVar',
+	}
+	for _, name in ipairs(FORBIDDEN) do
+		check(block:find(name .. '%s*%(') == nil,
+			'AE8: macro code contains no ' .. name .. ' call')
+	end
+	check(SOURCE:find("name = 'CPEQ_Y', icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton'",
+		1, true) ~= nil, 'AE8: exact CPEQ_Y definition is in the source')
+	check(SOURCE:find("name = 'CPEQ_Clear', icon = 'Spell_Shadow_MindBlink', body = '/cleartarget'",
+		1, true) ~= nil, 'AE8: exact CPEQ_Clear definition is in the source')
+end
 
 local totalForbidden = 0
 for _, T in ipairs(ALL) do totalForbidden = totalForbidden + T.forbidden end
