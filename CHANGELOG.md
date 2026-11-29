@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.11.0 - 2026-11-29 (Y(PAD4) 보안 스니펫 + state driver — ExtraQuestButton 패턴 차용)
+
+p3lim의 **ExtraQuestButton**이 검증한 3가지 패턴을 그대로 가져와 Y(PAD4) 문제를
+해결했다. **저장된 바인딩은 여전히 하나도 쓰지 않는다**(0.9.0 규칙 유지).
+
+1. **보안 스니펫 안에서의 프레임 메소드 `SetBindingClick`**
+   (`ExtraQuestButton/addon.lua:23-58` ATTRIBUTE_HANDLER와 동일 구조)
+   - `ATTRIBUTE_HANDLER`를 버튼의 `'_onattributechanged'` 속성에 찍는다.
+     스니펫은 `SecureHandlerAttributeTemplate`이 있을 때만 실행되므로 템플릿을
+     `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`
+     로 확장했다.
+   - 표시 중: `GetBindingKey(bindingParent)`로 키를 조회한 뒤 **프레임 메소드**
+     `self:SetBindingClick(1, key1, self, 'LeftButton')` / `(2, key2, ...)` 등록.
+   - 숨김: **프레임 메소드** `self:ClearBindings()` → 키가 원래 바인딩으로 복귀.
+   - 글로벌 `SetBinding` / `SaveBindings` / `SetOverrideBindingClick` /
+     `ClearOverrideBindings`는 **호출 0건**(테스트로 검증). 프레임 로컬 바인딩만
+     오가므로 0.9.0 사고 같은 저장 바인딩 소실은 불가능하다.
+   - `db.bindParent`: `'PAD4'`(기본) | `'ALT-PAD4'` | `'off'`. `/cpsmart bind
+     pad4|alt|off`로 바꾼다(인자 유지만이 아니라 실제로 스니펫 대상 키를 바꾼다).
+     `db.bindMode`는 그대로 항상 `off` — "저장 바인딩을 쓰지 않는다"는 의미를
+     유지하고, 키 대여는 스니펫이 담당한다.
+
+2. **기타행동 바와 경쟁하지 않는 state driver** (`ExtraQuestButton/addon.lua:120`)
+   - `RegisterStateDriver(button, 'visible', '[extrabar][petbattle] hide; show')`
+     (키가 `PAD4`면) 또는 `'[petbattle] hide; show'`(그 외 키).
+   - 기타행동 바가 뜨거나 펫배틀이면 우리 버튼이 숨고 `ClearBindings()` →
+     PAD4는 원래 `EXTRAACTIONBUTTON1`로 복귀해 **네이티브 기타행동**이 처리.
+   - 전투 중 갱신은 `pendingBind`로 미루고 `PLAYER_REGEN_ENABLED`에 적용한다
+     (ExtraQuestButton `addon:DeferMethod(self, 'UpdateBinding')`과 같은 패턴).
+   - `UPDATE_BINDINGS` / `UPDATE_EXTRA_ACTIONBAR` / `PLAYER_ENTERING_WORLD` /
+     `PLAYER_LOGIN` / 리젠 시 `updateBinding()`을 다시 돌린다.
+
+3. **`type='item'` 계열 속성 직접 설정 — 매크로 체이닝 없음**
+   (`ExtraQuestButton/addon.lua:234-246` UpdateAttributes 패턴)
+   - 퀘스트 아이템: `SetAttribute('item', 'item:' .. itemID)` 직접 설정.
+   - 아이템이 없고 지정 주문이 있으면 `spell=<spellID>` 직접 설정.
+   - 둘 다 없으면 둘 다 nil → 스니펫이 숨김. 기타행동은 이제 state driver가
+     처리하므로 `/click ExtraActionButton1` 대체는 하지 않는다(체이닝 차단 회피).
+   - 두 번 누르기 시퀀스는 그대로다: 실제 실행은 여전히 `type='macro'` +
+     `macroItem1/2`·`macroSpell1/2`가 담당하고, PRE가 1→2→1로 진행한다.
+     `item`/`spell` 속성은 스니펫의 표시/숨김 신호이자 직접 액션 값이다.
+
+- Tests: **666 checks, 134 scenarios** (0.10.2의 626/129 유지 + 0.11.0 전용
+  5개 시나리오 추가: 스니펫 실행 검증, state driver, 템플릿, item/spell 속성,
+  `/cpsmart bind pad4|alt|off`).
+- **인게임 미검증**: PAD4가 실제로 우리 버튼을 누르는지, 기타행동 바가 떴을 때
+  PAD4가 `EXTRAACTIONBUTTON1`로 복귀하는지, 펫배틀 중 동작, `bind alt`/`bind off`
+  실측, 프레임 메소드 `SetBindingClick`의 첫 인자 의미(인덱스 vs 우선순위).
+
 ## 0.10.2 - 2026-11-29 (12.1.x 퀘스트 아이템 API 분리)
 
 - 퀘스트 아이템 해석을 12.1.x 실측 API로 통일했다: 개수는 `C_QuestLog.GetNumQuestLogEntries()`, 아이템은 글로벌 `GetQuestLogSpecialItemInfo(로그 인덱스)`만 쓰며, 항상 거짓이던 `C_QuestLog.GetQuestLogSpecialItemInfo`·전역 `GetNumQuestLogEntries` 조건을 `itemFromQuestLog()`·`collectCandidates()`·`itemIdFromQuestInfo()`에서 제거했다.

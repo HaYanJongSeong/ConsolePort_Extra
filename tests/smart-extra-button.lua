@@ -46,6 +46,8 @@ local GLOBALS_TO_CLEAR = {
 	'C_Spell', 'GetSpellInfo', 'print', 'self',
 	'SlashCmdList', 'SLASH_CPEQ1', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
 	'hooksecurefunc', 'C_Timer', 'GetBindingAction', 'GetBindingKey', 'GetTime',
+	-- 0.11.0 secure state driver (ExtraQuestButton pattern).
+	'RegisterStateDriver', 'UnregisterStateDriver',
 	'C_QuestLog', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
 	-- 0.10.0 auto-candidate read-only host APIs.
 	'C_ZoneAbility', 'C_ActionBar',
@@ -115,6 +117,7 @@ local function loadMod(opts)
 		wrappedList = {}, wrapped = nil,
 		bindings = {}, clearBindings = 0, bindingOps = 0,
 		setBindings = {}, bindingClicks = {}, saveBindings = 0,
+		stateDrivers = {}, stateUnregister = {},
 		setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
 		forbidden = 0, prints = {}, questCalls = {}, tooltip = {},
 		candidateCalls = {}, -- 0.10.0 read-only source probes
@@ -174,6 +177,17 @@ local function loadMod(opts)
 	end
 	G.InCombatLockdown = function() return T.combat end
 	G.GetTime = function() return T.now end
+	-- 0.11.0: the [extrabar]/[petbattle] 'visible' state driver. Recording only
+	-- -- the real client evaluates the conditions itself, so this stub must not
+	-- change any attribute (that keeps every existing scenario deterministic).
+	G.RegisterStateDriver = function(frame, state, conditions)
+		T.stateDrivers[#T.stateDrivers + 1] =
+			{ frame = frame, state = state, conditions = conditions }
+	end
+	G.UnregisterStateDriver = function(frame, state)
+		T.stateUnregister[#T.stateUnregister + 1] =
+			{ frame = frame, state = state }
+	end
 	G.hooksecurefunc = function(name, fn)
 		T.hooks[name] = T.hooks[name] or {}
 		T.hooks[name][#T.hooks[name] + 1] = fn
@@ -695,8 +709,9 @@ do
 	check(b ~= nil, 'A: CPEQButton created out of combat')
 	check(b and b.kind == 'Button' and b.name == 'CPEQButton'
 		and b.parent == G.UIParent, 'A: named Button parented to UIParent')
-	check(b and b.template == 'SecureActionButtonTemplate,SecureHandlerBaseTemplate',
-		'A: exact secure templates requested')
+	check(b and b.template == 'SecureActionButtonTemplate,SecureHandlerBaseTemplate,'
+		.. 'SecureHandlerStateTemplate,SecureHandlerAttributeTemplate',
+		'A: exact secure templates requested (0.11.0 adds the attribute handler)')
 	check(b and b.clicks and b.clicks[1] == 'LeftButtonUp' and #b.clicks == 1,
 		'A: RegisterForClicks(LeftButtonUp) only (one click per press)')
 	check(b and b.attrs.type == 'macro', "A: initial type='macro'")
@@ -2250,7 +2265,7 @@ do
 end
 
 
--- AB1: the source contains NO binding-write calls (0.9.0 safety rule) --------
+-- AB1: the source contains NO GLOBAL binding-write calls (0.9.0 safety rule) --
 do
 	-- Patterns are built from pieces so this test file itself stays readable.
 	local API = {
@@ -2259,9 +2274,22 @@ do
 		'Set' .. 'OverrideBinding', 'Clear' .. 'OverrideBindings',
 		'Get' .. 'CurrentBindingSet',
 	}
+	-- 0.11.0 approved exception: the FRAME METHOD `<frame>:SetBindingClick(...)`
+	-- (ExtraQuestButton pattern) registers a key on the frame's own binding set
+	-- only; it is not a binding write and never reaches the saved set. Scrub the
+	-- approved method form first, then every remaining occurrence would be a
+	-- GLOBAL call and must be absent.
+	local scrubbed = SOURCE:gsub('[:%.]%s*' .. 'Set' .. 'BindingClick%s*%(',
+		'FRAME_METHOD(')
+	local methodCalls = 0
+	for _ in SOURCE:gmatch('[:%.]%s*' .. 'Set' .. 'BindingClick%s*%(') do
+		methodCalls = methodCalls + 1
+	end
+	check(methodCalls >= 2,
+		'AB1: the snippet registers the key with the frame method SetBindingClick (slot 1 + slot 2)')
 	for _, name in ipairs(API) do
-		check(SOURCE:find(name .. '%s*%(') == nil,
-			'AB1: source has no ' .. name .. ' call')
+		check(scrubbed:find(name .. '%s*%(') == nil,
+			'AB1: source has no global ' .. name .. ' call')
 	end
 	check(SOURCE:find('hooksecurefunc%s*%(%s*[\'"]Set' .. 'OverrideBinding') == nil,
 		'AB1: source installs no binding-write hook')
@@ -2335,13 +2363,177 @@ do
 		'AB6: missing ALT-PAD4 read degrades to none')
 end
 
+-- AB7: 0.11.0 secure snippet + state driver + direct item/spell attributes ----
+-- (ExtraQuestButton pattern: addon.lua:23-58 / :97-130 / :234-246)
+do
+	local T, M = loadMod({ eqbItem = 'item:987654' })
+	local b = T.button
+
+	-- (a) the template combination MUST carry the secure attribute handler,
+	-- otherwise '_onattributechanged' is never executed.
+	check(b and type(b.template) == 'string'
+		and b.template:find('SecureHandlerAttributeTemplate', 1, true) ~= nil,
+		'AB7: template combination includes SecureHandlerAttributeTemplate')
+	check(b.template:find('SecureHandlerStateTemplate', 1, true) ~= nil,
+		'AB7: template combination includes SecureHandlerStateTemplate')
+
+	-- (b) the snippet is stamped and has the required content.
+	local handler = b.attrs._onattributechanged
+	check(type(handler) == 'string',
+		'AB7: _onattributechanged holds the formatted snippet')
+	check(handler:find('ClearBindings', 1, true) ~= nil,
+		'AB7: snippet calls the frame method ClearBindings')
+	check(handler:find(':SetBindingClick(', 1, true) ~= nil,
+		'AB7: snippet calls the frame method SetBindingClick')
+	check(handler:find('GetBindingKey(', 1, true) ~= nil,
+		'AB7: snippet resolves the key with GetBindingKey')
+	check(handler:find("'%s'", 1, true) == nil,
+		'AB7: the %s placeholder was formatted with the resolved command')
+	check(type(M.AttributeHandler) == 'string'
+		and M.AttributeHandler:find('%s', 1, true) ~= nil,
+		'AB7: the raw snippet template is exposed as M.AttributeHandler')
+
+	-- (c) state driver registration.
+	local drv
+	for _, d in ipairs(T.stateDrivers) do
+		if d.state == 'visible' then drv = d; break end
+	end
+	check(drv ~= nil and drv.frame == b, 'AB7: a visible state driver targets our button')
+	check(drv ~= nil and drv.conditions == '[extrabar][petbattle] hide; show',
+		'AB7: default PAD4 key registers [extrabar][petbattle] hide; show')
+	check(M.GetStateDriver() == '[extrabar][petbattle] hide; show',
+		'AB7: the active driver is reported')
+
+	-- (d) the GLOBAL binding writers are absent from the source.
+	for _, name in ipairs({ 'SetBinding(', 'SaveBindings(',
+		'SetOverrideBindingClick(' }) do
+		check(SOURCE:find(name, 1, true) == nil,
+			'AB7: source contains no global ' .. name)
+	end
+
+	-- (e) direct secure attributes, no '/click' chain.
+	check(b.attrs.item == 'item:987654',
+		"AB7: item is set directly as SetAttribute('item', 'item:<id>')")
+	check(b.attrs.spell == nil,
+		'AB7: no spell attribute while a quest item is resolved')
+	check(b.attrs.type == 'macro',
+		"AB7: the two-press macro pipeline still owns type='macro'")
+end
+
+-- AB8: the snippet actually runs -- shown binds, hidden releases -------------
+do
+	local T, M = loadMod({ eqbItem = 'item:987654' })
+	local handler = T.button.attrs._onattributechanged
+	check(type(handler) == 'string', 'AB8: formatted snippet available')
+
+	local calls = {}
+	local mock = {
+		_attrs = { item = 'item:987654', ['state-visible'] = 'show' },
+		_shown = true,
+	}
+	function mock:GetAttribute(k) return self._attrs[k] end
+	function mock:SetAttribute(k, v) self._attrs[k] = v end
+	function mock:Show() self._shown = true end
+	function mock:Hide() self._shown = false end
+	function mock:IsShown() return self._shown end
+	function mock:ClearBindings() calls[#calls + 1] = 'clear' end
+	function mock:SetBindingClick(index, key, frame, mouse)
+		calls[#calls + 1] = ('bind:%s:%s:%s:%s'):format(tostring(index),
+			tostring(key), frame == mock and 'self' or 'other', tostring(mouse))
+	end
+	G.GetBindingKey = function(cmd)
+		if cmd == 'EXTRAACTIONBUTTON1' then return 'PAD4', 'ALT-PAD4' end
+		return nil
+	end
+	-- self / name / value are locals injected like the secure handler does.
+	local run = assert(loadchunk(
+		'local self, name, value = ...\n' .. handler, 'CPEQ_snippet'))
+
+	run(mock, 'state-visible', 'show')
+	check(mock._shown == true, 'AB8: state-visible=show keeps the button shown')
+	check(#calls == 3 and calls[1] == 'clear'
+		and calls[2] == 'bind:1:PAD4:self:LeftButton'
+		and calls[3] == 'bind:2:ALT-PAD4:self:LeftButton',
+		'AB8: shown -> ClearBindings then SetBindingClick(1, PAD4) / (2, ALT-PAD4) on ourselves')
+
+	calls = {}
+	mock._attrs['state-visible'] = 'hide'
+	run(mock, 'state-visible', 'hide')
+	check(mock._shown == false, 'AB8: state-visible=hide hides the button')
+	check(#calls == 1 and calls[1] == 'clear',
+		'AB8: hidden -> ClearBindings only, the key falls back to its own binding')
+
+	calls = {}
+	mock._attrs['state-visible'] = 'show'
+	mock._attrs.item = nil
+	run(mock, 'item', nil)
+	check(mock._shown == false, 'AB8: losing the item hides the button')
+	check(#calls == 1 and calls[1] == 'clear',
+		'AB8: no item -> ClearBindings, Y returns to the native extra action')
+end
+
+-- AB9: item vs spell attributes follow the resolved target -------------------
+do
+	local T, M = loadMod({ eqbItem = 'item:12345' })
+	check(T.button.attrs.item == 'item:12345' and T.button.attrs.spell == nil,
+		'AB9: quest item mode -> item set, spell nil')
+	check(T.button.attrs.macroItem1 == useSoft('item:12345'),
+		'AB9: the press-1 /use body is unchanged')
+
+	local T2, M2 = loadMod({ noEqb = true,
+		dbSeed = { mode = 'spell', spell = { id = 4242, name = 'Fake AoE Spell' } } })
+	local a2 = T2.button.attrs
+	check(a2.spell == 4242, "AB9: spell mode sets the direct spell=<spellID> attribute")
+	check(a2.item == nil, 'AB9: spell mode clears the item attribute')
+	check(a2.type == 'macro' and a2.macroSpell1 == castSoft('Fake AoE Spell'),
+		'AB9: spell mode keeps the press-1/press-2 macro pipeline')
+end
+
+-- AB10: /cpsmart bind pad4|alt|off only picks the borrowed key --------------
+do
+	local T, M = loadMod({ eqbItem = 'item:987654' })
+	local db = M.GetDB()
+	check(db.bindParent == 'PAD4', 'AB10: default bindParent is PAD4')
+	check(T.stateDrivers[1]
+		and T.stateDrivers[1].conditions == '[extrabar][petbattle] hide; show',
+		'AB10: PAD4 key -> the extrabar-aware driver')
+
+	G.SlashCmdList.CPSMART('bind alt')
+	check(db.bindParent == 'ALT-PAD4' and db.bindMode == 'off' and db.bind == false,
+		'AB10: bind alt -> ALT-PAD4, saved-binding mode untouched')
+	check(M.GetStateDriver() == '[petbattle] hide; show',
+		'AB10: a non-PAD4 key -> [petbattle] hide; show only')
+
+	G.SlashCmdList.CPSMART('bind off')
+	check(db.bindParent == 'off'
+		and M.GetStateDriver() == nil
+		and T.button.attrs._onattributechanged == nil,
+		'AB10: bind off drops the snippet and the state driver')
+	check(T.button._shown == true,
+		'AB10: with the snippet off the button is kept shown (legacy setup)')
+
+	G.SlashCmdList.CPSMART('bind pad4')
+	check(db.bindParent == 'PAD4'
+		and M.GetStateDriver() == '[extrabar][petbattle] hide; show'
+		and type(T.button.attrs._onattributechanged) == 'string',
+		'AB10: bind pad4 restores the snippet and the extrabar driver')
+
+	local all = table.concat(T.prints, '\n')
+	check(all:find('read-only', 1, true) ~= nil,
+		'AB10: every bind reply says saved bindings stay read-only')
+	check(all:find('CPEQ bind:', 1, true) ~= nil,
+		'AB10: every bind reply prints the diagnostic')
+	check(T.forbidden == 0,
+		'AB10: /cpsmart bind never calls a binding-write API')
+end
+
 
 -- AC: press-1 castmode soft (default) / aim --------------------------------
 do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.10.2', 'AC: version is 0.10.2')
+	check(M.Version == '0.11.0', 'AC: version is 0.11.0')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3097,7 +3289,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.10.2', 'Y: code version is 0.10.2')
+	check(M.Version == '0.11.0', 'Y: code version is 0.11.0')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')

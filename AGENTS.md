@@ -4,10 +4,10 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). Current version: **0.10.1**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.0**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
-슬롯에 지정). No key binding is ever written by the addon.
+슬롯에 지정). No SAVED key binding is ever written by the addon.
 
 ## Naming rule
 
@@ -21,21 +21,61 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
 
 ## What it does
 
-- Owns a secure button `CPEQButton`. **The addon writes NO key bindings.**
+- Owns a secure button `CPEQButton`. **The addon writes NO SAVED key bindings.**
   0.8.0 used the binding-write APIs and a gamepad override; that fought
   ConsolePort's gamepad binding rewrite and the in-game binding set was reset
   on a force-close. Since 0.9.0:
   - `db.bindMode` is always `off`, forced on load; a stale `bind`/`alt` is
     normalized and `db.prevPad4` is deleted, so an old save cannot resurrect
-    writes.
-  - The player binds Y (PAD4) (or any key) in-game to `/click CPEQButton`.
-  - `/cpsmart bind` is READ-ONLY: it prints `GetBindingAction('PAD4')`,
-    `GetBindingAction('ALT-PAD4')`, `bindMode` and the button name. Every
-    argument is ignored; no binding is changed.
-  - Never reintroduce `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`,
+    writes. Since 0.11.0 `off` means "no SAVED binding is written"; the key is
+    borrowed at runtime by the secure snippet instead.
+  - **0.11.0 secure snippet (pattern borrowed from ExtraQuestButton,
+    `ExtraQuestButton/addon.lua:23-58` / `:97-130` / `:234-246`):**
+    - `ATTRIBUTE_HANDLER` is stamped into the button's `_onattributechanged`.
+      It only executes because the button template now carries
+      `SecureHandlerStateTemplate, SecureHandlerAttributeTemplate` as well:
+      `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`.
+    - While SHOWN it resolves the key with `GetBindingKey(bindingParent)` and
+      registers it with the FRAME METHOD `self:SetBindingClick(1, key1, self,
+      'LeftButton')` (and slot 2 for `key2`).
+    - While HIDDEN it calls the FRAME METHOD `self:ClearBindings()`, so the key
+      returns to the binding it had before we borrowed it (normally
+      `EXTRAACTIONBUTTON1`).
+    - `db.bindParent` picks the borrowed key: `'PAD4'` (default) |
+      `'ALT-PAD4'` | `'off'` (snippet disabled). `bindingParent` is that key
+      translated to the binding COMMAND it currently runs via the read-only
+      `GetBindingAction`; if it does not resolve, `EXTRAACTIONBUTTON1` is the
+      fallback.
+    - State driver `RegisterStateDriver(button, 'visible', ...)`:
+      `'[extrabar][petbattle] hide; show'` when `db.bindParent == 'PAD4'`,
+      otherwise `'[petbattle] hide; show'`. So while the extra action bar (or
+      a pet battle) is up the button hides and PAD4 goes back to the native
+      extra action, which then handles the press itself.
+    - In combat `updateBinding()` sets `pendingBind` and
+      `PLAYER_REGEN_ENABLED` applies it (the ExtraQuestButton
+      `addon:DeferMethod(self, 'UpdateBinding')` defer pattern).
+    - The quest item / assigned spell is mirrored as DIRECT secure attributes
+      `item = 'item:<id>'` and `spell = <spellID>` (ExtraQuestButton
+      `UpdateAttributes`). With neither, both are nil and the snippet hides the
+      button. No `/click ExtraActionButton1` chain is ever emitted.
+    - `type='macro'` + `macroItem1/2` / `macroSpell1/2` still own the actual
+      execution (the two-step press) and `type='action'` still owns the extra
+      action fallback; the attributes above are the snippet's show/hide signal
+      and the direct action values, not a replacement for the macro pipeline.
+  - The player may still bind Y (PAD4) (or any key) in-game to
+    `/click CPEQButton`.
+  - `/cpsmart bind` prints `GetBindingAction('PAD4')`,
+    `GetBindingAction('ALT-PAD4')`, `bindMode`, `bindParent`, the resolved
+    `bindingCommand`, the active `driver` and the button name. With an argument
+    (`pad4|alt|off`) it only changes `db.bindParent`; no saved binding is ever
+    touched.
+  - Never reintroduce the GLOBAL `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`,
     `ClearOverrideBindings` or `SetOverrideBindingClick`, and never install a
-    binding re-apply hook or event path. The offline suite asserts the source
-    contains none of those calls.
+    binding re-apply hook or event path. The only approved binding call since
+    0.11.0 is the FRAME METHOD `<frame>:SetBindingClick(...)` (plus the frame
+    method `ClearBindings`) inside the secure snippet; the offline suite
+    asserts the source contains no GLOBAL binding-write call (AB1) and
+    executes the snippet to prove the frame-method form is what runs (AB8).
 - **Global macros (0.9.1):** instead of binding keys, the addon creates two
   global macros at load ONLY when `GetMacroIndexByName(name) == 0`:
   `CPEQ_Y` (`INV_Misc_QuestionMark`, `/click CPEQButton`) and `CPEQ_Clear`
@@ -47,9 +87,11 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   `/cpsmart status` prints `CPEQ_Y=created|exists|failed` and
   `CPEQ_Clear=...`; `/cpsmart macros` is a read-only name/icon/body summary.
   The macro code calls no binding API and no `SetCVar`.
-- The button registers `LeftButtonUp` only (no down/up double click) and stays
-  `Enable()`d + `Show()`n; a hidden protected button is not a reliable macro
-  click target, so it is never hidden behind `SetAlpha(0)`.
+- The button registers `LeftButtonUp` only (no down/up double click). It stays
+  `Enable()`d. Since 0.11.0 the ATTRIBUTE_HANDLER snippet owns show/hide: a
+  visible button holds the borrowed key, a hidden one releases it, so hiding is
+  now a deliberate state. When the snippet is off (`/cpsmart bind off`) the
+  button is kept `Show()`n as before. `SetAlpha(0)` is never used.
 - Press 1 cast mode (`db.castmode`, default `soft`): `soft` auto-casts at the
   manual hostile target, then the soft enemy target, then the soft interact
   target, then a bare `/cast` that enters the game's own targeting mode. The
@@ -150,7 +192,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.10.1) is `passed=610 failed=0 scenarios=126`, grow it, never shrink it.
+   Expected baseline (0.11.0) is `passed=666 failed=0 scenarios=134`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
@@ -167,9 +209,12 @@ or ConsolePort settings.
 
 ## Hard constraints
 
-- The button is secure: `SecureActionButtonTemplate,SecureHandlerBaseTemplate`
+- The button is secure:
+  `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`
   plus `SecureHandlerWrapScript(button, 'OnClick', header, PRE)`. A plain
-  `_onclick` attribute is never called on this template.
+  `_onclick` attribute is never called on this template. The two handler
+  templates are what make `RegisterStateDriver(... 'visible' ...)` and the
+  `_onattributechanged` ATTRIBUTE_HANDLER snippet execute; do not drop them.
 - State must advance unconditionally 1 to 2 to 1. `SpellIsTargeting()` is not
   readable in a secure context, so cooldown, resource and buff branching is
   impossible.
@@ -178,6 +223,15 @@ or ConsolePort settings.
   Protected writes happen out of combat only (`pending` in combat). `auto` is
   the default; `on` always uses the action; `off` has no action branch.
   `debugClicks` is a read-only PRE counter, never a behaviour input.
+- Bindings (0.11.0): the ONLY binding calls allowed anywhere in this source are
+  the frame methods inside the ATTRIBUTE_HANDLER snippet --
+  `self:SetBindingClick(index, key, self, 'LeftButton')` and
+  `self:ClearBindings()`. The GLOBAL `SetBinding`, `SetBindingClick`,
+  `SaveBindings`, `GetCurrentBindingSet`, `SetOverrideBindingClick`,
+  `SetOverrideBinding` and `ClearOverrideBindings` must stay absent, and no
+  `hooksecurefunc` on any of them. `db.bindMode` stays `off`; `db.bindParent`
+  is our own SavedVariables key and nothing else. Never edit
+  `bindings-cache.wtf` or any ConsolePort/CVar setting.
 - Default anchor is `cursor` because SoftTip draws the crosshair at
   `CursorCenteredYPos`. A stored `target` is migrated to `cursor` once
   (`db.anchorMigrated`); `target` remains a manual option.
@@ -217,10 +271,20 @@ or ConsolePort settings.
 - In-game symptom on 0.7.2: Y does nothing while the crossbar icon updates, and
   `GetBindingAction('PAD4')` still returned `EXTRAACTIONBUTTON1`. 0.8.0 tried a
   real `PAD4` binding, but that write conflicted with ConsolePort and reset the
-  live binding set on force-close. 0.9.0 therefore removes all binding writes:
-  the player binds Y themselves. Whether the player's own binding survives a
-  relog is owned by the game, not this addon; `/cpsmart bind` only reports what
-  the client currently resolves.
+  live binding set on force-close. 0.9.0 therefore removes all binding writes.
+  0.11.0 answers the same symptom with the ExtraQuestButton pattern: the secure
+  snippet borrows the key while the button is shown and releases it while it is
+  hidden, so nothing is ever written to the saved binding set. Whether
+  `GetBindingAction('PAD4')` is `EXTRAACTIONBUTTON1` or a ConsolePort crossbar
+  `CLICK ...` command is what decides which command `bindingParent` resolves to;
+  `/cpsmart bind` reports the live answer (`bindingCommand=`).
+- **0.11.0 unverified in game:** (a) whether PAD4 really clicks `CPEQButton`
+  through `self:SetBindingClick`, (b) whether PAD4 really returns to
+  `EXTRAACTIONBUTTON1` while the extra action bar is up, (c) pet-battle hiding,
+  (d) `db.bindParent` `alt` / `off`, (e) the exact meaning of the first
+  `SetBindingClick` argument -- ExtraQuestButton passes an index (`1`, `2`)
+  while AzerPad passes `true`; both forms are in shipped addons, this one uses
+  the ExtraQuestButton form as specified.
 - The shared-crosshair handoff with `ConsolePort_SoftTip`, including the late
   load order path, is unverified in game.
 - Whether a ground-targeted spell accepts `@softenemy` is unverified in game. The

@@ -81,14 +81,39 @@
 --   set was reset when the client was force-closed (the disk copy survived).
 --   Since 0.9.0 no binding write API is called at all:
 --     * db.bindMode is always 'off' (forced on load); the old saved PAD4 value
---       (db.prevPad4) is deleted.
---     * The button is CPEQButton; the player sets Y (PAD4) themselves in the
---       game's Keybindings to '/click CPEQButton' (or a /click macro).
---     * /cpsmart bind is READ-ONLY: it prints GetBindingAction('PAD4'),
---       GetBindingAction('ALT-PAD4'), bindMode and the button name. No argument
---       changes any binding.
+--       (db.prevPad4) is deleted. 'off' now means "no SAVED binding is ever
+--       written"; the key is borrowed at runtime instead (see 0.11.0 below).
+--     * The button is CPEQButton; the player may still set Y (PAD4) themselves
+--       in the game's Keybindings to '/click CPEQButton' (or a /click macro).
+--     * /cpsmart bind prints GetBindingAction('PAD4'),
+--       GetBindingAction('ALT-PAD4'), bindMode and the button name. With an
+--       argument (pad4|alt|off) it only selects which key the 0.11.0 secure
+--       snippet borrows; no saved binding is ever touched.
 --   Do not reintroduce binding writes. The offline test suite asserts that the
 --   source contains no binding-write API calls.
+--
+-- SECURE SNIPPET KEY BORROW (0.11.0, pattern borrowed from ExtraQuestButton,
+-- p3lim -- ExtraQuestButton/addon.lua:23-58 / :97-130 / :234-246):
+--   * ATTRIBUTE_HANDLER is stamped into the button's '_onattributechanged'
+--     attribute; it only runs because the button now carries
+--     'SecureHandlerStateTemplate, SecureHandlerAttributeTemplate' as well.
+--   * While the button is SHOWING, the handler registers the borrowed key with
+--     the FRAME METHOD `self:SetBindingClick(index, key, self, 'LeftButton')`
+--     (slots 1 and 2) after resolving it with `GetBindingKey(bindingParent)`.
+--   * While it is HIDDEN it calls the FRAME METHOD `self:ClearBindings()`, so
+--     the key reverts to the binding it had before we borrowed it.
+--   * Frame-level SetBindingClick / ClearBindings are NOT the global binding
+--     writers: SetBinding / SaveBindings / SetOverrideBindingClick /
+--     ClearOverrideBindings are still never called anywhere in this file, so
+--     the saved binding set can never be lost (0.9.0 incident stays fixed).
+--   * A 'visible' state driver (ExtraQuestButton:120) hides the button while
+--     the extra action bar or a pet battle is up, which is exactly when PAD4
+--     must go back to the native EXTRAACTIONBUTTON1. db.bindParent picks the
+--     borrowed key: 'PAD4' (default) | 'ALT-PAD4' | 'off'.
+--   * The quest item / assigned spell is exposed as the DIRECT secure
+--     attributes `item='item:<id>'` / `spell=<id>` (ExtraQuestButton
+--     UpdateAttributes pattern). No '/click ExtraActionButton1' chain exists
+--     (macro-to-button /click is blocked since 11.0.2).
 --
 -- GLOBAL MACROS (0.9.1): instead of binding keys, the addon creates two global
 --   macros at load ONLY when they are absent: CPEQ_Y (/click CPEQButton) and
@@ -126,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.10.2'
+M.Version = '0.11.0'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -146,6 +171,13 @@ local sharedOwner = nil
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events
 local wrapped, pending
+-- 0.11.0 secure-snippet binding state. `pendingBind` is the in-combat defer of
+-- updateBinding() (the ExtraQuestButton `addon:DeferMethod` pattern, applied on
+-- PLAYER_REGEN_ENABLED). `lastSnippet` / `lastDriver` keep updateBinding()
+-- idempotent so a repeated call never churns the state driver.
+local pendingBind = false
+local lastSnippet, lastDriver
+local bindingStamp = 0 -- change trigger for the '_onattributechanged' re-run
 local currentItem = nil
 local currentSource = 'fallback'
 local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
@@ -214,6 +246,71 @@ local PRE = table.concat({
 	"self:SetAttribute('macrotext', macro)",
 	"self:SetAttribute('step', (s % 2) + 1)",
 }, '\n')
+
+-- 0.11.0 -- SECURE ATTRIBUTE SNIPPET (pattern borrowed from ExtraQuestButton,
+-- p3lim: ExtraQuestButton/addon.lua:23-58 ATTRIBUTE_HANDLER).
+--
+-- This is the body of the button's '_onattributechanged' secure attribute. It
+-- only runs when the frame carries SecureHandlerAttributeTemplate, so that
+-- template is part of the button's template list (see ensureButton()).
+--
+-- What it does, mirroring the reference:
+--   * item / spell / useAction / state-visible changes decide show vs hide;
+--   * a hidden button calls the FRAME METHOD self:ClearBindings(), so the key
+--     falls back to the binding it had before we borrowed it;
+--   * a visible button re-reads the key of `bindingParent` with GetBindingKey
+--     and registers it on OURSELVES with the FRAME METHOD SetBindingClick
+--     (slots 1 and 2), so a Y press clicks CPEQButton directly.
+--
+-- BINDING SAFETY (0.9.0 incident): the GLOBAL binding-write APIs
+-- (SetBinding, SaveBindings, SetOverrideBindingClick, ClearOverrideBindings)
+-- are NEVER called -- here or anywhere else. Frame-local SetBindingClick /
+-- ClearBindings only add and remove bindings this frame owns; they never touch
+-- the saved binding set, so a force-close cannot lose the player's bindings.
+--
+-- `bindingParent` is a binding COMMAND (resolved out of combat by
+-- resolveBindingParent(); the configured key name 'PAD4' / 'ALT-PAD4' is
+-- translated through GetBindingAction first) and it is the only `%s` in this
+-- body. Insecure code re-stamps it with the monotonically increasing
+-- `bindingStamp` attribute so every updateBinding() re-runs this body once.
+local ATTRIBUTE_HANDLER = [[
+	local bindingParent = '%s'
+
+	-- Is there anything worth pressing? A quest item (item attribute), the
+	-- assigned spell (spell attribute) or the native extra action fallback.
+	local function active()
+		local item = self:GetAttribute('item')
+		if item and item ~= '' then return true end
+		if self:GetAttribute('spell') ~= nil then return true end
+		if self:GetAttribute('useAction') then return true end
+		return false
+	end
+
+	if name == 'item' or name == 'spell' or name == 'useAction'
+		or name == 'state-visible' or name == 'binding' then
+		-- 'state-visible' is written by the [extrabar]/[petbattle] state
+		-- driver: while the extra action bar (or a pet battle) is up we stand
+		-- down and ClearBindings() hands the key back to its own binding.
+		local driverHide = self:GetAttribute('state-visible') == 'hide'
+		if not driverHide and active() then
+			self:Show()
+		else
+			self:Hide()
+			self:ClearBindings()
+		end
+	end
+
+	if self:IsShown() then
+		self:ClearBindings()
+		local key1, key2 = GetBindingKey(bindingParent)
+		if key1 then
+			self:SetBindingClick(1, key1, self, 'LeftButton')
+		end
+		if key2 then
+			self:SetBindingClick(2, key2, self, 'LeftButton')
+		end
+	end
+]]
 
 local function inCombat()
 	if inCombatOverride ~= nil then return inCombatOverride end
@@ -424,9 +521,19 @@ local function adoptSaved()
 	-- Binding mode: ALWAYS 'off'. This addon never writes key bindings (see the
 	-- BINDING RULE in the header). Any older save that still carries 'bind'/'alt'
 	-- or prevPad4 is normalized here so a stale config cannot resurrect writes.
+	-- Since 0.11.0 'off' means "no saved binding is ever written"; the key is
+	-- borrowed by the secure snippet instead (see db.bindParent).
 	db.bindMode = 'off'
 	db.bind = false
 	db.prevPad4 = nil
+	-- 0.11.0 secure-snippet key: which key the button borrows while it is shown.
+	-- 'PAD4' (default, Y) | 'ALT-PAD4' | 'off' (snippet disabled, legacy manual
+	-- /click CPEQButton setup). OUR db only; never a ConsolePort or saved value.
+	local bp = tostring(db.bindParent or ''):upper()
+	if bp == 'ALT-PAD4' then db.bindParent = 'ALT-PAD4'
+	elseif bp == 'OFF' then db.bindParent = 'off'
+	elseif bp == 'PAD4' then db.bindParent = 'PAD4'
+	else db.bindParent = 'PAD4' end
 	-- Crosshair on/off (merged child addon). Default ON; stored in OUR db only.
 	if db.xhair == nil then db.xhair = true end
 	-- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
@@ -881,6 +988,35 @@ local function candidateLabel(c)
 	return c.key .. (extra and ('(' .. extra .. ')') or '')
 end
 
+-- 0.11.0 -- ITEM / SPELL ATTRIBUTES (pattern borrowed from ExtraQuestButton,
+-- ExtraQuestButton/addon.lua:234-246 UpdateAttributes).
+--
+-- The secure `item` and `spell` attributes are kept in step with the action
+-- state OUT OF COMBAT only:
+--   * quest item -> SetAttribute('item', 'item:' .. itemID)
+--   * no item, an assigned spell -> spell=<spellID>
+--   * neither -> both nil (the state driver / useAction branch takes over)
+-- They are read by the ATTRIBUTE_HANDLER snippet above (that is what shows the
+-- button and registers the key) and they are set DIRECTLY -- no macro '/click'
+-- chaining is ever needed or emitted (macro /click is blocked since 11.0.2).
+--
+-- The non-nil value is always written FIRST, so the button never sees a
+-- transient 'nothing to run' state and flickers to hidden between the two
+-- writes.
+local function setTargetAttributes(itemValue, spellValue)
+	if not button then return end
+	if itemValue ~= nil then
+		button:SetAttribute('item', itemValue)
+		button:SetAttribute('spell', spellValue)
+	elseif spellValue ~= nil then
+		button:SetAttribute('spell', spellValue)
+		button:SetAttribute('item', nil)
+	else
+		button:SetAttribute('item', nil)
+		button:SetAttribute('spell', nil)
+	end
+end
+
 -- Factor the protected action state: the legacy fallback and a selected
 -- 'action' candidate use the exact same type=action path. OUT OF COMBAT only;
 -- PRE still counts debugClicks and never overwrites these attributes.
@@ -899,6 +1035,8 @@ local function applyActionState(id)
 	button:SetAttribute('macroSpell1', nil)
 	button:SetAttribute('macroSpell2', nil)
 	button:SetAttribute('hasSecondary', false)
+	-- No item/spell target: useAction (set above) is what the snippet reads.
+	setTargetAttributes(nil, nil)
 	fallback = 'extra-action(' .. actionId .. ')'
 end
 
@@ -919,6 +1057,8 @@ local function applyCastState(kind, id, name)
 		button:SetAttribute('macroSpell2', secondCast('/cast', name))
 		button:SetAttribute('macroItem1', nil)
 		button:SetAttribute('macroItem2', nil)
+		-- Direct secure attribute, no '/click' chain: spell=<spellID>.
+		setTargetAttributes(nil, tonumber(id) or id)
 		fallback = 'spell'
 	else
 		local subject = 'item:' .. id
@@ -926,6 +1066,8 @@ local function applyCastState(kind, id, name)
 		button:SetAttribute('macroItem2', secondCast('/use', subject))
 		button:SetAttribute('macroSpell1', nil)
 		button:SetAttribute('macroSpell2', nil)
+		-- Direct secure attribute, no '/click' chain: item='item:'..itemID.
+		setTargetAttributes('item:' .. id, nil)
 		fallback = 'item'
 	end
 end
@@ -974,6 +1116,10 @@ local function applyFallbackState()
 		button:SetAttribute('macroItem1', nil)
 		button:SetAttribute('macroItem2', nil)
 	end
+	-- 0.11.0: mirror the same targets as direct secure attributes so the
+	-- ATTRIBUTE_HANDLER snippet knows the button has something to run.
+	setTargetAttributes(hasItem and currentItem or nil,
+		hasSpell and db.spell.id or nil)
 	if hasSpell then
 		fallback = 'spell'
 	elseif hasItem then
@@ -1301,6 +1447,41 @@ local function bindingMatch(action)
 end
 M.BindingMatch = bindingMatch
 
+-- 0.11.0 -- SECURE SNIPPET BINDING (pattern borrowed from ExtraQuestButton,
+-- ExtraQuestButton/addon.lua:97-130 UpdateBinding).
+--
+-- db.bindParent is a KEY name ('PAD4', 'ALT-PAD4') or 'off'. The snippet needs
+-- a binding COMMAND for GetBindingKey(), so the configured key is translated
+-- to the command it currently runs (GetBindingAction, read-only). If that does
+-- not resolve to a key we fall back to EXTRAACTIONBUTTON1 -- the command PAD4
+-- usually owns in this setup (see AGENTS.md 'Known state') -- and only then
+-- give up. Nothing here writes a binding: every call is read-only.
+local function resolveBindingParent()
+	local configured = db.bindParent
+	if configured == 'off' or not configured then return configured, nil end
+	local getter = rawget(_G, 'GetBindingKey')
+	local function keysFor(cmd)
+		if type(getter) ~= 'function' or not cmd then return nil end
+		local ok, k = pcall(getter, cmd)
+		if not ok then return nil end
+		return k
+	end
+	local command = readBindingAction(configured)
+	if not command or command == '' or command == 'NONE' then
+		command = configured
+	end
+	-- A gamepad key that does not resolve to a command of its own still lives
+	-- on EXTRAACTIONBUTTON1 in this setup (see AGENTS.md 'Known state'), so
+	-- 'PAD4' and 'ALT-PAD4' both fall back to the command the game actually
+	-- stores the key under.
+	if not keysFor(command) and tostring(configured):find('PAD', 1, true) then
+		command = 'EXTRAACTIONBUTTON1'
+	end
+	if not keysFor(command) then return configured, nil end
+	return configured, command
+end
+M.ResolveBindingParent = resolveBindingParent
+
 local function bindingDiag()
 	local pad4 = readBindingAction('PAD4') or 'none'
 	local alt = readBindingAction('ALT-PAD4') or 'none'
@@ -1313,19 +1494,74 @@ local function bindingDiag()
 		local ok, v = pcall(button.IsEnabled, button)
 		if ok then enabled = tostring(v == true) end
 	end
+	local keyName, command = resolveBindingParent()
 	local hint
-	if bindingMatch(pad4) == 'yes' then
-		hint = 'PAD4 already clicks our button; this addon did not bind it'
+	if db.bindParent == 'off' then
+		hint = 'secure snippet off; set Y (PAD4) in game to /click CPEQButton'
+	elseif bindingMatch(pad4) == 'yes' then
+		hint = 'PAD4 already clicks our button; the snippet re-asserts it'
+	elseif command then
+		hint = ('secure snippet borrows %s from the %s binding via SetBindingClick')
+			:format(tostring(keyName), tostring(command))
 	else
-		hint = 'this addon does not bind; set Y (PAD4) in game to /click CPEQButton'
+		hint = 'secure snippet has no resolvable key for ' .. tostring(keyName)
 	end
 	return table.concat({
-		('CPEQ bind: mode=%s key=PAD4 action=%s altAction=%s match=%s button=%s shown=%s enabled=%s'):format(
-			tostring(db.bindMode), pad4, alt, bindingMatch(pad4), BUTTON_NAME, shown, enabled),
+		('CPEQ bind: mode=%s key=PAD4 action=%s altAction=%s match=%s button=%s shown=%s enabled=%s bindParent=%s bindingCommand=%s driver=%s'):format(
+			tostring(db.bindMode), pad4, alt, bindingMatch(pad4), BUTTON_NAME, shown, enabled,
+			tostring(db.bindParent), tostring(command or 'none'),
+			tostring(lastDriver or 'none')),
 		'CPEQ bind: hint=' .. hint,
 	}, '\n')
 end
 M.BindingDiag = bindingDiag
+
+-- Stamp the snippet and the state driver. OUT OF COMBAT only; in combat we set
+-- `pendingBind` and PLAYER_REGEN_ENABLED applies it (the ExtraQuestButton
+-- `addon:DeferMethod(self, 'UpdateBinding')` defer pattern).
+--
+-- State driver (ExtraQuestButton/addon.lua:120):
+--   * the default PAD4 key competes with the native extra action bar, so the
+--     bar (and any pet battle) hides us -> ClearBindings() -> PAD4 goes back
+--     to EXTRAACTIONBUTTON1 and the game handles the press itself;
+--   * any other key only yields during a pet battle.
+-- `bindingStamp` is written last: it always changes, so the freshly stamped
+-- snippet runs once and (re)registers the key even when the driver's own
+-- 'state-visible' value did not change.
+local function updateBinding()
+	if not button then return end
+	if inCombat() then pendingBind = true; return end
+	pendingBind = false
+
+	local keyName, command = resolveBindingParent()
+	local snippet, driver
+	if command then
+		snippet = ATTRIBUTE_HANDLER:format(command)
+		if keyName == 'PAD4' then
+			driver = '[extrabar][petbattle] hide; show'
+		else
+			driver = '[petbattle] hide; show'
+		end
+	end
+
+	if snippet ~= lastSnippet then
+		button:SetAttribute('_onattributechanged', snippet)
+		lastSnippet = snippet
+	end
+	if driver ~= lastDriver then
+		if type(UnregisterStateDriver) == 'function' then
+			UnregisterStateDriver(button, 'visible')
+		end
+		if driver and type(RegisterStateDriver) == 'function' then
+			RegisterStateDriver(button, 'visible', driver)
+		end
+		lastDriver = driver
+	end
+
+	bindingStamp = bindingStamp + 1
+	button:SetAttribute('binding', bindingStamp)
+end
+M.UpdateBinding = updateBinding
 
 -- Factor the secure wiring so it can be re-applied on regen WITHOUT wrapping
 -- twice (which would stack two PRE preBodies and corrupt the step sequence).
@@ -1359,12 +1595,20 @@ local function ensureButton()
 		header = CreateFrame('Frame', 'CPEQHeader', nil, 'SecureHandlerBaseTemplate')
 	end
 	button = CreateFrame('Button', BUTTON_NAME, UIParent,
-		'SecureActionButtonTemplate,SecureHandlerBaseTemplate')
-	-- LeftButtonUp only: one click per press. Registering AnyUp (or both
-	-- Down/Up) can deliver two clicks or none depending on the input path.
+		'SecureActionButtonTemplate,SecureHandlerBaseTemplate,'
+		.. 'SecureHandlerStateTemplate,SecureHandlerAttributeTemplate')
+	-- 0.11.0: SecureHandlerAttributeTemplate is REQUIRED -- without it the
+	-- '_onattributechanged' ATTRIBUTE_HANDLER snippet is never executed.
+	-- SecureHandlerStateTemplate matches the ExtraQuestButton template list and
+	-- backs the 'visible' state driver. LeftButtonUp only: one click per press.
+	-- Registering AnyUp (or both Down/Up) can deliver two clicks or none
+	-- depending on the input path.
 	button:RegisterForClicks('LeftButtonUp')
-	-- The button is the binding target, so it stays shown and enabled. A hidden
-	-- protected button is not a reliable click target for key bindings.
+	-- The button is the binding target while it is shown. Since 0.11.0 the
+	-- ATTRIBUTE_HANDLER snippet may hide it (extra action bar up / pet battle /
+	-- nothing to run) and ClearBindings() hands the key back, so "hidden" is
+	-- now a deliberate state and no longer a broken binding. When the snippet is
+	-- switched off (`/cpsmart bind off`) the button is kept shown as before.
 	-- There is no texture/anchor, so "shown" costs nothing on screen; do NOT
 	-- replace this with SetAlpha(0) + Hide.
 	if button.Enable then pcall(button.Enable, button) end
@@ -1374,7 +1618,13 @@ local function ensureButton()
 	button:SetAttribute('mode', db.mode or 'item')
 	applyWiring()
 	stampCurrent()
+	-- Snippet + state driver last: stampCurrent() has already filled the
+	-- item/spell attributes, so the first 'state-visible' evaluation sees the
+	-- real state and registers the key.
+	updateBinding()
+	if lastSnippet == nil and button.Show then pcall(button.Show, button) end
 	pending = false
+	pendingBind = false
 	return button
 end
 
@@ -1845,11 +2095,13 @@ local function slash(msg)
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
-		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
+		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off bindParent=%s bindingCommand=%s button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
 			M.Version, tostring(db.mode), castModeName(), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
 			button and tostring(button:GetAttribute('step')) or 'none',
+			tostring(db.bindParent),
+			tostring((select(2, resolveBindingParent())) or 'none'),
 			BUTTON_NAME,
 			anchorText,
 			db.xhair == false and 'off' or 'on',
@@ -1869,6 +2121,10 @@ local function slash(msg)
 			.. '\nCPEQ key: button=' .. BUTTON_NAME
 			.. '; this addon does not bind keys. Set Y (PAD4) in the game to '
 			.. "'/click " .. BUTTON_NAME .. "'."
+			.. '\nCPEQ snippet: bindParent=' .. tostring(db.bindParent)
+			.. ' command=' .. tostring((select(2, resolveBindingParent())) or 'none')
+			.. ' driver=' .. tostring(lastDriver or 'none')
+			.. ' handler=' .. (lastSnippet and 'on' or 'off')
 			.. '\nCPEQ_Y=' .. macroStatusText('CPEQ_Y')
 			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear'))
 	elseif cmd == 'macros' then
@@ -1907,13 +2163,28 @@ local function slash(msg)
 			say('CPEQ: usage: /cpeq extra auto|on|off')
 		end
 	elseif cmd == 'bind' then
-		-- READ-ONLY. This addon never writes bindings. Every argument (bind,
-		-- alt, off, anything) is ignored; only the diagnostic is printed so a
-		-- player can see what PAD4 currently does and bind it themselves.
-		say(bindingDiag())
-		if rest and rest ~= '' then
-			say('CPEQ: bind is read-only; no binding was changed. '
-				.. 'Set Y (PAD4) in the game yourself to /click CPEQButton.')
+		-- SAVED BINDINGS ARE ALWAYS READ-ONLY: db.bindMode stays 'off' and no
+		-- binding-write API exists in this file (the offline suite proves it).
+		-- The arguments only choose WHICH KEY the secure snippet borrows while
+		-- the button is shown (0.11.0, ExtraQuestButton pattern):
+		--   pad4 -> 'PAD4' (default)   alt -> 'ALT-PAD4'   off -> snippet off
+		-- The snippet itself (ATTRIBUTE_HANDLER + [extrabar]/[petbattle] state
+		-- driver) is what actually registers and releases the key.
+		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
+		if v == 'pad4' or v == 'alt' or v == 'off' then
+			db.bindParent = (v == 'pad4' and 'PAD4')
+				or (v == 'alt' and 'ALT-PAD4') or 'off'
+			updateBinding()
+			say(bindingDiag())
+			say('CPEQ: bind -> ' .. v
+				.. ': the secure snippet borrows that key while CPEQButton is shown;'
+				.. ' saved bindings stay read-only and were not changed.')
+		else
+			say(bindingDiag())
+			if rest and rest ~= '' then
+				say('CPEQ: bind is read-only; no saved binding was changed. '
+					.. 'Usage: /cpsmart bind pad4|alt|off')
+			end
 		end
 	elseif cmd == 'icon' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
@@ -1956,7 +2227,7 @@ local function slash(msg)
 		say('CPEQ: /cpeq spell <name|id> | item | reset | status | macros (read-only)'
 			.. ' | next (alias cycle) | candidates | diag | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
-			.. ' bind (read-only) |'
+			.. ' bind pad4|alt|off (saved bindings stay read-only) |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
 	end
 end
@@ -2052,6 +2323,13 @@ local function ensureEvents()
 			or event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'UPDATE_BINDINGS' then
 			refreshCandidates()
 			refreshIcon()
+			-- 0.11.0: the extra bar coming up/down changes which key we may
+			-- borrow and the player may have re-bound Y. Re-run UpdateBinding
+			-- (deferred in combat via pendingBind).
+			if event == 'UPDATE_BINDINGS' or event == 'UPDATE_EXTRA_ACTIONBAR'
+				or event == 'PLAYER_ENTERING_WORLD' then
+				updateBinding()
+			end
 			return
 		end
 		if event == 'PLAYER_REGEN_ENABLED' then
@@ -2063,6 +2341,10 @@ local function ensureEvents()
 			if button then button:SetAttribute('step', 1) end
 			stampCurrent()
 			refreshIcon()
+			-- Deferred (in-combat) snippet / state driver update: the offline
+			-- equivalent of ExtraQuestButton's
+			-- `addon:DeferMethod(self, 'UpdateBinding')`.
+			updateBinding()
 			pending = false
 			return
 		end
@@ -2073,6 +2355,7 @@ local function ensureEvents()
 			refreshCandidates()
 			refreshItemMacro()
 			refreshIcon()
+			updateBinding()
 			return
 		end
 		-- Quest / bag / watch changes: re-read read-only candidate sources and
@@ -2099,6 +2382,11 @@ end
 ensureEvents()
 
 M.PRE = PRE
+-- 0.11.0 secure attribute snippet (test handle): the raw template with its
+-- single %s for the resolved binding command. It is stamped into the button's
+-- '_onattributechanged' attribute by updateBinding().
+M.AttributeHandler = ATTRIBUTE_HANDLER
+M.GetStateDriver = function() return lastDriver end
 M.GetFallback = function() return fallback end
 M.GetActionId = function() return actionId end
 M.IsUseAction = function() return useAction end

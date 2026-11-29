@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.10.1** (읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환. 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.0** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -12,21 +12,33 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 
 - `Interface/AddOns/ConsolePort_SmartExtraButton/`에 넣고 활성화한다.
 - **0.9.0 사고 경위:** 0.8.0은 `SetBindingClick`/`SetBinding`/`SaveBindings`/`ClearOverrideBindings`와 `SetOverrideBindingClick`(PAD4·ALT-PAD4)으로 게임패드 바인딩을 직접 썼다. ConsolePort도 게임패드 바인딩을 스스로 다시 쓰기 때문에 두 주체가 충돌했고, 클라이언트를 강제 종료했을 때 인게임 바인딩이 초기화됐다(디스크의 WTF 사본은 정상이었다).
-- **0.9.0 규칙:** 이 애드온은 키 바인딩을 **전혀 쓰지 않는다.** `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`, `ClearOverrideBindings`, `SetOverrideBindingClick` 호출이 코드에 없다. `db.bindMode`는 로드 시 항상 `off`로 강제되고, 예전 저장값의 `db.prevPad4`는 삭제된다.
-- 버튼 `CPEQButton`은 그대로 존재한다. 사용자가 게임의 **키 설정**에서 Y(PAD4) 또는 원하는 키를 `/click CPEQButton`(또는 `/click` 매크로)에 직접 연결한다.
+- **0.9.0 규칙 (0.11.0에서도 유지):** 이 애드온은 **저장된 키 바인딩을 쓰지 않는다.** 전역 `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`, `ClearOverrideBindings`, `SetOverrideBindingClick` 호출이 코드에 없다. `db.bindMode`는 로드 시 항상 `off`로 강제되고, 예전 저장값의 `db.prevPad4`는 삭제된다.
+- **0.11.0 — 보안 스니펫 방식으로 키를 대여한다 (ExtraQuestButton 패턴 차용).** `db.bindMode='off'`의 의미는 "저장 바인딩을 쓰지 않는다"이고, 실제 동작은 아래 스니펫이 한다.
+  - 버튼은 `SecureHandlerAttributeTemplate`을 포함한 템플릿을 가지며, `_onattributechanged` 스니펫(`ATTRIBUTE_HANDLER`)이 실행된다.
+  - **표시 중:** `GetBindingKey(bindingParent)`로 키를 조회해 **프레임 메소드** `self:SetBindingClick(1, key, self, 'LeftButton')`(2번 슬롯도 동일)로 등록 → Y를 누르면 그대로 `CPEQButton`이 눌린다.
+  - **숨김:** **프레임 메소드** `self:ClearBindings()` → 키가 원래 바인딩(보통 `EXTRAACTIONBUTTON1`)으로 복귀한다.
+  - `bindingParent`는 `db.bindParent`(`'PAD4'` 기본 | `'ALT-PAD4'` | `'off'`)를 읽기 전용 `GetBindingAction`으로 바인딩 커맨드로 번역한 값이다. `/cpsmart bind pad4|alt|off`로 바꾼다.
+  - state driver: 키가 `PAD4`면 `[extrabar][petbattle] hide; show`, 그 외엔 `[petbattle] hide; show`. **기타행동 바가 뜨면 우리 버튼이 숨고 PAD4가 네이티브 기타행동으로 복귀**한다. 펫배틀도 숨는다.
+  - 전투 중 갱신은 `pendingBind`로 미루고 `PLAYER_REGEN_ENABLED`에 반영한다.
+  - 위의 전역 바인딩 쓰기 API는 스니펫 안에서도 **호출하지 않는다.** 프레임 로컬 `SetBindingClick`/`ClearBindings`만 쓰므로 저장된 바인딩은 건드릴 수 없다(0.9.0 사고 방지).
+- 버튼 `CPEQButton`은 그대로 존재한다. 스니펫이 꺼져 있으면(`off`) 사용자가 게임의 **키 설정**에서 Y(PAD4) 또는 원하는 키를 `/click CPEQButton`(또는 `/click` 매크로)에 직접 연결한다.
 - **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정:** 로드 시 전역 매크로 2개를 **없을 때만** 만든다.
   - `CPEQ_Y` — 아이콘 `INV_Misc_QuestionMark`, 본문 `/click CPEQButton`
   - `CPEQ_Clear` — 아이콘 `Spell_Shadow_MindBlink`, 본문 `/cleartarget`
   - 이미 같은 이름의 매크로가 있으면 아이콘·본문을 **바꾸지 않는다**(사용자 수정 보존). `CreateMacro` 실패는 pcall로 잡아 채팅에 한 줄 경고만 출력하고 재시도하지 않는다.
   - 두 매크로는 Y(PAD4), B(PAD2) 또는 원하는 슬롯에 **사용자가 게임 UI에서 직접 지정**한다. 애드온은 어떤 키도 바인딩하지 않는다.
 - `/cpsmart status`는 `binding=off`, `button=CPEQButton`과 함께 `CPEQ_Y=created|exists|failed`, `CPEQ_Clear=created|exists|failed` 두 줄을 출력한다. `/cpsmart macros`는 현재 매크로 이름·아이콘·본문 첫 줄을 **읽기 전용**으로 보여준다.
-- `/cpsmart bind`는 **읽기 전용 진단**이다. `GetBindingAction('PAD4')`, `GetBindingAction('ALT-PAD4')`, `bindMode`, 버튼 이름만 출력한다. `bind`, `alt`, `off`, `on`, `pad4` 등 **어떤 인자도 바인딩을 변경하지 않는다.**
+- `/cpsmart bind`는 **저장 바인딩 진단**이다. `GetBindingAction('PAD4')`, `GetBindingAction('ALT-PAD4')`, `bindMode`, 버튼 이름, `bindParent`, 번역된 `bindingCommand`, 활성 `driver`를 출력한다. 인자 `pad4|alt|off`는 **`db.bindParent`만 바꾼다**(스니펫이 대여할 키를 고르는 것) — 저장된 바인딩은 어떤 인자에도 변경되지 않는다. 인자 없이 부르면 진단만 출력한다.
 - 이전 폴더 `AddOns/ConsolePort_ExtraQuestButton/`이 남아 있으면 두 벌이 동시에 로드된다. 배포 스크립트는 이 폴더를 **삭제하지 않고 경고만** 출력한다. 정리는 사용자 승인 후 수동으로 한다.
 
 ### 버튼과 클릭 대상
 
 - 버튼은 `RegisterForClicks('LeftButtonUp')`만 등록한다(다운/업 중복 클릭 방지).
-- 이제 바인딩의 대상이 아니라 `/click CPEQButton`의 대상이지만, 화면에 텍스처가 없어 `Enable()` + `Show()` 상태를 유지하는 비용은 없다. 숨김 상태의 보호 버튼은 매크로 클릭 대상으로 신뢰할 수 없으므로 `SetAlpha(0)`+`Hide()`로 대체하지 않는다.
+- **0.11.0부터 버튼은 조건에 따라 숨고/나타난다.** 표시 중일 때만 스니펫이 키를
+  등록하고, 숨으면 `ClearBindings()`가 키를 되돌린다. 템플릿은
+  `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`.
+  스니펫을 `off`로 끄면(예전 방식) 예전처럼 항상 `Show()` 상태를 유지한다.
+  `SetAlpha(0)`+`Hide()`는 쓰지 않는다.
 
 ## 사용법
 
@@ -46,7 +58,8 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 /cpsmart target           /cpsmart anchor target 의 짧은 별칭
 /cpsmart castmode soft|aim  1번 누름 방식 (기본 soft, 아래 참고)
 /cpsmart extra auto|on|off  기타행동 분기 (기본 auto, 아래 참고)
-/cpsmart bind             바인딩 진단만 출력 (읽기 전용, 인자는 무시되고 아무것도 변경하지 않음)
+/cpsmart bind pad4|alt|off  스니펫이 대여할 키 를 선택 (pad4 기본, off=스니펫 끔)
+/cpsmart bind             저장 바인딩 진단 출력 (저장 바인딩은 어떤 인자에도 변경되지 않음)
 /cpsmart icon on|off      크로스바 Y 슬롯 아이콘 표시 (기본 on)
 /cpsmart xhair on|off     십자선 점유/표시 제어 (기본 on, CPEQDB 저장)
 /cpsmart y <0.01..0.99>   CursorCenteredYPos CVar 를 즉시 변경하고 십자선 재배치
@@ -224,7 +237,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 ### 알려진 인게임 증상 (0.5.0 배포본)
 
 - 증상: Y를 눌러도 반응이 없고 크로스바 아이콘만 정상 갱신됨 → 매크로/아이콘 해석은 되지만 클릭이 버튼에 전달되지 않는 상태.
-- 0.9.0은 0.8.0의 바인딩 쓰기를 전부 제거했다. 애드온은 이제 **어떤 바인딩도 쓰지 않는다.** 사용자가 게임 키 설정에서 Y(PAD4)를 `/click CPEQButton`에 직접 연결해야 한다. `/cpsmart status`가 버튼 이름과 안내를, `/cpsmart bind`가 읽기 전용 진단을 출력한다.
+- 0.9.0은 0.8.0의 바인딩 쓰기를 전부 제거했다. 애드온은 이제 **저장된 어떤 바인딩도 쓰지 않는다.** 0.11.0부터는 보안 스니펫이 표시 중인 동안 프레임 로컬 `SetBindingClick`으로 키를 대여하고, 숨을 때 `ClearBindings()`로 돌려준다(ExtraQuestButton 패턴). `/cpsmart status`가 버튼 이름과 스니펫 상태를, `/cpsmart bind`가 진단을 출력한다.
 - 0.9.1은 `CPEQ_Y`/`CPEQ_Clear` 전역 매크로를 없을 때만 자동 생성한다. **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**하므로 바인딩 사고가 재발하지 않는다.
 - 0.9.2는 퀘스트 아이템 해석 버그를 고쳤다. `GetQuestLogSpecialItemInfo`에 questID를 넘겨 아이템을 찾지 못해 매크로가 `/click ExtraActionButton1`만 남던 문제였다. ExtraQuestButton과 동일하게 `questID→logIndex` 변환 후 인덱스로 호출한다.
 - 0.9.3은 이전 본문의 `CPEQ_Y`/`CPEQ_Clear` 전역 매크로만 전투 밖에서 `#showtooltip`가 붙은 본문으로 자동 갱신한다. 사용자가 수정한 매크로는 그대로 유지한다.
@@ -240,7 +253,13 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.10.1): `passed=610 failed=0 scenarios=126`.
+현재 기준(0.11.0): `passed=666 failed=0 scenarios=134`.
+
+**인게임 미검증 (0.11.0):** PAD4가 스니펫의 `SetBindingClick`으로 실제로 우리
+버튼을 누르는지, 기타행동 바가 뜨면 PAD4가 `EXTRAACTIONBUTTON1`로 복귀하는지,
+펫배틀 숨김, `/cpsmart bind alt|off` 실측, 프레임 메소드 `SetBindingClick` 첫
+인자의 정확한 의미(인덱스 vs 우선순위 — ExtraQuestButton은 `1`/`2`, AzerPad은
+`true`를 쓰며 둘 다 배포판에 존재).
 
 ## 진단 기록 (ConsolePort_BugFix 로 이전)
 

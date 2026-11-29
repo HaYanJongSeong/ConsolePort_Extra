@@ -47,22 +47,63 @@ selects the step-1 body; step 2 is identical in both modes.
 starts targeting. `/cpsmart castmode soft|aim` persists the choice in `CPEQDB`;
 re-stamping happens out of combat only.
 
-## Bindings: the addon writes none (0.9.0)
+## Bindings: the addon writes none (0.9.0, refined by 0.11.0)
 
 0.8.0 wrote `PAD4` bindings (`SetBindingClick`/`SetBinding`/`SaveBindings`) and
 used `ClearOverrideBindings`/`SetOverrideBindingClick`. ConsolePort also
 rewrites gamepad bindings, and the in-game binding set was reset on a
-force-close. 0.9.0 removes every binding write:
+force-close. 0.9.0 removes every binding WRITE:
 
 - `db.bindMode` is always `off`; a stale `bind`/`alt` is normalized and
   `db.prevPad4` is deleted on load.
-- The button `CPEQButton` remains. The player sets Y (PAD4) — or any key — in
-  the game's Keybindings to `/click CPEQButton`.
-- No re-apply hook, no `C_Timer` re-apply and no binding event path exists.
-- `/cpsmart bind` is read-only: `GetBindingAction('PAD4')`,
-  `GetBindingAction('ALT-PAD4')`, `bindMode`, button name. Arguments are ignored.
+- The button `CPEQButton` remains. The player may still set Y (PAD4) — or any
+  key — in the game's Keybindings to `/click CPEQButton`.
+- No binding-write API, no re-apply hook, no `C_Timer` re-apply and no binding
+  WRITE path exists.
 - `match=yes|no|unknown` is a text check of the PAD4 action. `match=no` means
   the key does something else; the player can rebind it in game.
+
+### Secure snippet key borrow (0.11.0)
+
+The 0.5.0/0.7.2 symptom ("Y does nothing") is answered with the pattern
+ExtraQuestButton (p3lim) already ships:
+
+- `ATTRIBUTE_HANDLER` (ExtraQuestButton/addon.lua:23-58) is stamped into
+  `CPEQButton`'s `_onattributechanged`. It runs only because the button now
+  carries `SecureHandlerStateTemplate, SecureHandlerAttributeTemplate`
+  (full template list:
+  `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`).
+- `item` / `spell` / `useAction` / `state-visible` changes decide show/hide:
+  - shown -> `GetBindingKey(bindingParent)` then the FRAME METHODS
+    `self:SetBindingClick(1, key1, self, 'LeftButton')` and
+    `self:SetBindingClick(2, key2, self, 'LeftButton')`;
+  - hidden -> `self:ClearBindings()`, which returns the key to the binding it
+    had before we borrowed it.
+- The GLOBAL writers stay absent: `SetBinding`, `SaveBindings`,
+  `SetOverrideBindingClick`, `ClearOverrideBindings`, `GetCurrentBindingSet`
+  are never called, so the saved binding set is unreachable and the 0.9.0
+  incident cannot recur. Only the offline suite's AB1/AB7 checks enforce this.
+- `db.bindParent` (`'PAD4'` default, `'ALT-PAD4'`, `'off'`) is OUR SavedVariables
+  key. It is translated to a binding COMMAND with the read-only
+  `GetBindingAction` before it is handed to `GetBindingKey`;
+  `EXTRAACTIONBUTTON1` is the fallback (PAD4 usually runs that command).
+  `/cpsmart bind pad4|alt|off` changes only this value.
+- State driver (ExtraQuestButton/addon.lua:120):
+  `RegisterStateDriver(button, 'visible', '[extrabar][petbattle] hide; show')`
+  for the default `PAD4` key, `'[petbattle] hide; show'` otherwise. The extra
+  action bar coming up hides us, `ClearBindings()` restores PAD4 to the native
+  `EXTRAACTIONBUTTON1`, and the game handles the press. Pet battles hide too.
+- `updateBinding()` re-stamps the snippet and driver on `UPDATE_BINDINGS`,
+  `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`, `PLAYER_LOGIN` and
+  `PLAYER_REGEN_ENABLED`; in combat it sets `pendingBind` instead
+  (ExtraQuestButton's `addon:DeferMethod(self, 'UpdateBinding')` pattern).
+- Direct target attributes (ExtraQuestButton:234-246 `UpdateAttributes`):
+  `SetAttribute('item', 'item:' .. itemID)` when a quest item is resolved,
+  `spell = <spellID>` when a spell is chosen, both nil otherwise. There is no
+  `/click ExtraActionButton1` substitution. The two-step press still executes
+  through `type='macro'` + `macroItem1/2` / `macroSpell1/2`, and the extra
+  action fallback is still the protected `type='action'` -- the new attributes
+  are the snippet's signal, not a replacement for the pipeline.
 
 The in-game cause of the 0.5.0 "Y does nothing" report is not confirmed; these
 changes deliberately cover both the overwritten and the never-registered cases
