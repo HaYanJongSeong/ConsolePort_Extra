@@ -98,23 +98,13 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 5. `sha256sum` repo and install copies, they must match.
 6. Commit with a clean tree.
 
-## Diagnostics (read only)
+## Diagnostics (chat only)
 
-The newest state is auto-written to `CPEQDB.diag` in
-`WTF/Account/<id>/SavedVariables/ConsolePort_SmartExtraButton.lua`, so it can
-be inspected without typing a chat command. It refreshes on
-`PLAYER_ENTERING_WORLD`, `PLAYER_REGEN_ENABLED`, `PLAYER_TARGET_CHANGED`,
-`PLAYER_SOFT_ENEMY_CHANGED`, `PLAYER_SOFT_INTERACT_CHANGED`, every macro
-rewrite, and a 30 s poll. Keys: `version, at, castmode, anchor, anchorSource,
-step, mode, macro1, macro2, item, spell, bindingAction, bindingMatch,
-bindingKeyAlt, target, targetHostile, softenemy, softinteract, mouseover,
-crosshairOwner, softTipFound, reapplies, lastReapply`. A separate 0.25 s poll
-records the mouse-hover frame in `hoverFrame`, `hoverFoci`, `hoverParentChain`
-and `hoverTooltip` (written only when the text changes). Failures of pcall-guarded
-client reads go to `CPEQDB.diag.errors` (last 5 `{at, msg}`); the global error
-handler is not replaced. `/cpsmart dump` prints a <=10 line summary. The
-snapshot never changes the target, bindings, macros, CVars or ConsolePort
-settings.
+Diagnostic recording moved to the separate `ConsolePort_BugFix` addon
+(`CPBugFixDB.diag`); this addon no longer writes `CPEQDB.diag`. `/cpsmart
+status`, `/cpsmart diag` and `/cpsmart bind` print to chat only and never
+write a file. The snapshot never changes the target, bindings, macros, CVars
+or ConsolePort settings.
 
 ## Hard constraints
 

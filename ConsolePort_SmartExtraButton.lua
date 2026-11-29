@@ -84,7 +84,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.6.4'
+M.Version = '0.7.0'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -94,17 +94,12 @@ local WANT_CROSSHAIR_Y = '0.675'
 local BUTTON_NAME = 'CPEQButton'
 
 -- Shared crosshair state: ConsolePort_SoftTip owns the crosshair when installed.
--- Declared early so diagnostics resolve it as an upvalue.
 local SHARE_KEY = 'ConsolePort_SmartExtraButton'
 local usingShared = false
 local sharedOwner = nil
 
 local inCombatOverride = nil -- test-only override via M.SetInCombat
 local button, header, events
--- Defined later (needs the rewrites and binding readers); called from the
--- macro stampers and the event handlers below.
-local refreshDiag
-local recordError
 local wrapped, pending
 local currentItem = nil
 local currentSource = 'fallback'
@@ -210,62 +205,6 @@ if not db.anchorMigrated then
 		anchorSource = 'migrated'
 	end
 	db.anchorMigrated = true
-end
-
--- Read-only diagnostic snapshot, persisted in CPEQDB.diag so it can be read
--- from WTF/Account/<id>/SavedVariables/ConsolePort_SmartExtraButton.lua
--- without typing any in-game command. Only the newest values are kept (no
--- history array); errors keep at most the last 5 entries.
-if type(db.diag) ~= 'table' then db.diag = {} end
-if type(db.diag.errors) ~= 'table' then db.diag.errors = {} end
-local DIAG_MAX_ERRORS = 5
-
-local function epochSeconds()
-	local f = rawget(_G, 'time')
-	if type(f) ~= 'function' then return nil end
-	local ok, v = pcall(f)
-	if ok and type(v) == 'number' then return v end
-	return nil
-end
-
--- Session stamps. loadedAt is captured ONCE when this file runs, so the
--- SavedVariables file always shows which version loaded and when, even after a
--- later write refreshes at/savedAt. savedAt is the time of the last snapshot
--- write. Both are written by every snapshot (no value comparison), so a stale
--- file (old loadedVersion) is distinguishable from a fresh one.
-local diagLoadedAt = epochSeconds()
-if diagLoadedAt == nil then
-	local gt = rawget(_G, 'GetTime')
-	if type(gt) == 'function' then
-		local ok, v = pcall(gt)
-		if ok and type(v) == 'number' then diagLoadedAt = v end
-	end
-end
-
-recordError = function(msg)
-	local d = db.diag
-	if type(d) ~= 'table' then return end
-	local list = d.errors
-	if type(list) ~= 'table' then list = {}; d.errors = list end
-	local at = epochSeconds()
-	if at == nil then
-		local gt = rawget(_G, 'GetTime')
-		if type(gt) == 'function' then
-			local ok, v = pcall(gt)
-			if ok and type(v) == 'number' then at = v end
-		end
-	end
-	list[#list + 1] = { at = at, msg = tostring(msg) }
-	while #list > DIAG_MAX_ERRORS do table.remove(list, 1) end
-end
-
--- pcall reader for the diagnostic snapshot: a failing client API must never
--- abort the snapshot, and the failure is recorded in CPEQDB.diag.errors.
-local function tryRead(fn, ...)
-	if type(fn) ~= 'function' then return nil end
-	local ok, v = pcall(fn, ...)
-	if not ok then recordError(v); return nil end
-	return v
 end
 
 -- ExtraActionButton1 branch: 'auto' | 'on' | 'off'. Stored in OUR db only.
@@ -376,7 +315,6 @@ end
 local function stampSpell(id, name)
 	button:SetAttribute('macroSpell1', pressOneMacro('/cast', name))
 	button:SetAttribute('macroSpell2', secondCast('/cast', name))
-	if refreshDiag then refreshDiag() end
 end
 
 -- Read-only helpers for self-contained quest-item discovery. Nothing here
@@ -531,7 +469,6 @@ local function refreshItemMacro()
 		button:SetAttribute('hasSecondary', secondary ~= nil)
 		currentItem, currentSource = nil, 'fallback'
 	end
-	if refreshDiag then refreshDiag() end
 end
 
 --------------------------------------------------------------------------------
@@ -834,162 +771,6 @@ local function readBindingKey(action)
 	local ok, key = pcall(f, action)
 	if not ok or key == nil then return nil end
 	return tostring(key)
-end
-
--- READ-ONLY diagnostic snapshot written to CPEQDB.diag. It records what the
--- addon currently intends to do and what the client reports; it never changes
--- the target, a binding, a macro, a CVar or a ConsolePort setting. Only the
--- latest values are kept (no history array). Every client read is pcall
--- guarded; a failure lands in CPEQDB.diag.errors (last 5) and never aborts the
--- snapshot.
-refreshDiag = function()
-	local d = db.diag
-	if type(d) ~= 'table' then d = {}; db.diag = d end
-	if type(d.errors) ~= 'table' then d.errors = {} end
-	local mode = (db.mode == 'spell') and 'spell' or 'item'
-	local key1 = (mode == 'spell') and 'macroSpell1' or 'macroItem1'
-	local key2 = (mode == 'spell') and 'macroSpell2' or 'macroItem2'
-	local function attr(key)
-		if not button or type(button.GetAttribute) ~= 'function' then return nil end
-		local ok, v = pcall(button.GetAttribute, button, key)
-		if not ok then recordError(v); return nil end
-		return v
-	end
-	local action = tryRead(rawget(_G, 'GetBindingAction'), 'PAD4')
-	local altAction = tryRead(rawget(_G, 'GetBindingAction'), 'ALT-PAD4')
-	local at = epochSeconds()
-	if at == nil then at = nowSeconds() end
-	local sp = db.spell
-	d.version = M.Version
-	-- Load stamps: loadedVersion/loadedAt identify the build that actually ran
-	-- (they never change within a session); savedAt moves with every write.
-	d.loadedVersion = M.Version
-	d.loadedAt = diagLoadedAt
-	d.savedAt = at
-	d.at = at
-	d.castmode = castModeName()
-	d.anchor = db.anchor
-	d.anchorSource = anchorSource
-	d.step = attr('step')
-	d.mode = mode
-	d.macro1 = attr(key1)
-	d.macro2 = attr(key2)
-	d.item = currentItem
-	d.spell = (type(sp) == 'table') and sp.name or nil
-	d.bindingAction = action
-	d.bindingMatch = (type(action) == 'string'
-		and action:find(BUTTON_NAME, 1, true) ~= nil) or false
-	d.bindingKeyAlt = altAction
-	d.target = tryRead(rawget(_G, 'UnitExists'), 'target')
-	d.targetHostile = tryRead(rawget(_G, 'UnitCanAttack'), 'player', 'target')
-	d.softenemy = tryRead(rawget(_G, 'UnitExists'), 'softenemy')
-	d.softinteract = tryRead(rawget(_G, 'UnitExists'), 'softinteract')
-	d.mouseover = tryRead(rawget(_G, 'UnitExists'), 'mouseover')
-	d.crosshairOwner = usingShared and 'shared(SoftTip)' or 'own'
-	d.softTipFound = (rawget(_G, 'CPSoftTip') ~= nil)
-	d.reapplies = reapplyCount
-	d.lastReapply = lastReapplyAt
-end
-
--- READ-ONLY mouse-hover snapshot. Records the frame under the cursor (and its
--- parent chain) so an unnamed button such as the follower-dungeon "dungeon
--- support" button can be identified from SavedVariables without typing any
--- command. Every read is pcall guarded and secret values are dropped; nothing
--- creates, moves, shows or hides a frame. Only string fields are compared and
--- written, so a value is re-stored only when its text actually changed.
-local HOVER_FOCI_MAX = 5
-
-local function hoverRead(fn, ...)
-	if type(fn) ~= 'function' then return nil end
-	local ok, a, b, c = pcall(fn, ...)
-	if not ok then return nil end
-	return a, b, c
-end
-
-local function hoverText(v)
-	if type(v) ~= 'string' or v == '' then return nil end
-	if not readable(v) then return nil end
-	return v
-end
-
-local function frameLabel(f)
-	if f == nil then return nil end
-	local name = hoverText(hoverRead(f.GetName, f))
-	if name then return name end
-	local obj = hoverText(hoverRead(f.GetObjectType, f))
-	return 'unnamed:' .. (obj or 'Frame')
-end
-
-local function hoverParentChain(f)
-	local parts = {}
-	local cur = f
-	for _ = 1, 4 do -- the hovered frame plus three parent steps
-		if cur == nil then break end
-		local label = frameLabel(cur)
-		local obj = hoverText(hoverRead(cur.GetObjectType, cur)) or 'Frame'
-		parts[#parts + 1] = (label or 'unnamed:' .. obj) .. '(' .. obj .. ')'
-		cur = hoverRead(cur.GetParent, cur)
-	end
-	if #parts == 0 then return nil end
-	return table.concat(parts, '>')
-end
-
-local function hoverFociText()
-	local getFoci = rawget(_G, 'GetMouseFoci')
-	if type(getFoci) ~= 'function' then return nil end
-	local list = hoverRead(getFoci)
-	if type(list) ~= 'table' then return nil end
-	local parts = {}
-	for i = 1, math.min(#list, HOVER_FOCI_MAX) do
-		local label = frameLabel(list[i])
-		if label then parts[#parts + 1] = label end
-	end
-	if #parts == 0 then return nil end
-	return table.concat(parts, ',')
-end
-
-local function hoverTooltipText()
-	local tip = rawget(_G, 'GameTooltip')
-	if tip == nil then return nil end
-	if hoverRead(tip.IsShown, tip) ~= true then return nil end
-	local fs = rawget(_G, 'GameTooltipTextLeft1')
-	if fs == nil then return nil end
-	return hoverText(hoverRead(fs.GetText, fs))
-end
-
-local function setDiagText(d, key, value)
-	if d[key] ~= value then d[key] = value end
-end
-
--- The four hover keys must exist in the SavedVariables file even when nothing
--- is hovered. Lua drops nil assignments, so "no frame / no tooltip" is stored
--- as `false`; a string means a real value was read. force=true writes all four
--- unconditionally (no comparison); the 0.25 s poll compares.
-local function hoverField(v)
-	if v == nil then return false end
-	return v
-end
-
-local function refreshHoverDiag(force)
-	local d = db.diag
-	if type(d) ~= 'table' then d = {}; db.diag = d end
-	if type(d.errors) ~= 'table' then d.errors = {} end
-	local focus = hoverRead(rawget(_G, 'GetMouseFocus'))
-	local frame = hoverField(frameLabel(focus))
-	local foci = hoverField(hoverFociText())
-	local chain = hoverField(hoverParentChain(focus))
-	local tip = hoverField(hoverTooltipText())
-	if force then
-		d.hoverFrame = frame
-		d.hoverFoci = foci
-		d.hoverParentChain = chain
-		d.hoverTooltip = tip
-	else
-		setDiagText(d, 'hoverFrame', frame)
-		setDiagText(d, 'hoverFoci', foci)
-		setDiagText(d, 'hoverParentChain', chain)
-		setDiagText(d, 'hoverTooltip', tip)
-	end
 end
 
 local function bindingDiag()
@@ -1614,44 +1395,6 @@ local function slash(msg)
 		-- Diagnostic alias only: /cpeq cursor prints read-only diagnostics,
 		-- it does NOT set the anchor. Use /cpeq anchor cursor for that.
 		say(diag())
-	elseif cmd == 'dump' then
-		-- Compact read-only summary of CPEQDB.diag (max 10 lines).
-		local d = db.diag
-		if type(d) ~= 'table' or d.at == nil then
-			say('CPEQ dump: no diag snapshot yet')
-		else
-			local function oneLine(v)
-				if v == nil or v == false then return 'none' end
-				return tostring(v):gsub('\n', '|n')
-			end
-			local errs = d.errors or {}
-			local lastErr = errs[#errs]
-			local lines = {
-				('CPEQ dump: v=%s at=%s mode=%s castmode=%s step=%s anchor=%s(%s)'):format(
-					tostring(d.version), tostring(d.at), tostring(d.mode),
-					tostring(d.castmode), tostring(d.step), tostring(d.anchor),
-					tostring(d.anchorSource)),
-				'CPEQ dump: macro1=' .. oneLine(d.macro1),
-				'CPEQ dump: macro2=' .. oneLine(d.macro2),
-				('CPEQ dump: item=%s spell=%s'):format(
-					tostring(d.item), tostring(d.spell)),
-				('CPEQ dump: bind PAD4=%s match=%s alt=%s'):format(
-					tostring(d.bindingAction), tostring(d.bindingMatch),
-					tostring(d.bindingKeyAlt)),
-				('CPEQ dump: target=%s hostile=%s softenemy=%s softinteract=%s mouseover=%s'):format(
-					tostring(d.target), tostring(d.targetHostile),
-					tostring(d.softenemy), tostring(d.softinteract),
-					tostring(d.mouseover)),
-				('CPEQ dump: crosshair=%s softTip=%s reapplies=%s lastReapply=%s'):format(
-					tostring(d.crosshairOwner), tostring(d.softTipFound),
-					tostring(d.reapplies), tostring(d.lastReapply)),
-				('CPEQ dump: hover=%s chain=%s'):format(
-					oneLine(d.hoverFrame), oneLine(d.hoverParentChain)),
-				('CPEQ dump: errors=%d last=%s'):format(
-					#errs, lastErr and tostring(lastErr.msg) or 'none'),
-			}
-			say(table.concat(lines, '\n'))
-		end
 	elseif cmd == 'cvars' then
 		-- Read-only report: current vs wanted values and whether this session
 		-- wrote them. Never calls SetCVar itself.
@@ -1667,7 +1410,7 @@ local function slash(msg)
 				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
 				wrote('CursorCenteredYPos')))
 	else
-		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | dump | cvars |'
+		say('CPEQ: /cpeq spell <name|id> | item | reset | status | diag | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
 			.. ' bind [pad4|alt|off] |'
 			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
@@ -1691,32 +1434,15 @@ local function ensureEvents()
 	-- no second (unnamed) event frame is created for the crosshair.
 	events:RegisterEvent('PLAYER_SOFT_ENEMY_CHANGED')
 	events:RegisterEvent('PLAYER_SOFT_INTERACT_CHANGED')
-	events:RegisterEvent('PLAYER_TARGET_CHANGED')
-	-- First PLAYER_ENTERING_WORLD of this session (login or /reload): its
-	-- snapshot is forced, unlike later zone-load PEWs.
-	local firstWorld = true
 	local function handleEvent(_, event, arg1)
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
-			refreshDiag()
 			if db.xhair == false then return end
 			handleCrosshairReaction(event == 'PLAYER_SOFT_ENEMY_CHANGED'
 				and 'softenemy' or 'softinteract')
 			return
 		end
-		if event == 'PLAYER_TARGET_CHANGED' then
-			refreshDiag()
-			return
-		end
 		if event == 'ADDON_LOADED' then
-			-- Our own ADDON_LOADED is the first moment every file of this addon
-			-- is in place: force a full snapshot so the SavedVariables file can
-			-- never keep showing an older build (loadedVersion is written even
-			-- when no value changed).
-			if arg1 == 'ConsolePort_SmartExtraButton' then
-				refreshDiag()
-				refreshHoverDiag(true)
-			end
 			-- Any ADDON_LOADED may be the moment ConsolePort_SoftTip appears
 			-- after us. Adopt its crosshair then, so load order does not matter.
 			if not usingShared and softTipApi() then
@@ -1739,19 +1465,10 @@ local function ensureEvents()
 		end
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
 			or event == 'PLAYER_ENTERING_WORLD' then
-			local firstWorldNow = false
 			if event == 'PLAYER_ENTERING_WORLD' then
 				scheduleReapply()
-				-- The first PLAYER_ENTERING_WORLD of this session is the one
-				-- that follows login or /reload: force a full snapshot there.
-				if firstWorld then
-					firstWorld = false
-					firstWorldNow = true
-				end
 			end
 			refreshIcon()
-			refreshDiag()
-			if firstWorldNow then refreshHoverDiag(true) end
 			return
 		end
 		if event == 'PLAYER_REGEN_ENABLED' then
@@ -1764,7 +1481,6 @@ local function ensureEvents()
 			refreshIcon()
 			pending = false
 			scheduleReapply()
-			refreshDiag()
 			return
 		end
 		if event == 'PLAYER_LOGIN' then
@@ -1772,9 +1488,6 @@ local function ensureEvents()
 			applyTargetingCVars()
 			refreshItemMacro()
 			refreshIcon()
-			-- Forced full snapshot on login (no value comparison).
-			refreshDiag()
-			refreshHoverDiag(true)
 			return
 		end
 		-- Quest changes / ZONE_CHANGED: re-read the quest item out of combat
@@ -1789,32 +1502,12 @@ local function ensureEvents()
 	end
 
 	-- Existing event dispatch is pcall-guarded (no global error handler is
-	-- replaced): a failure is recorded in CPEQDB.diag.errors and posted to chat
-	-- so it is visible without a taint trace.
+	-- replaced): a failure is posted to chat so it is visible without a taint
+	-- trace.
 	events:SetScript('OnEvent', function(frame, event, arg1)
 		local ok, err = pcall(handleEvent, frame, event, arg1)
 		if not ok then
-			recordError('event ' .. tostring(event) .. ': ' .. tostring(err))
 			say('CPEQ: event ' .. tostring(event) .. ' failed: ' .. tostring(err))
-		end
-	end)
-	-- 30 s polling keeps the snapshot fresh when no watched event fires.
-	-- OnUpdate only accumulates numbers and reads the same state.
-	local diagElapsed = 0
-	local hoverElapsed = 0
-	events:SetScript('OnUpdate', function(_, elapsed)
-		local dt = tonumber(elapsed) or 0
-		diagElapsed = diagElapsed + dt
-		if diagElapsed >= 30 then
-			diagElapsed = 0
-			refreshDiag()
-		end
-		-- Hover state changes with the cursor, so refresh it cheaply every
-		-- 0.25 s. The table is only written when the text differs.
-		hoverElapsed = hoverElapsed + dt
-		if hoverElapsed >= 0.25 then
-			hoverElapsed = 0
-			refreshHoverDiag()
 		end
 	end)
 end
@@ -1831,10 +1524,6 @@ initCrosshair()
 if db.xhair == false then setCrosshairEnabled(false) end
 -- Icon overlay last: it needs currentItem/mode from the initial stamp.
 refreshIcon()
--- First snapshot so CPEQDB.diag exists before any watched event fires.
-refreshDiag()
--- Forced first hover record: the four keys exist even with nothing hovered.
-refreshHoverDiag(true)
 
 M.PRE = PRE
 M.EnsureButton = ensureButton
@@ -1849,9 +1538,6 @@ M.ResetStep = resetStep
 M.IsPending = function() return pending end
 M.slash = slash
 M.Diag = diag
-M.RefreshDiag = function() refreshDiag() end
-M.RefreshHoverDiag = function() refreshHoverDiag() end
-M.GetDiag = function() return db.diag end
 M.SetAnchor = setAnchor
 M.SetCastMode = setCastMode
 M.GetCastMode = castModeName

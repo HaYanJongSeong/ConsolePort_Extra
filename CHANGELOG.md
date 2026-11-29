@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 - 2026-11-29 (diagnostic recording moved to ConsolePort_BugFix)
+
+- Removed the automatic `CPEQDB.diag` snapshot, the mouse-hover recording,
+  the 30 s / 0.25 s polling and the `/cpsmart dump` command. Diagnostic
+  recording now lives in the separate `ConsolePort_BugFix` addon
+  (`CPBugFixDB.diag`); disable that addon to stop recording.
+- `CPEQDB.diag` is no longer written. `/cpsmart status`, `/cpsmart diag`,
+  `/cpsmart cursor` and `/cpsmart bind` are chat-only reports.
+- Event dispatch is still pcall-guarded; a failure is printed to chat.
+- No game behaviour change beyond removing the recording.
+- Tests: 470 checks, 86 scenarios.
+
 ## 0.6.4 - 2026-11-29 (forced load snapshot + loaded-version stamps)
 
 - `CPEQDB.diag` is now force-written (no value comparison) at the addon's own
