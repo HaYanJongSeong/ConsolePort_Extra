@@ -108,7 +108,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.9.1'
+M.Version = '0.9.2'
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
 
@@ -457,8 +457,14 @@ end
 local eqbLoaded = false
 
 -- Scan the quest log ourself when ExtraQuestButton is absent/disabled.
--- Supports the retail (questID) and classic (index) signatures. Collect every
--- readable return first, then prefer an item link string over a bare number.
+-- GetQuestLogSpecialItemInfo takes a LOG INDEX, never a questID. Follow
+-- ExtraQuestButton's getValidQuestItem pattern: questID -> GetLogIndexForQuestID
+-- -> GetQuestLogSpecialItemInfo(index). GetInfo may hand back questLogIndex
+-- directly (preferred); otherwise convert the questID via GetLogIndexForQuestID
+-- / GetQuestLogIndexForQuestID, then fall back to the iteration index. Completed
+-- quests are NOT filtered out: if the API still returns an item link we use it
+-- (no EQB noCompleteItems/completeItems correction here). Collect every readable
+-- return first, then prefer an item link string over a bare number.
 local function itemFromQuestLog()
 	local values = {}
 	local function collect(...)
@@ -469,26 +475,48 @@ local function itemFromQuestLog()
 		end
 	end
 
+	local function validIndex(v)
+		return type(v) == 'number' and v > 0 and v == math.floor(v)
+	end
+
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
 	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function'
 		and type(C_QuestLog.GetQuestLogSpecialItemInfo) == 'function' then
 		local num = safeCall(C_QuestLog.GetNumQuestLogEntries)
 		if type(num) == 'number' and num > 0 then
 			for i = 1, num do
-				local questID
+				local info
 				if type(C_QuestLog.GetInfo) == 'function' then
-					local info = safeCall(C_QuestLog.GetInfo, i)
-					if type(info) == 'table' then questID = info.questID end
+					info = safeCall(C_QuestLog.GetInfo, i)
+					if type(info) ~= 'table' then info = nil end
 				end
-				if not questID and type(C_QuestLog.GetQuestIDForLogIndex) == 'function' then
-					questID = safeCall(C_QuestLog.GetQuestIDForLogIndex, i)
+
+				-- 1. questLogIndex handed back by GetInfo (retail) wins outright.
+				local logIndex = info and info.questLogIndex
+				if not validIndex(logIndex) then
+					-- 2. Resolve questID, then convert it to a log index.
+					local questID = info and info.questID
+					if not validIndex(questID) then
+						if type(C_QuestLog.GetQuestIDForLogIndex) == 'function' then
+							questID = safeCall(C_QuestLog.GetQuestIDForLogIndex, i)
+						end
+						if not validIndex(questID) and type(C_QuestLog.GetQuestIDForQuestLogIndex) == 'function' then
+							questID = safeCall(C_QuestLog.GetQuestIDForQuestLogIndex, i)
+						end
+					end
+					if validIndex(questID) then
+						if type(C_QuestLog.GetLogIndexForQuestID) == 'function' then
+							logIndex = safeCall(C_QuestLog.GetLogIndexForQuestID, questID)
+						end
+						if not validIndex(logIndex) and type(C_QuestLog.GetQuestLogIndexForQuestID) == 'function' then
+							logIndex = safeCall(C_QuestLog.GetQuestLogIndexForQuestID, questID)
+						end
+					end
 				end
-				if not questID and type(C_QuestLog.GetQuestIDForQuestLogIndex) == 'function' then
-					questID = safeCall(C_QuestLog.GetQuestIDForQuestLogIndex, i)
-				end
-				if type(questID) == 'number' and questID > 0 then
-					collect(safeCall(C_QuestLog.GetQuestLogSpecialItemInfo, questID))
-				end
+				if not validIndex(logIndex) then logIndex = i end
+
+				-- Index-based call (completed quests included when itemLink exists).
+				collect(safeCall(C_QuestLog.GetQuestLogSpecialItemInfo, logIndex))
 			end
 		end
 	end

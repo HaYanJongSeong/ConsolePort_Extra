@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 기타행동(ExtraActionButton1)이 떠 있을 때는 그 행동도 함께 처리한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.9.1**. **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.9.2**. **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -124,7 +124,7 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로, 기타행동이 떠 있을 �
 
 ## 아이템 해석 우선순위 (전투 밖에서만)
 
-1. 퀘스트 로그를 **읽기 전용**으로 직접 훑는다(`C_QuestLog.GetQuestLogSpecialItemInfo` 등). ExtraQuestButton이 없어도 이 경로만으로 동작한다.
+1. 퀘스트 로그를 **읽기 전용**으로 직접 훑는다(`C_QuestLog.GetQuestLogSpecialItemInfo` 등). ExtraQuestButton이 없어도 이 경로만으로 동작한다. **0.9.2: ExtraQuestButton의 `questID→logIndex` 변환 방식을 채택했다.** 이 API는 questID가 아니라 **로그 인덱스**를 받으므로, `C_QuestLog.GetInfo(i)`가 주는 `questLogIndex`를 우선 쓰고 없으면 `C_QuestLog.GetLogIndexForQuestID(questID)`(폴백 `GetQuestLogIndexForQuestID`)로 인덱스를 얻어 호출한다. 전역 `GetQuestLogSpecialItemInfo(i)` 폴백은 인덱스 호출을 유지한다. EQB의 완료 보정(`noCompleteItems`/`completeItems`)은 복사하지 않으며, 완료 퀘스트라도 itemLink가 있으면 그대로 사용한다.
 2. `ExtraQuestButton`이 **로드된 경우에만** 그 `item` 속성을 읽는다(`C_AddOns.IsAddOnLoaded` 확인).
 3. 그래도 없고 `ExtraQuestButton`이 로드돼 있으면 `/click ExtraQuestButton` 을 매크로에 넣는다.
 4. `ExtraQuestButton`이 없으면 `/click ExtraActionButton1` 만 사용한다. 로드되지 않은 애드온의 `/click ExtraQuestButton` 은 매크로에 넣지 않는다.
@@ -187,6 +187,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 - 증상: Y를 눌러도 반응이 없고 크로스바 아이콘만 정상 갱신됨 → 매크로/아이콘 해석은 되지만 클릭이 버튼에 전달되지 않는 상태.
 - 0.9.0은 0.8.0의 바인딩 쓰기를 전부 제거했다. 애드온은 이제 **어떤 바인딩도 쓰지 않는다.** 사용자가 게임 키 설정에서 Y(PAD4)를 `/click CPEQButton`에 직접 연결해야 한다. `/cpsmart status`가 버튼 이름과 안내를, `/cpsmart bind`가 읽기 전용 진단을 출력한다.
 - 0.9.1은 `CPEQ_Y`/`CPEQ_Clear` 전역 매크로를 없을 때만 자동 생성한다. **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**하므로 바인딩 사고가 재발하지 않는다.
+- 0.9.2는 퀘스트 아이템 해석 버그를 고쳤다. `GetQuestLogSpecialItemInfo`에 questID를 넘겨 아이템을 찾지 못해 매크로가 `/click ExtraActionButton1`만 남던 문제였다. ExtraQuestButton과 동일하게 `questID→logIndex` 변환 후 인덱스로 호출한다.
 - 인게임 미검증: 사용자가 직접 연결한 뒤 Y 입력이 버튼 클릭으로 이어지는지, 그리고 강제 종료/재접속 후에도 게임이 바인딩을 정상 보존하는지는 확인하지 않았다. `match=yes`인데도 무반응이면 입력 경로/전투 상태 쪽을 본다.
 
 ## 개발 / 검증
@@ -198,7 +199,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.9.1): `passed=504 failed=0 scenarios=93`.
+현재 기준(0.9.2): `passed=513 failed=0 scenarios=98`.
 
 ## 진단 기록 (ConsolePort_BugFix 로 이전)
 

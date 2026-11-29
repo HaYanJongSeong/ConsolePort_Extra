@@ -3,7 +3,7 @@
 ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell, and keeps the
 native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
-Current version: **0.9.1**. Macros are auto-created; the player assigns them to
+Current version: **0.9.2**. Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No key binding is ever written by the addon.
 
@@ -64,6 +64,14 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   attribute only when that addon is loaded, then `/click ExtraQuestButton`
   (loaded only), then `/click ExtraActionButton1`. The third-party addon is
   optional and absent installs use the quest log or native fallback.
+- **0.9.2:** the quest-log scan adopts ExtraQuestButton's questID→logIndex
+  conversion. `GetQuestLogSpecialItemInfo` receives a LOG INDEX, never a
+  questID: prefer `C_QuestLog.GetInfo(i).questLogIndex`, otherwise
+  `C_QuestLog.GetLogIndexForQuestID(questID)` with the
+  `GetQuestLogIndexForQuestID` fallback, then the iteration index. The global
+  `GetQuestLogSpecialItemInfo(i)` fallback stays index-based. Do not copy
+  EQB's `noCompleteItems`/`completeItems` correction: a completed quest's
+  item link is used whenever the API returns one.
 - Crosshair: **shares `ConsolePort_SoftTip`'s crosshair when that addon is
   present**; otherwise draws its own `CPEQCrosshairFrame` with reaction colors.
 - Draws a Y-slot icon overlay `CPEQIconOverlay` on the ConsolePort gamepad bar,
@@ -107,7 +115,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.9.1) is `passed=504 failed=0 scenarios=93`, grow it, never shrink it.
+   Expected baseline (0.9.2) is `passed=513 failed=0 scenarios=98`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).

@@ -477,21 +477,56 @@ local function loadMod(opts)
 	local unpackFn = table.unpack or unpack
 	if opts.questModern then
 		local qm = opts.questModern
+		-- questID -> log index map. Default: position in qm.ids. Scenarios may
+		-- override with indexById (and questAt for the reverse lookup).
+		local indexById = qm.indexById
+		if not indexById then
+			indexById = {}
+			for idx, questID in ipairs(qm.ids or {}) do indexById[questID] = idx end
+		end
+		local function questIDAt(index)
+			if qm.questAt then
+				local id = qm.questAt[index]
+				if id ~= nil then return id end
+			end
+			return qm.ids and qm.ids[index]
+		end
+		T.questCalls.modernIndexes = {}
 		G.C_QuestLog = {
 			GetNumQuestLogEntries = function()
 				T.questCalls.modernNum = (T.questCalls.modernNum or 0) + 1
 				return qm.count or #(qm.ids or {})
 			end,
 			GetInfo = function(i)
-				return { questID = qm.ids and qm.ids[i] }
+				T.questCalls.modernInfoCalls = (T.questCalls.modernInfoCalls or 0) + 1
+				return {
+					questID = (qm.infoQuest and qm.infoQuest[i]) or questIDAt(i),
+					questLogIndex = qm.logIndexes and qm.logIndexes[i],
+					isComplete = (qm.complete and qm.complete[i]) or false,
+				}
 			end,
-			GetQuestLogSpecialItemInfo = function(questID)
+			-- Retail API takes a LOG INDEX, never a questID.
+			GetQuestLogSpecialItemInfo = function(index)
 				T.questCalls.modernInfo = (T.questCalls.modernInfo or 0) + 1
-				local ret = qm.items and qm.items[questID]
+				T.questCalls.modernIndexes[#T.questCalls.modernIndexes + 1] = index
+				local ret = qm.items and qm.items[questIDAt(index)]
 				if type(ret) == 'table' then return unpackFn(ret) end
 				return ret
 			end,
 		}
+		if not qm.noLogIndexForQuestID then
+			function G.C_QuestLog.GetLogIndexForQuestID(questID)
+				T.questCalls.logIndexCalls = (T.questCalls.logIndexCalls or 0) + 1
+				if qm.logIndexNil then return nil end
+				return indexById[questID]
+			end
+		end
+		if qm.legacyIndexFn or qm.logIndexNil then
+			function G.C_QuestLog.GetQuestLogIndexForQuestID(questID)
+				T.questCalls.legacyIndexCalls = (T.questCalls.legacyIndexCalls or 0) + 1
+				return indexById[questID]
+			end
+		end
 	end
 	if opts.questClassic then
 		local qc = opts.questClassic
@@ -925,6 +960,93 @@ do
 	G.SlashCmdList.CPSMART('status')
 	check((T.prints[#T.prints] or ''):find('item=item:556677', 1, true) ~= nil,
 		'P: status exposes resolved currentItem')
+end
+
+-- P2: 0.9.2 questID -> logIndex conversion (ExtraQuestButton pattern) -------
+do
+	-- GetInfo reports questID 1001 at display slot 1, but the real log index
+	-- is 5. Slot 1 holds a different quest with no item, so resolving with the
+	-- iteration index instead of the converted one cannot pass.
+	local T = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 1,
+			ids = { 9000 },
+			infoQuest = { [1] = 1001 },
+			indexById = { [1001] = 5 },
+			questAt = { [1] = 9000, [5] = 1001 },
+			items = { [1001] = { '|Hitem:111111:0:0|h[Converted]|h' } },
+		},
+	})
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:111111'),
+		'P2: item resolved through questID -> logIndex conversion')
+	check((T.questCalls.logIndexCalls or 0) >= 1,
+		'P2: C_QuestLog.GetLogIndexForQuestID was called')
+	check(T.questCalls.modernIndexes[1] == 5,
+		'P2: GetQuestLogSpecialItemInfo got the converted index, not the slot')
+
+	-- GetInfo.questLogIndex takes priority over questID conversion.
+	local T2 = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 1,
+			ids = { 8008 },
+			infoQuest = { [1] = 4004 },
+			logIndexes = { [1] = 7 },
+			questAt = { [7] = 4004 },
+			items = { [4004] = { '|Hitem:222222:0:0|h[InfoIndex]|h' } },
+		},
+	})
+	check(T2.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:222222'),
+		'P2: GetInfo.questLogIndex takes priority')
+	check((T2.questCalls.logIndexCalls or 0) == 0,
+		'P2: no questID conversion when questLogIndex is present')
+
+	-- Legacy GetQuestLogIndexForQuestID fallback when the primary returns nil.
+	local T3 = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 1,
+			ids = { 5005 },
+			logIndexNil = true,
+			indexById = { [5005] = 4 },
+			questAt = { [4] = 5005 },
+			items = { [5005] = { '|Hitem:333333:0:0|h[LegacyIndex]|h' } },
+		},
+	})
+	check(T3.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:333333'),
+		'P2: GetQuestLogIndexForQuestID fallback resolves the item')
+	check((T3.questCalls.legacyIndexCalls or 0) >= 1,
+		'P2: legacy index function was called')
+
+	-- Completed quest is not suppressed: itemLink (plus showWhenComplete=false)
+	-- is still used; no EQB noCompleteItems/completeItems correction is copied.
+	local T4 = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 1,
+			ids = { 6006 },
+			indexById = { [6006] = 2 },
+			questAt = { [2] = 6006 },
+			complete = { [1] = true },
+			items = { [6006] = { '|Hitem:444444:0:0|h[Completed]|h', 444444, true, false } },
+		},
+	})
+	check(T4.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:444444'),
+		'P2: completed quest item link still used (showWhenComplete=false)')
+
+	-- Index-based path kept when no conversion API exists at all.
+	local T5 = loadMod({
+		noEqb = true,
+		questModern = {
+			count = 1,
+			ids = { 7007 },
+			noLogIndexForQuestID = true,
+			items = { [7007] = { '|Hitem:555555:0:0|h[PlainIndex]|h' } },
+		},
+	})
+	check(T5.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:555555'),
+		'P2: index-based path kept when no conversion API exists')
 end
 
 -- Q: classic globals signature (item link string and bare numeric return) ----
@@ -2072,7 +2194,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.9.1', 'AC: version is 0.9.1')
+	check(M.Version == '0.9.2', 'AC: version is 0.9.2')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 

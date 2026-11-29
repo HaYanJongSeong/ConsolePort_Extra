@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.2 - 2026-11-29 (quest item: ExtraQuestButton의 questID→logIndex 변환 채택)
+
+버그: `itemFromQuestLog()`가 `C_QuestLog.GetQuestLogSpecialItemInfo(questID)`를
+호출했지만 이 API는 quest log **index**를 받는다. 퀘스트 아이템 해석이 실패해
+매크로가 `/click ExtraActionButton1`만 남고 Y가 무반응이었다.
+
+- **ExtraQuestButton의 `getValidQuestItem` 방식 채택:** questID를 먼저 구한 뒤
+  `C_QuestLog.GetLogIndexForQuestID(questID)`(폴백
+  `GetQuestLogIndexForQuestID`)로 **로그 인덱스**를 얻고, 그 인덱스로
+  `C_QuestLog.GetQuestLogSpecialItemInfo(index)`를 호출한다.
+  `C_QuestLog.GetInfo(i)`가 `questID`와 `questLogIndex`를 주면 그 인덱스를
+  우선 사용한다. 전역 `GetQuestLogSpecialItemInfo(i)` 폴백은 인덱스 호출을
+  유지한다.
+- EQB의 `data.noCompleteItems` / `completeItems` 완료 보정은 복사하지 않는다.
+  완료 퀘스트라도 API가 itemLink를 반환하면 그대로 사용한다.
+- 테스트 스텁에 `GetLogIndexForQuestID`를 추가하고 questID→index→itemLink
+  흐름, `GetInfo.questLogIndex` 우선, 레거시 인덱스 함수 폴백, 완료 퀘스트,
+  기존 인덱스 기반 경로를 검증(P2 시나리오).
+- toc version / README / AGENTS 0.9.2. Tests: 513 checks, 98 scenarios.
+
 ## 0.9.1 - 2026-11-29 (auto-created macros, still NO key bindings)
 
 Macros are auto-created; the player assigns them to slots in the game's own UI
