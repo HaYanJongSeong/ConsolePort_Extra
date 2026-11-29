@@ -114,7 +114,7 @@ local function loadMod(opts)
 		crosshairFrame = nil, iconOverlay = nil, tooltipCreations = 0,
 		hooks = {}, timers = {}, now = 100,
 		macroCreates = 0, macroCreateCalls = {}, macroStore = {},
-		macroInfoReads = 0, macroEdits = 0, macroDeletes = 0,
+		macroInfoReads = 0, macroEdits = 0, macroEditCalls = {}, macroDeletes = 0,
 	}
 	ALL[#ALL + 1] = T
 	-- ExtraQuestButton load state; fake global present unless noEqb is set.
@@ -229,7 +229,24 @@ local function loadMod(opts)
 		end
 		return nil
 	end
-	G.EditMacro = function() T.macroEdits = T.macroEdits + 1 end
+	-- EditMacro records the exact args and applies them to the seeded store.
+	-- opts.macroEditFail = true (or a name) makes EditMacro throw.
+	G.EditMacro = function(index, name, icon, body, isLocal, perCharacter)
+		T.macroEdits = T.macroEdits + 1
+		T.macroEditCalls[#T.macroEditCalls + 1] = {
+			index = index, name = name, icon = icon, body = body,
+			isLocal = isLocal, perCharacter = perCharacter,
+		}
+		if opts.macroEditFail == true or opts.macroEditFail == name then
+			error('EditMacro blocked')
+		end
+		for _, m in pairs(T.macroStore) do
+			if m.index == index then
+				m.name, m.icon, m.body = name, icon, body
+				break
+			end
+		end
+	end
 	G.DeleteMacro = function() T.macroDeletes = T.macroDeletes + 1 end
 
 	-- Record the wrap; Click() below replays body with G.self = the button.
@@ -2194,7 +2211,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.9.2', 'AC: version is 0.9.2')
+	check(M.Version == '0.9.3', 'AC: version is 0.9.3')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2319,11 +2336,11 @@ do
 	local byName = {}
 	for _, c in ipairs(T.macroCreateCalls) do byName[c.name] = c end
 	local y, clr = byName.CPEQ_Y, byName.CPEQ_Clear
-	check(y ~= nil and y.icon == 'INV_Misc_QuestionMark' and y.body == '/click CPEQButton'
+	check(y ~= nil and y.icon == 'INV_Misc_QuestionMark' and y.body == '#showtooltip\n/click CPEQButton'
 		and y.perCharacter == false,
 		'AE1: CPEQ_Y exact icon/body/perCharacter=false (global macro)')
 	check(clr ~= nil and clr.icon == 'Spell_Shadow_MindBlink'
-		and clr.body == '/cleartarget' and clr.perCharacter == false,
+		and clr.body == '#showtooltip\n/cleartarget' and clr.perCharacter == false,
 		'AE1: CPEQ_Clear exact icon/body/perCharacter=false (global macro)')
 	check(M.GetMacroStatus('CPEQ_Y') == 'created'
 		and M.GetMacroStatus('CPEQ_Clear') == 'created',
@@ -2424,11 +2441,11 @@ do
 	local b = T.prints[#T.prints] or ''
 	check(a:find('name=CPEQ_Y', 1, true) ~= nil
 		and a:find('icon=INV_Misc_QuestionMark', 1, true) ~= nil
-		and a:find('body=/click CPEQButton', 1, true) ~= nil,
+		and a:find('body=#showtooltip', 1, true) ~= nil,
 		'AE6: macros prints CPEQ_Y name/icon/body')
 	check(b:find('name=CPEQ_Clear', 1, true) ~= nil
 		and b:find('icon=Spell_Shadow_MindBlink', 1, true) ~= nil
-		and b:find('body=/cleartarget', 1, true) ~= nil,
+		and b:find('body=#showtooltip', 1, true) ~= nil,
 		'AE6: macros prints CPEQ_Clear name/icon/body')
 	local creates, reads, edits = T.macroCreates, T.macroInfoReads, T.macroEdits
 	G.SlashCmdList.CPSMART('macros')
@@ -2438,7 +2455,7 @@ do
 
 	local T2 = loadMod({ macros = {
 		CPEQ_Y = { icon = 'CUSTOM', body = '/click MyButton\n/foo' },
-		CPEQ_Clear = { icon = 'X', body = '/cleartarget' },
+		CPEQ_Clear = { icon = 'X', body = '#showtooltip\n/cleartarget' },
 	} })
 	G.SlashCmdList.CPSMART('macros')
 	check((T2.prints[#T2.prints - 1] or ''):find('body=/click MyButton', 1, true) ~= nil,
@@ -2486,10 +2503,86 @@ do
 		check(block:find(name .. '%s*%(') == nil,
 			'AE8: macro code contains no ' .. name .. ' call')
 	end
-	check(SOURCE:find("name = 'CPEQ_Y', icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton'",
+	check(SOURCE:find("name = 'CPEQ_Y', icon = 'INV_Misc_QuestionMark', body = '#showtooltip\\n/click CPEQButton'",
 		1, true) ~= nil, 'AE8: exact CPEQ_Y definition is in the source')
-	check(SOURCE:find("name = 'CPEQ_Clear', icon = 'Spell_Shadow_MindBlink', body = '/cleartarget'",
+	check(SOURCE:find("name = 'CPEQ_Clear', icon = 'Spell_Shadow_MindBlink', body = '#showtooltip\\n/cleartarget'",
 		1, true) ~= nil, 'AE8: exact CPEQ_Clear definition is in the source')
+end
+
+-- AE9: 0.9.3 upgrades the exact legacy bodies, out of combat only -----------
+do
+	local T, M = loadMod({ macros = {
+		CPEQ_Y = { icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton' },
+		CPEQ_Clear = { icon = 'Spell_Shadow_MindBlink', body = '/cleartarget' },
+	} })
+	check(T.macroEdits == 2 and T.macroCreates == 0,
+		'AE9: legacy bodies -> 2 EditMacro calls, 0 CreateMacro')
+	check(T.macroStore.CPEQ_Y.body == '#showtooltip\n/click CPEQButton'
+		and T.macroStore.CPEQ_Clear.body == '#showtooltip\n/cleartarget',
+		'AE9: both bodies now carry #showtooltip')
+	local c = T.macroEditCalls[1]
+	check(c ~= nil and c.index > 0 and c.name == 'CPEQ_Y'
+		and c.icon == 'INV_Misc_QuestionMark'
+		and c.body == '#showtooltip\n/click CPEQButton'
+		and c.isLocal == 1 and c.perCharacter == 1,
+		'AE9: EditMacro(index, name, icon, body, 1, 1) exact args')
+	check(M.GetMacroStatus('CPEQ_Y') == 'updated'
+		and M.GetMacroStatus('CPEQ_Clear') == 'updated',
+		'AE9: both statuses report updated')
+
+	local T2 = loadMod({ combat = true, macros = {
+		CPEQ_Y = { icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton' },
+		CPEQ_Clear = { icon = 'Spell_Shadow_MindBlink', body = '/cleartarget' },
+	} })
+	check(T2.macroEdits == 0
+		and T2.macroStore.CPEQ_Y.body == '/click CPEQButton',
+		'AE9: in combat no EditMacro, legacy body untouched')
+	T2.fireEvent('PLAYER_LOGIN')
+	check(T2.macroEdits == 0,
+		'AE9: combat events do not trigger a protected edit')
+end
+
+-- AE10: user-edited bodies are never overwritten ----------------------------
+do
+	local userY = '/click MyButton\n/say hi'
+	local T, M = loadMod({ macros = {
+		CPEQ_Y = { icon = 'MY_ICON', body = userY },
+		CPEQ_Clear = { icon = 'Spell_Shadow_MindBlink', body = '/cleartarget' },
+	} })
+	check(T.macroEdits == 1, 'AE10: only the legacy macro is edited')
+	check(T.macroStore.CPEQ_Y.body == userY
+		and T.macroStore.CPEQ_Y.icon == 'MY_ICON',
+		'AE10: user Y body/icon preserved byte-for-byte')
+	check(T.macroStore.CPEQ_Clear.body == '#showtooltip\n/cleartarget',
+		'AE10: the legacy Clear macro is migrated')
+	check(M.GetMacroStatus('CPEQ_Y') == 'exists'
+		and M.GetMacroStatus('CPEQ_Clear') == 'updated',
+		'AE10: statuses independent (exists / updated)')
+
+	local T2 = loadMod({ macros = {
+		CPEQ_Y = { icon = 'I', body = '#showtooltip\n/click CPEQButton' },
+		CPEQ_Clear = { icon = 'J', body = '/my/own/thing' },
+	} })
+	check(T2.macroEdits == 0 and T2.macroCreates == 0,
+		'AE10: current or custom bodies are left alone')
+
+	local T3, M3 = loadMod({ macroEditFail = true, macros = {
+		CPEQ_Y = { icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton' },
+	} })
+	local function updateWarnings(TT)
+		local n = 0
+		for _, s in ipairs(TT.prints) do
+			if s:find('could not update macro CPEQ_Y', 1, true) then n = n + 1 end
+		end
+		return n
+	end
+	check(M3.GetMacroStatus('CPEQ_Y') == 'failed',
+		'AE10: EditMacro failure -> status failed')
+	check(updateWarnings(T3) == 1,
+		'AE10: exactly one warning on a failed edit')
+	T3.fireEvent('PLAYER_LOGIN')
+	check(updateWarnings(T3) == 1 and T3.macroEdits == 1,
+		'AE10: failed edit is not retried or re-warned')
 end
 
 local totalForbidden = 0

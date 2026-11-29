@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.3 - 2026-11-29 (매크로 본문 #showtooltip 자동 마이그레이션)
+
+기존 `CPEQ_Y`/`CPEQ_Clear` 매크로의 본문이 이전 버전(`/click CPEQButton`, `/cleartarget`)이면 전투 밖에서 `#showtooltip`가 붙은 본문으로 자동 갱신한다. 사용자가 수정한 다른 본문은 절대 덮어쓰지 않는다. Tests: 527 checks, 103 scenarios.
+
 ## 0.9.2 - 2026-11-29 (quest item: ExtraQuestButton의 questID→logIndex 변환 채택)
 
 버그: `itemFromQuestLog()`가 `C_QuestLog.GetQuestLogSpecialItemInfo(questID)`를

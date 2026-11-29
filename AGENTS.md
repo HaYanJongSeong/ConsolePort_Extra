@@ -3,7 +3,7 @@
 ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell, and keeps the
 native ExtraActionButton1 working through a secure `[extrabar]` macro branch.
-Current version: **0.9.2**. Macros are auto-created; the player assigns them to
+Current version: **0.9.3**. Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No key binding is ever written by the addon.
 
@@ -64,6 +64,11 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   attribute only when that addon is loaded, then `/click ExtraQuestButton`
   (loaded only), then `/click ExtraActionButton1`. The third-party addon is
   optional and absent installs use the quest log or native fallback.
+- **0.9.3:** global macros whose body is EXACTLY a pre-`#showtooltip` legacy
+  body (`/click CPEQButton` or `/cleartarget`) are upgraded in place with
+  `EditMacro(index, name, icon, body, 1, 1)` out of combat only. Any other
+  body is a player edit and is never overwritten; a failed edit posts one
+  warning and is not retried.
 - **0.9.2:** the quest-log scan adopts ExtraQuestButton's questID→logIndex
   conversion. `GetQuestLogSpecialItemInfo` receives a LOG INDEX, never a
   questID: prefer `C_QuestLog.GetInfo(i).questLogIndex`, otherwise
@@ -115,7 +120,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.9.2) is `passed=513 failed=0 scenarios=98`, grow it, never shrink it.
+   Expected baseline (0.9.3) is `passed=527 failed=0 scenarios=103`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).

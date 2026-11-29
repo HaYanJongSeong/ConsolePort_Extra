@@ -108,7 +108,7 @@
 
 local M = {}
 _G.CPEQ = M
-M.Version = '0.9.2'
+M.Version = '0.9.3'
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
 
@@ -189,12 +189,18 @@ end
 
 -- GLOBAL MACROS (0.9.1): two helper macros the player can drag onto Y (PAD4)
 -- and B (PAD2) in the game's own UI. Creating a macro is NOT binding a key.
--- Each macro is created ONLY when it does not exist yet; an existing macro is
--- never edited (icon and body survive every reload, user edits preserved).
--- A failure posts ONE chat line; there is no retry loop/timer. No binding API.
+-- Fresh installs create the macros. 0.9.3 upgrades ONLY the exact old bodies
+-- from before #showtooltip was added, out of combat; every other body is a
+-- user edit and is never touched. A failure posts ONE chat line, no retry loop.
 local MACRO_DEFS = {
-	{ name = 'CPEQ_Y', icon = 'INV_Misc_QuestionMark', body = '/click CPEQButton' },
-	{ name = 'CPEQ_Clear', icon = 'Spell_Shadow_MindBlink', body = '/cleartarget' },
+	{ name = 'CPEQ_Y', icon = 'INV_Misc_QuestionMark', body = '#showtooltip\n/click CPEQButton' },
+	{ name = 'CPEQ_Clear', icon = 'Spell_Shadow_MindBlink', body = '#showtooltip\n/cleartarget' },
+}
+-- The two bodies shipped by 0.9.1/0.9.2. Exact match only: a body containing
+-- #showtooltip (or any player edit) never reaches EditMacro.
+local LEGACY_BODIES = {
+	CPEQ_Y = '/click CPEQButton',
+	CPEQ_Clear = '/cleartarget',
 }
 local MACRO_STATUS = { CPEQ_Y = 'pending', CPEQ_Clear = 'pending' }
 
@@ -215,7 +221,29 @@ local function ensureMacros()
 		if MACRO_STATUS[def.name] == 'pending' then
 			local ok, index = pcall(GetMacroIndexByName, def.name)
 			if ok and type(index) == 'number' and index > 0 then
-				MACRO_STATUS[def.name] = 'exists'
+				-- 0.9.3: migrate the pre-#showtooltip body in place. The read is
+				-- guarded; EditMacro is protected, so never call it in combat.
+				-- A deferred macro stays pending so a later call can migrate it.
+				local migrated = false
+				if type(GetMacroInfo) == 'function'
+					and type(EditMacro) == 'function' and not inCombat() then
+					local read, _, _, body = pcall(GetMacroInfo, index)
+					if read and body == LEGACY_BODIES[def.name] then
+						local edited, err = pcall(EditMacro, index, def.name,
+							def.icon, def.body, 1, 1)
+						if edited then
+							MACRO_STATUS[def.name] = 'updated'
+							migrated = true
+						else
+							MACRO_STATUS[def.name] = 'failed'
+							say('CPEQ: warning: could not update macro ' .. def.name
+								.. ': ' .. tostring(err))
+						end
+					end
+				end
+				if not migrated and MACRO_STATUS[def.name] == 'pending' then
+					MACRO_STATUS[def.name] = 'exists'
+				end
 			else
 				local created, err = pcall(CreateMacro, def.name, def.icon,
 					def.body, false)
