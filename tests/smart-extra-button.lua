@@ -21,6 +21,9 @@ local SOURCE = fh:read('*a')
 fh:close()
 
 local loadchunk = load or loadstring
+-- 0.11.2: icon slot frames created for a scenario are dropped again on the
+-- next loadMod so Retail slot sources cannot leak between scenarios.
+local createdIconFrames = {}
 
 local passed, failed = 0, 0
 local function check(cond, msg)
@@ -67,6 +70,8 @@ local GLOBALS_TO_CLEAR = {
 	'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
 	'GetSpellTexture', 'C_Item',
 	'ConsolePortGamepadBar1Slot4', 'ConsolePortGamepadBar2Slot4',
+	-- 0.11.2 Retail slot sources + deferred UPDATE_BINDINGS.
+	'GetActionInfo', 'RunNextFrame',
 	-- Global macro APIs (0.9.1 create-only feature).
 	'GetMacroIndexByName', 'CreateMacro', 'GetMacroInfo', 'GetMacroInfoByName',
 	'EditMacro', 'DeleteMacro', 'PickupMacro',
@@ -468,12 +473,29 @@ local function loadMod(opts)
 		if opts.itemTexture ~= nil then return opts.itemTexture end
 		return 134400
 	end
+	for _, slotName in ipairs(createdIconFrames) do G[slotName] = nil end
+	createdIconFrames = {}
 	if opts.iconSlot then
 		for _, slotName in ipairs({ 'ConsolePortGamepadBar1Slot4',
 			'ConsolePortGamepadBar2Slot4' }) do
 			if opts.iconSlot == slotName then
 				G[slotName] = { GetName = function() return slotName end }
+				createdIconFrames[#createdIconFrames + 1] = slotName
 			end
+		end
+	end
+	-- 0.11.2: arbitrary Retail widget names (ActionButton3, ...).
+	for _, slotName in ipairs(opts.iconFrames or {}) do
+		G[slotName] = { GetName = function() return slotName end }
+		createdIconFrames[#createdIconFrames + 1] = slotName
+	end
+	-- 0.11.2 P6 source 4: GetActionInfo slot scan. opts.actionScan[slot] =
+	-- { actionType, actionID }.
+	if opts.actionScan then
+		G.GetActionInfo = function(slot)
+			local v = opts.actionScan[slot]
+			if v then return v[1], v[2] end
+			return nil
 		end
 	end
 	if opts.extraFrame then
@@ -2029,21 +2051,33 @@ do
 		'Z2: status reports iconSlot=missing / iconSource=none')
 end
 
--- Z3: known-name fallback when ConsolePort bindings are unavailable ---------
+-- Z3: 0.11.2 P6 -- Retail slot source from the PAD4 action (no Camelot ------
+-- ConsolePortGamepadBar*Slot* widgets exist on Retail 12.1.x, and the old
+-- hardcoded fallback names are gone: the overlay must resolve the slot from
+-- the command PAD4 actually runs.
 do
 	local T, M = loadMod({
-		iconSlot = 'ConsolePortGamepadBar2Slot4',
+		iconFrames = { 'ActionButton3' },
+		pad4Action = 'ACTIONBUTTON3',
 		dbSeed = { mode = 'spell', anchor = 'cursor',
 			spell = { id = 12345, name = 'Fake AoE Spell' } },
 		spellTexture = 777888,
 	})
-	local slot, src, tex = M.GetIconState()
-	check(slot == 'ConsolePortGamepadBar2Slot4',
-		'Z3: fallback candidate ConsolePortGamepadBar2Slot4 found')
+	local slot, src, tex, slotSource = M.GetIconState()
+	check(slot == 'ActionButton3',
+		'Z3: GetBindingAction(PAD4)=ACTIONBUTTON3 -> ActionButton3')
+	check(slotSource == 'pad4', 'Z3: slot source tag is pad4')
 	check(src == 'spell' and tex == 777888,
 		'Z3: spell icon source uses the spell texture')
 	check(T.iconOverlay.textures[1].path == 777888,
 		'Z3: overlay texture set to the spell texture')
+	check(T.iconOverlay.point[2] == G.ActionButton3,
+		'Z3: overlay anchored to the discovered retail widget')
+	G.SlashCmdList.CPEQ('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('iconSlot=ActionButton3', 1, true) ~= nil
+		and s:find('slotSource=pad4', 1, true) ~= nil,
+		'Z3: status prints iconSlot + slotSource')
 end
 
 -- Z4: extra-action icon takes priority while ExtraActionButton1 is shown ----
@@ -2167,6 +2201,64 @@ do
 	T.fireEvent('PLAYER_REGEN_ENABLED')
 	check(T.iconOverlay.textures[1].path == 999,
 		'Z8: regen applies the pending icon refresh')
+end
+
+-- Z9: 0.11.2 P6 -- 'CLICK <frame>:' command resolves to that frame ----------
+do
+	local T, M = loadMod({
+		iconFrames = { 'RetailActionBarSlot7' },
+		pad4Action = 'CLICK RetailActionBarSlot7:LeftButton',
+		eqbItem = 'item:555',
+	})
+	local slot, _, _, slotSource = M.GetIconState()
+	check(slot == 'RetailActionBarSlot7', 'Z9: CLICK command resolves to its frame')
+	check(slotSource == 'pad4', 'Z9: CLICK resolution is reported as pad4')
+end
+
+-- Z10: 0.11.2 P6 -- ExtraActionButton1 (Actionbar.lua:39) is source 'extra' --
+do
+	local T, M = loadMod({
+		noEqb = true, extraFrame = true, extraShown = true,
+		extraTexture = 424242,
+	})
+	local slot, src, tex, slotSource = M.GetIconState()
+	check(slot == 'ExtraActionButton1',
+		'Z10: no PAD4 slot -> the native extra action button')
+	check(slotSource == 'extra', 'Z10: slot source tag is extra')
+	check(src == 'extra' and tex == 424242, 'Z10: extra icon follows the slot')
+end
+
+-- Z11: 0.11.2 P6 -- GetActionInfo scan finds the extra action on a real bar --
+do
+	local T, M = loadMod({
+		noEqb = true,
+		pad4Action = 'NONE',
+		actionScan = { [37] = { 'action', 217 } },
+		iconFrames = { 'MultiBarRightButton1' },
+		extraTexture = 777,
+	})
+	local slot, _, _, slotSource = M.GetIconState()
+	check(slot == 'MultiBarRightButton1',
+		'Z11: slot scan maps slot 37 to MultiBarRightButton1')
+	check(slotSource == 'scan', 'Z11: slot source tag is scan')
+end
+
+-- Z12: 0.11.2 P6 -- no source at all stays missing (no guessing) -------------
+do
+	local T, M = loadMod({
+		noEqb = true, pad4Action = 'CLICK NowhereAtAll:LeftButton',
+		actionScan = { [5] = { 'action', 999 } },
+	})
+	local slot, src, slotSource
+	slot, src, _, slotSource = M.GetIconState()
+	check(slot == nil and src == 'none',
+		'Z12: unknown command + unknown action -> iconSlot=missing')
+	check(T.iconOverlay == nil, 'Z12: no overlay frame is created')
+	G.SlashCmdList.CPEQ('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('iconSlot=missing', 1, true) ~= nil
+		and s:find('slotSource=none', 1, true) ~= nil,
+		'Z12: status reports iconSlot=missing / slotSource=none')
 end
 
 -- AA1: no ConsolePort_SoftTip -> own crosshair (previous behavior), status=own ---
@@ -2560,7 +2652,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.1', 'AC: version is 0.11.1')
+	check(M.Version == '0.11.2', 'AC: version is 0.11.2')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3399,7 +3491,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.1', 'Y: code version is 0.11.1')
+	check(M.Version == '0.11.2', 'Y: code version is 0.11.2')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3429,8 +3521,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.1',
-		'AI1: file scope completed despite a rejected event (version 0.11.1)')
+	check(M ~= nil and M.Version == '0.11.2',
+		'AI1: file scope completed despite a rejected event (version 0.11.2)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -3448,7 +3540,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.1',
+	check(M2 ~= nil and M2.Version == '0.11.2',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -3461,6 +3553,65 @@ do
 	G.SlashCmdList.CPSMART('status')
 	check((T2.prints[#T2.prints] or ''):find('eventsSkipped=1', 1, true) ~= nil,
 		'AI2: /cpsmart status exposes eventsSkipped=1')
+end
+
+-- AJ: 0.11.2 P4 -- UPDATE_BINDINGS re-stamps ONE FRAME LATER -----------------
+-- ConsolePort re-claims its overrides on the next frame
+-- (Controller/Bindings.lua:141-151 "Deferred a frame so override owners have
+-- reclaimed"), so a same-frame stamp loses the key contest. The re-stamp must
+-- be scheduled, collapse into one pass, and keep the in-combat pendingBind.
+do
+	local scheduled = {}
+	local T, M = loadMod({ noEqb = true })
+	G.RunNextFrame = function(fn) scheduled[#scheduled + 1] = fn end
+	local b = T.button
+	local stamp0 = b.attrs.binding or 0
+
+	T.fireEvent('UPDATE_BINDINGS')
+	check(#scheduled == 1,
+		'AJ1: UPDATE_BINDINGS schedules exactly one deferred re-stamp')
+	check((b.attrs.binding or 0) == stamp0,
+		'AJ1: nothing is stamped in the same frame as the event')
+	T.fireEvent('UPDATE_BINDINGS')
+	check(#scheduled == 1,
+		'AJ1: a second event before the frame does not stack a second stamp')
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(#scheduled == 1 and (b.attrs.binding or 0) > stamp0,
+		'AJ1: UPDATE_EXTRA_ACTIONBAR still re-stamps in-frame (unchanged)')
+
+	scheduled[1]()
+	check((b.attrs.binding or 0) > stamp0,
+		'AJ1: the deferred pass stamps the binding attribute')
+	check(M.IsPendingBind() == false, 'AJ1: the deferred pass clears pendingBind')
+
+	-- In combat nothing is scheduled: pendingBind is set at once and
+	-- PLAYER_REGEN_ENABLED applies it (existing path, unchanged).
+	scheduled = {}
+	T.combat = true
+	T.fireEvent('UPDATE_BINDINGS')
+	check(#scheduled == 0 and M.IsPendingBind() == true,
+		'AJ2: in combat UPDATE_BINDINGS only sets pendingBind')
+	local stampCombat = b.attrs.binding or 0
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(M.IsPendingBind() == false and (b.attrs.binding or 0) > stampCombat,
+		'AJ2: PLAYER_REGEN_ENABLED applies the deferred re-stamp')
+	check(#scheduled == 0,
+		'AJ2: the regen path does not schedule an extra frame defer')
+	G.RunNextFrame = nil
+end
+
+-- AJ3: without a scheduler the addon falls back to C_Timer.After(0) ----------
+do
+	local T, M = loadMod({ noEqb = true })
+	local b = T.button
+	local stamp0 = b.attrs.binding or 0
+	T.fireEvent('UPDATE_BINDINGS')
+	check(#T.timers == 1 and (b.attrs.binding or 0) == stamp0,
+		'AJ3: C_Timer.After(0) is the fallback scheduler (no same-frame stamp)')
+	T.runTimers()
+	check((b.attrs.binding or 0) > stamp0,
+		'AJ3: the flushed timer stamps the binding')
 end
 
 local totalForbidden = 0

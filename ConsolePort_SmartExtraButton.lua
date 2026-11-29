@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.1'
+M.Version = '0.11.2'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -1207,29 +1207,100 @@ end
 --------------------------------------------------------------------------------
 -- CROSSBAR Y-SLOT ICON OVERLAY                                                 --
 --------------------------------------------------------------------------------
--- Shows what the Y (PAD4) press will actually run on the ConsolePort gamepad
--- bar slot. Slot discovery follows ConsolePort itself:
---   Model/Game/Actionbar.lua:52  Widget = 'ConsolePortGamepadBar%dSlot%d'
---   Controller/GamepadActions.lua CreateActionSlotHandler(bar, index) creates
---   the protected button with that name, and OnNewBindings sees the binding
---   table where the PAD4 set maps to a 'CLICK ConsolePortGamepadBar%dSlot%d...'
--- binding. We read that table READ-ONLY through the public
--- ConsolePort:GetCurrentBindings() and only ever inspect it.
--- If the gamepad bindings are unavailable we probe known frame names and, if
--- none exist, draw nothing and report iconSlot=missing. No guessing.
+-- Shows what the Y (PAD4) press will actually run, anchored to the frame that
+-- owns that action. Slot discovery (0.11.2, P6) walks the sources that REALLY
+-- exist on this client, in order, and records which one answered:
+--   1. consoleport -- Camelot (Forever) only. Controller/GamepadActions.lua
+--      opens with the Camelot-only guard (CPAPI's IsCamelotVersion early
+--      return), and
+--      Model/Game/Actionbar.lua fills Gamepad = { Format =
+--      'CLICK ConsolePortGamepadBar%dSlot%d:LeftButton', Widget =
+--      'ConsolePortGamepadBar%dSlot%d' } only on Camelot -- Retail 12.1.x
+--      never creates those widgets. Read through the public
+--      ConsolePort:GetCurrentBindings(), read-only.
+--   2. pad4 -- Retail: GetBindingKey(bindParent/PAD4) -> GetBindingAction(key)
+--      -> the frame that command targets ('CLICK <frame>:<button>', or the
+--      Actionbar.lua:39-53 Action -> Widget name mapping).
+--   3. extra -- Retail: ExtraActionButton1 (Actionbar.lua:39 maps
+--      CPAPI.ExtraActionButtonID to it): the native extra action we mirror.
+--   4. scan -- Retail: GetActionInfo slot scan for the extra action id; the
+--      slot index is turned into a widget name only for the bar ranges whose
+--      layout we can name positively, otherwise the scan gives up.
+-- If no source resolves we draw nothing and report iconSlot=missing -- no
+-- guessed frame name is ever used. The 0.11.1 hardcoded
+-- ConsolePortGamepadBar*Slot* fallback list is gone with this: those frames do
+-- not exist on Retail, so the fallback only ever reported a name the overlay
+-- could not anchor to.
 --
 -- TOOLTIP EXCEPTION: the earlier "never create a GameTooltip" rule was about
 -- SoftTip OWNERSHIP (ConsolePort already owns the soft-target tooltip). Here we
 -- deliberately use BLIZZARD'S EXISTING GLOBAL GameTooltip for this overlay --
 -- we never create a tooltip frame and only show/hide the shared one on hover.
 -- This is intended and does not duplicate the SoftTip tooltip.
-local ICON_SLOT_FALLBACKS = {
-	'ConsolePortGamepadBar1Slot4',
-	'ConsolePortGamepadBar2Slot4',
-}
 local iconOverlay, iconTexture, iconKeyText
-local iconSlotName, iconSource, iconTextureID
+local iconSlotName, iconSlotSource, iconSource, iconTextureID
 local iconItemID, iconSpellID
+
+-- Forward: the binding readers are defined with the binding helpers below
+-- (0.11.2 uses them for the Retail slot source).
+local readBindingAction
+
+-- Actionbar.lua Action -> Widget, in the retail bar names (39-53). Each entry
+-- is { action pattern, widget format }; the capture is the button number.
+local RETAIL_ACTION_WIDGETS = {
+	{ '^EXTRAACTIONBUTTON(%d+)$',      'ExtraActionButton%d' },
+	{ '^OVERRIDEACTIONBAR(%d+)$',      'OverrideActionBarButton%d' },
+	{ '^ACTIONBUTTON(%d+)$',           'ActionButton%d' },
+	{ '^MULTIACTIONBAR1BUTTON(%d+)$',  'MultiBarBottomLeftButton%d' },
+	{ '^MULTIACTIONBAR2BUTTON(%d+)$',  'MultiBarBottomRightButton%d' },
+	{ '^MULTIACTIONBAR3BUTTON(%d+)$',  'MultiBarRightButton%d' },
+	{ '^MULTIACTIONBAR4BUTTON(%d+)$',  'MultiBarLeftButton%d' },
+	{ '^MULTIACTIONBAR5BUTTON(%d+)$',  'MultiBar5Button%d' },
+	{ '^MULTIACTIONBAR6BUTTON(%d+)$',  'MultiBar6Button%d' },
+	{ '^MULTIACTIONBAR7BUTTON(%d+)$',  'MultiBar7Button%d' },
+}
+
+-- Retail action slot -> widget, using Blizzard's fixed slot layout (1-12 is
+-- the main bar, then eight slots per extra bar). Only these ranges are named:
+-- any other slot returns nil instead of a guess, and the caller still requires
+-- the frame to exist.
+local RETAIL_SLOT_BARS = {
+	{ 13, 24, 'MultiBarBottomLeftButton' },
+	{ 25, 36, 'MultiBarBottomRightButton' },
+	{ 37, 48, 'MultiBarRightButton' },
+	{ 49, 60, 'MultiBarLeftButton' },
+	{ 61, 72, 'MultiBar5Button' },
+	{ 73, 84, 'MultiBar6Button' },
+	{ 85, 96, 'MultiBar7Button' },
+}
+
+local function widgetForSlot(slot)
+	slot = tonumber(slot)
+	if not slot then return nil end
+	if slot >= 1 and slot <= 12 then
+		return ('ActionButton%d'):format(slot)
+	end
+	for _, bar in ipairs(RETAIL_SLOT_BARS) do
+		if slot >= bar[1] and slot <= bar[2] then
+			return ('%s%d'):format(bar[3], slot - bar[1] + 1)
+		end
+	end
+	return nil
+end
+
+-- Turn the command GetBindingAction returns into a real frame name.
+local function widgetForAction(action)
+	if type(action) ~= 'string' or action == '' or action == 'NONE' then
+		return nil
+	end
+	local click = action:match('^CLICK%s+([%w_]+):')
+	if click then return click end
+	for _, map in ipairs(RETAIL_ACTION_WIDGETS) do
+		local n = action:match(map[1])
+		if n then return (map[2]):format(n) end
+	end
+	return nil
+end
 
 local function slotNameFromConsolePort()
 	local cp = rawget(_G, 'ConsolePort')
@@ -1251,16 +1322,68 @@ local function slotNameFromConsolePort()
 	return nil
 end
 
-local function findIconSlot()
-	local name = slotNameFromConsolePort()
-	if name and rawget(_G, name) then return name, rawget(_G, name) end
-	for _, cand in ipairs(ICON_SLOT_FALLBACKS) do
-		local f = rawget(_G, cand)
-		if f then return cand, f end
+-- Retail source 2: the key the player presses -> the command it runs -> frame.
+-- Our own button and the overlay itself are never anchors for themselves.
+local function slotFromPad4()
+	local actions = {}
+	local parent = (db.bindParent and db.bindParent ~= 'off')
+		and db.bindParent or 'PAD4'
+	local getter = rawget(_G, 'GetBindingKey')
+	if type(getter) == 'function' then
+		local ok, key = pcall(getter, parent)
+		if ok and type(key) == 'string' then
+			local a = readBindingAction(key)
+			if a then actions[#actions + 1] = a end
+		end
+	end
+	local direct = readBindingAction(parent)
+	if direct then actions[#actions + 1] = direct end
+	for _, action in ipairs(actions) do
+		local name = widgetForAction(action)
+		if name and name ~= BUTTON_NAME and name ~= 'CPEQIconOverlay'
+			and rawget(_G, name) then
+			return name, rawget(_G, name)
+		end
 	end
 	return nil
 end
 
+-- Retail source 4: find the extra action on a real bar slot (the player may
+-- have dragged it off ExtraActionButton1) and map the slot to its widget.
+local function slotFromActionScan()
+	local get = rawget(_G, 'GetActionInfo')
+	if type(get) ~= 'function' then
+		local cab = rawget(_G, 'C_ActionBar')
+		get = cab and cab.GetActionInfo or nil
+		if type(get) ~= 'function' then return nil end
+	end
+	local want = resolveExtraActionId()
+	for slot = 1, 180 do
+		local ok, atype, id = pcall(get, slot)
+		if ok and atype == 'action' and tonumber(id) == want then
+			local name = widgetForSlot(slot)
+			if name and name ~= BUTTON_NAME and rawget(_G, name) then
+				return name, rawget(_G, name)
+			end
+		end
+	end
+	return nil
+end
+
+-- Returns frame name, frame, source tag (the tag is printed as slotSource=).
+local function findIconSlot()
+	local name = slotNameFromConsolePort()
+	if name and rawget(_G, name) then
+		return name, rawget(_G, name), 'consoleport'
+	end
+	local n, f = slotFromPad4()
+	if n then return n, f, 'pad4' end
+	local extra = rawget(_G, 'ExtraActionButton1')
+	if extra then return 'ExtraActionButton1', extra, 'extra' end
+	local n2, f2 = slotFromActionScan()
+	if n2 then return n2, f2, 'scan' end
+	return nil, nil, nil
+end
 local function hideIconTooltip()
 	local tip = rawget(_G, 'GameTooltip')
 	if tip and type(tip.Hide) == 'function' then pcall(tip.Hide, tip) end
@@ -1322,9 +1445,12 @@ local function ensureIconOverlay()
 		return false
 	end
 	if not iconOverlay then
-		local name, slot = findIconSlot()
-		if not slot then iconSlotName = nil; return false end
-		iconSlotName = name
+		local name, slot, source = findIconSlot()
+		if not slot then
+			iconSlotName, iconSlotSource = nil, nil
+			return false
+		end
+		iconSlotName, iconSlotSource = name, source
 		if not CreateFrame then return false end
 		iconOverlay = CreateFrame('Frame', 'CPEQIconOverlay', UIParent)
 		iconOverlay:SetPoint('CENTER', slot, 'CENTER')
@@ -1465,7 +1591,7 @@ end
 -- BINDING DIAGNOSTIC (READ-ONLY). This addon never writes key bindings; the
 -- player sets Y (PAD4) in-game to '/click CPEQButton'. Everything below only
 -- calls read APIs (GetBindingAction) and reads our own button/db state.
-local function readBindingAction(key)
+readBindingAction = function(key)
 	local f = rawget(_G, 'GetBindingAction')
 	if type(f) ~= 'function' then return nil end
 	local ok, action = pcall(f, key)
@@ -1600,6 +1726,47 @@ local function updateBinding()
 	button:SetAttribute('binding', bindingStamp)
 end
 M.UpdateBinding = updateBinding
+
+-- 0.11.2 (P4): UPDATE_BINDINGS must not re-stamp in the SAME frame.
+-- ConsolePort re-claims its own overrides one frame later --
+-- Controller/Bindings.lua:141-151 defers OnEmulationChanged through the CPAPI
+--   Next(...) scheduler
+--   -- "Deferred a frame so override owners have reclaimed"
+-- and Controller/Input.lua:329-351 installs hooksecurefunc on the
+-- SetOverrideBinding family, which pulls its overrides back when somebody
+-- writes first. A same-frame stamp of ours therefore loses the key contest and
+-- ConsolePort wins it; stamping one frame later makes us the later writer, and
+-- its hook re-asserts ours if the two still collide. `bindDeferred` is the re-entry guard: at most one
+-- deferred re-stamp may be in flight, so a burst of UPDATE_BINDINGS events
+-- collapses into a single stamp. In combat nothing is written anyway --
+-- updateBinding() sets `pendingBind` and PLAYER_REGEN_ENABLED applies it.
+local bindDeferred = false
+local function deferUpdateBinding()
+	if inCombat() then updateBinding(); return end
+	if bindDeferred then return end
+	local function run()
+		bindDeferred = false
+		updateBinding()
+	end
+	local nextFrame = rawget(_G, 'RunNextFrame')
+	if type(nextFrame) == 'function' then
+		bindDeferred = true
+		local ok = pcall(nextFrame, run)
+		if not ok then bindDeferred = false; updateBinding() end
+		return
+	end
+	local timer = rawget(_G, 'C_Timer')
+	if timer and type(timer.After) == 'function' then
+		bindDeferred = true
+		local ok = pcall(timer.After, 0, run)
+		if not ok then bindDeferred = false; updateBinding() end
+		return
+	end
+	-- No scheduler on this client: the old same-frame behaviour is the only
+	-- thing left, and it is still guarded by `pendingBind` in combat.
+	updateBinding()
+end
+M.DeferUpdateBinding = deferUpdateBinding
 
 -- Factor the secure wiring so it can be re-applied on regen WITHOUT wrapping
 -- twice (which would stack two PRE preBodies and corrupt the step sequence).
@@ -2134,7 +2301,8 @@ local function slash(msg)
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
-		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off bindParent=%s bindingCommand=%s button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
+		local slotSourceText = iconSlotSource or 'none'
+		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off bindParent=%s bindingCommand=%s button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s slotSource=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
 			M.Version, tostring(db.mode), castModeName(), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
@@ -2147,7 +2315,7 @@ local function slash(msg)
 			cvarText('CursorCenteredYPos'),
 			tostring(db.extra),
 			iconSlotText, tostring(iconSource), tostring(iconTextureID or 'none'),
-			db.icon and 'on' or 'off',
+			db.icon and 'on' or 'off', slotSourceText,
 			#db.candidates, candidateLabel(indexedCandidate()),
 			candidateActive and 'yes' or 'no',
 			usingShared and 'shared(SoftTip)' or 'own')
@@ -2414,7 +2582,11 @@ local function ensureEvents()
 			-- 0.11.0: the extra bar coming up/down changes which key we may
 			-- borrow and the player may have re-bound Y. Re-run UpdateBinding
 			-- (deferred in combat via pendingBind).
-			if event == 'UPDATE_BINDINGS' or event == 'UPDATE_EXTRA_ACTIONBAR'
+			if event == 'UPDATE_BINDINGS' then
+				-- 0.11.2 (P4): one frame later than ConsolePort's own
+				-- re-claim, so the key contest is not decided in its favour.
+				deferUpdateBinding()
+			elseif event == 'UPDATE_EXTRA_ACTIONBAR'
 				or event == 'PLAYER_ENTERING_WORLD' then
 				updateBinding()
 			end
@@ -2494,6 +2666,9 @@ M.GetItemSource = function() return currentSource end
 M.SetInCombat = function(v) inCombatOverride = v end
 M.ResetStep = resetStep
 M.IsPending = function() return pending end
+-- 0.11.2 (P4): the in-combat UPDATE_BINDINGS defer is observable without
+-- running a state driver.
+M.IsPendingBind = function() return pendingBind end
 M.slash = slash
 M.Diag = diag
 M.SetAnchor = setAnchor
@@ -2523,7 +2698,7 @@ M.SetCrosshairY = setCrosshairY
 M.RefreshIcon = refreshIcon
 M.GetIconOverlay = function() return iconOverlay end
 M.GetIconState = function()
-	return iconSlotName, iconSource, iconTextureID
+	return iconSlotName, iconSource, iconTextureID, iconSlotSource
 end
 
 _G.SLASH_CPEQ1 = '/cpeq'

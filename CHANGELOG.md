@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.11.2 - 2026-11-30 (P6 Retail 아이콘 슬롯 소스 + P4 UPDATE_BINDINGS 1프레임 지연)
+
+- **P6 (High): 크로스바 아이콘 슬롯 폴백이 Retail에 없었다.**
+  `ICON_SLOT_FALLBACKS`의 `ConsolePortGamepadBar1Slot4` / `...2Slot4`는
+  `ConsolePort/Controller/GamepadActions.lua:1`의
+  `if not CPAPI.IsCamelotVersion then return end` 때문에 **Camelot(Forever)
+  전용**이고, `Model/Game/Actionbar.lua`의 `Gamepad = { Format, Widget }`도
+  Camelot에서만 채워진다. Retail 12.1.x엔 위젯이 미생성이라 아이콘 오버레이가
+  영구 `iconSlot=missing`이었다.
+  - **하드코딩 폴백 목록을 제거했다.** 대신 실제 존재하는 소스를 순서대로 시도한다:
+    1. `consoleport` — 기존 경로 그대로(`ConsolePort:GetCurrentBindings()['PAD4']`
+       의 `CLICK ConsolePortGamepadBar%dSlot%d` 정규식 매칭, 읽기 전용).
+    2. `pad4` — `GetBindingKey(bindParent/PAD4)` → `GetBindingAction(key)` →
+       `CLICK <frame>:` 정규식, 또는 `Actionbar.lua:39-53`의 Action→Widget
+       이름 매핑(`ACTIONBUTTON%d`→`ActionButton%d`, `EXTRAACTIONBUTTON1`→
+       `ExtraActionButton1`, `MULTIACTIONBAR*`→`MultiBar*Button%d`).
+    3. `extra` — `ExtraActionButton1`(`Actionbar.lua:39`이
+       `CPAPI.ExtraActionButtonID`에 매핑하는 네이티브 추가 행동 단추).
+    4. `scan` — `GetActionInfo` 슬롯 스캔으로 추가 행동 id(217)를 찾아,
+       블리자드 고정 슬롯 레이아웃(1-12 `ActionButton`, 그 뒤 8슬롯씩 바)에서
+       **이름을 확실히 말할 수 있는 범위만** 위젯명으로 바꾼다. 말할 수 없으면
+       포기한다.
+  - 어느 소스에서도 못 찾으면 이전과 같이 `iconSlot=missing`(추정 없음).
+  - `/cpsmart status`와 `iconSlot=` 출력에 **어떤 소스로 찾았는지**
+    `slotSource=consoleport|pad4|extra|scan|none` 한 토큰을 추가했다.
+    `M.GetIconState()`는 4번째 반환값으로 이 태그를 돌려준다.
+- **P4 (Medium): `UPDATE_BINDINGS` 재주장 타이밍.**
+  `updateBinding()`이 같은 프레임에 실행돼 ConsolePort와 같은 키를 경쟁하면
+  ConsolePort 쪽이 이겼다(ConsolePort는 `Controller/Bindings.lua:141-151`의
+  `CPAPI Next(...)`로 **다음 프레임**에 재주장하고,
+  `Controller/Input.lua:329-351`이 `SetOverrideBinding` 계열 후크로 자기
+  오버라이드를 되잡는다).
+  - `UPDATE_BINDINGS`만 `deferUpdateBinding()`으로 **1프레ーム 지연**
+    (`RunNextFrame` → 없으면 `C_Timer.After(0)` → 둘 다 없으면 기존 방식).
+  - 재진입 가드 `bindDeferred`: 같은 프레임의 여러 이벤트는 스탬프 1회로
+    합쳐진다. 전투 중에는 스케줄 없이 기존대로 `pendingBind`만 올리고
+    `PLAYER_REGEN_ENABLED`가 적용한다(기존 재적용 경로 unchanged).
+  - `UPDATE_EXTRA_ACTIONBAR` / `PLAYER_ENTERING_WORLD` / `PLAYER_LOGIN` /
+    `PLAYER_REGEN_ENABLED`의 재주장 경로는 그대로다.
+  - `M.IsPendingBind()`로 `pendingBind`를 관찰할 수 있게 했다.
+- Tests: Z3을 Retail 경로로 교체(`ActionButton3`, `slotSource=pad4`),
+  Z9(`CLICK <frame>`), Z10(`ExtraActionButton1`→`extra`),
+  Z11(`GetActionInfo` 스캔→`scan`), Z12(무소스→`missing`/`none`),
+  AJ1-AJ3(1프레임 지연·재진입 가드·전투 `pendingBind`·`C_Timer` 폴백) 추가 —
+  `passed=714 failed=0 scenarios=145` (0.11.1의 690/139).
+
+
 ## 0.11.1 - 2026-11-29 (이벤트 등록 가드 + TOC Interface 통일)
 
 - 모든 `RegisterEvent` 호출(20건)을 `RegisterEventSafe`로 교체했다. 헬퍼
