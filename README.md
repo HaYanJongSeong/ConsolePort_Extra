@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.10.0** (읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환. 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.10.1** (읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환. 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -240,7 +240,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.10.0): `passed=605 failed=0 scenarios=125`.
+현재 기준(0.10.1): `passed=610 failed=0 scenarios=126`.
 
 ## 진단 기록 (ConsolePort_BugFix 로 이전)
 

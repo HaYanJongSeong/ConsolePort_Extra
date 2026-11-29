@@ -2272,7 +2272,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.10.0', 'AC: version is 0.10.0')
+	check(M.Version == '0.10.1', 'AC: version is 0.10.1')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -2989,6 +2989,33 @@ do
 			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } } } })
 	check(#M2.GetCandidates() == 0,
 		'AG11: explicit IsUsableItem=false drops the candidate')
+end
+
+
+-- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
+do
+	local T, M = loadMod({})
+	check(M.Version == '0.10.1', 'Y: code version is 0.10.1')
+	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
+		'Y: _G.CPEQ.Version exposes the code version')
+	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
+	check(tocFile ~= nil, 'Y: toc is readable')
+	local tocVer
+	if tocFile then
+		for line in tocFile:lines() do
+			tocVer = line:match('^##%s*Version:%s*(%S+)')
+			if tocVer then break end
+		end
+		tocFile:close()
+	end
+	check(tocVer == M.Version,
+		'Y: toc Version (' .. tostring(tocVer) .. ') == code Version (' ..
+		tostring(M.Version) .. ')')
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	local firstLine = s:match('^[^\n]*') or ''
+	check(firstLine:find('version=' .. tostring(M.Version), 1, true) ~= nil,
+		'Y: /cpsmart status first line carries version=' .. tostring(M.Version))
 end
 
 local totalForbidden = 0
