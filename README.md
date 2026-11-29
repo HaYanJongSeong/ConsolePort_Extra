@@ -150,8 +150,9 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때
 
 1. **퀘스트 로그 전체:** `C_QuestLog.GetNumQuestLogEntries` → `GetInfo` → `questLogIndex` 우선, 없으면 `GetLogIndexForQuestID`(폴백 `GetQuestLogIndexForQuestID`) → `GetQuestLogSpecialItemInfo(로그 인덱스)` → `item:<id>`(메타 `questID`). 전역 인덱스 API 경로도 유지한다.
 2. **감시(watch) 목록:** `GetNumQuestWatches` → `GetQuestIDForQuestWatchIndex` → `GetLogIndexForQuestID` → 같은 아이템 경로.
-3. **존 능력:** `C_ZoneAbility.GetActiveAbilities()` → `spell:<id>`. `C_ActionBar.FindSpellActionButtons(spellID)`가 버튼을 반환하면 이미 액션바에 있으므로 제외한다.
-4. **기타행동:** `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`(217) → `action:<id>`. `db.extra=off`면 후보에서 제외한다.
+3. **월드퀘스트 워치 목록 (0.11.1):** `GetNumWorldQuestWatches` → `GetQuestIDForWorldQuestWatchIndex` → `GetLogIndexForQuestID` → 같은 아이템 경로. 두 API가 모두 `type(...) == 'function'`일 때만 읽고, 없으면 조용히 건너뛴다(ExtraQuestButton `utils.lua:207-208`과 같은 소스). 메타 `source=worldwatch`.
+4. **존 능력:** `C_ZoneAbility.GetActiveAbilities()` → `spell:<id>`. `C_ActionBar.FindSpellActionButtons(spellID)`가 버튼을 반환하면 이미 액션바에 있으므로 제외한다.
+5. **기타행동:** `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`(217) → `action:<id>`. `db.extra=off`면 후보에서 제외한다.
 
 `kind:id`로 중복 제거하고 **최대 8개**다. `C_Item.IsUsableItem`은 pcall로 확인한다. API가 없거나 예외면 "알 수 없음"으로 유지하고 명시적 `false`만 제외한다.
 
@@ -159,7 +160,7 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때
 
 **Y를 누를 때마다 후보가 넘어가지 않는다.** 순환은 명령으로만 한다. 전투 중 명령은 인덱스만 저장하고 `pending`을 세운 뒤 `PLAYER_REGEN_ENABLED`에 반영한다. PRE의 `cycleN` 속성 전환 확장은 보호 속성 쓰기 자체가 전투 중 금지되어 실익이 없으므로 적용하지 않았다(보류 패턴으로 같은 안전성을 확보한다).
 
-`/cpsmart candidates`는 목록을, `/cpsmart status`는 `candidates=<n>`, `candidate=<key>`, `candidateActive=yes|no`를 출력한다. 갱신 이벤트: `QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`, `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`, `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`, `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`(기존 `QUEST_LOG_UPDATE`도 유지). 수동 `spell`/`item`/`extra` 명령은 후보 선택을 해제하고 기존 동작으로 돌아간다.
+`/cpsmart candidates`는 목록을, `/cpsmart status`는 `candidates=<n>`, `candidate=<key>`, `candidateActive=yes|no`를 출력한다. 두 명령 모두 `worldWatches=<n>` 한 줄을 추가로 출력한다(`C_QuestLog.GetNumWorldQuestWatches()` 결과, API가 없으면 0). 갱신 이벤트: `QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`, `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`, `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`, `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`(기존 `QUEST_LOG_UPDATE`도 유지). 수동 `spell`/`item`/`extra` 명령은 후보 선택을 해제하고 기존 동작으로 돌아간다.
 
 **인게임 미검증:** 실제 퀘스트/watch API 반환값, 존 능력 감지, 후보 순환 뒤 Y 입력 동작은 게임에서 확인하지 않았다.
 
@@ -253,7 +254,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.11.1): `passed=677 failed=0 scenarios=136`.
+현재 기준(0.11.1): `passed=690 failed=0 scenarios=139`.
 
 **인게임 미검증 (0.11.0):** PAD4가 스니펫의 `SetBindingClick`으로 실제로 우리
 버튼을 누르는지, 기타행동 바가 뜨면 PAD4가 `EXTRAACTIONBUTTON1`로 복귀하는지,

@@ -111,7 +111,10 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   action), `off` (no action branch).
 - **0.10.0 auto candidates:** `collectCandidates()` reads the full quest log
   and watch list (`GetNumQuestWatches` / `GetQuestIDForQuestWatchIndex` →
-  `GetLogIndexForQuestID` → `GetQuestLogSpecialItemInfo(index)`),
+  `GetLogIndexForQuestID` → `GetQuestLogSpecialItemInfo(index)`), the world
+  quest watch list (`GetNumWorldQuestWatches` /
+  `GetQuestIDForWorldQuestWatchIndex`, same item path; both APIs checked with
+  `type(...) == 'function'` so a client without them is skipped silently),
   `C_ZoneAbility.GetActiveAbilities()` minus spells already found by
   `C_ActionBar.FindSpellActionButtons`, and the extra action (respecting
   `db.extra`). Dedupe on `kind:id`, cap 8, pcall `C_Item.IsUsableItem`. Store
@@ -192,7 +195,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.11.1) is `passed=677 failed=0 scenarios=136`, grow it, never shrink it.
+   Expected baseline (0.11.1) is `passed=690 failed=0 scenarios=139`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).

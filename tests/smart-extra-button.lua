@@ -600,6 +600,20 @@ local function loadMod(opts)
 				return qm.watches[i]
 			end
 		end
+		-- 0.11.1 world quest watch pair (ExtraQuestButton/utils.lua:207-208).
+		-- Opt-in: without this the two APIs stay absent, which is exactly the
+		-- "client does not ship them" case the addon must skip silently.
+		if qm.worldWatches then
+			function G.C_QuestLog.GetNumWorldQuestWatches()
+				T.questCalls.worldWatchNum = (T.questCalls.worldWatchNum or 0) + 1
+				return qm.worldWatchCount or #qm.worldWatches
+			end
+			function G.C_QuestLog.GetQuestIDForWorldQuestWatchIndex(i)
+				T.questCalls.worldWatchIndexes = T.questCalls.worldWatchIndexes or {}
+				T.questCalls.worldWatchIndexes[#T.questCalls.worldWatchIndexes + 1] = i
+				return qm.worldWatches[i]
+			end
+		end
 	end
 	if opts.questClassic then
 		local qc = opts.questClassic
@@ -3265,7 +3279,90 @@ do
 		'AG11: explicit IsUsableItem=false drops the candidate')
 end
 
--- AH1: SavedVariables load-sequence simulation (orphan-table regression) ------
+-- AG12: world quest watches (0.11.1) -- C_QuestLog.GetNumWorldQuestWatches ---
+-- ExtraQuestButton reads this pair (utils.lua:207-208); without it a world
+-- quest the player watches never reaches the candidate list.
+do
+	-- AG12a: the API pair exists -> the world watch becomes a candidate.
+	local T, M = loadMod({
+		noEqb = true, dbSeed = { extra = 'off' },
+		questModern = {
+			count = 0,
+			indexById = { [800] = 2 },
+			questAt = { [2] = 800 },
+			items = { [800] = { '|Hitem:800800:0:0|h[World Quest Item]|h' } },
+			worldWatches = { 800 },
+		},
+	})
+	local c = hasCandidate(M, 'item:800800')
+	check((T.questCalls.worldWatchNum or 0) >= 1,
+		'AG12a: GetNumWorldQuestWatches was read')
+	check(T.questCalls.worldWatchIndexes
+		and T.questCalls.worldWatchIndexes[1] == 1,
+		'AG12a: GetQuestIDForWorldQuestWatchIndex got the watch index')
+	check(c ~= nil and c.kind == 'item' and c.id == 800800,
+		'AG12a: world watch-only item becomes a candidate')
+	check(c ~= nil and c.meta.questID == 800
+		and c.meta.source == 'worldwatch',
+		'AG12a: candidate meta carries questID / worldwatch source')
+	G.SlashCmdList.CPSMART('candidates')
+	local out = table.concat(T.prints, '\n')
+	check(out:find('candidates=1', 1, true) ~= nil
+		and out:find('worldWatches=1', 1, true) ~= nil,
+		'AG12a: /cpsmart candidates reports worldWatches=1')
+	G.SlashCmdList.CPSMART('status')
+	local s = table.concat(T.prints, '\n')
+	check(s:find('worldWatches=1', 1, true) ~= nil,
+		'AG12a: /cpsmart status reports worldWatches=1')
+
+	-- AG12b: neither API exists -> silently skipped, no error, count 0.
+	local T2, M2 = loadMod({
+		noEqb = true, dbSeed = { extra = 'off' },
+		questModern = {
+			ids = { 801 },
+			indexById = { [801] = 1 },
+			questAt = { [1] = 801 },
+			items = { [801] = { '|Hitem:801801:0:0|h[Logged Only]|h' } },
+		},
+	})
+	check(rawget(_G, 'C_QuestLog').GetNumWorldQuestWatches == nil
+		and rawget(_G, 'C_QuestLog').GetQuestIDForWorldQuestWatchIndex == nil,
+		'AG12b: the harness leaves both world watch APIs absent')
+	check(T2.questCalls.worldWatchNum == nil,
+		'AG12b: the addon never calls a missing world watch API')
+	check(hasCandidate(M2, 'item:801801') ~= nil,
+		'AG12b: a missing world watch API leaves the other sources working')
+	G.SlashCmdList.CPSMART('candidates')
+	local out2 = table.concat(T2.prints, '\n')
+	check(out2:find('worldWatches=0', 1, true) ~= nil,
+		'AG12b: candidates reports worldWatches=0 when the API is absent')
+	G.SlashCmdList.CPSMART('status')
+	local s2 = table.concat(T2.prints, '\n')
+	check(s2:find('worldWatches=0', 1, true) ~= nil,
+		'AG12b: status reports worldWatches=0 when the API is absent')
+
+	-- AG12c: same quest from the log and from a world watch -> one candidate.
+	local T3, M3 = loadMod({
+		noEqb = true, dbSeed = { extra = 'off' },
+		questModern = {
+			ids = { 802 },
+			indexById = { [802] = 1 },
+			items = { [802] = { '|Hitem:909090:0:0|h[Shared]|h' } },
+			worldWatches = { 802 },
+		},
+	})
+	local count = 0
+	for _, cand in ipairs(M3.GetCandidates()) do
+		if cand.key == 'item:909090' then count = count + 1 end
+	end
+	check(count == 1,
+		'AG12c: quest log + world watch duplicate collapses to one candidate')
+	local c3 = hasCandidate(M3, 'item:909090')
+	check(c3 ~= nil and c3.meta.source == 'questlog',
+		'AG12c: first source (quest log) wins the meta')
+end
+
+
 -- Real order: the file scope runs first (no saved data yet, the addon
 -- publishes its own empty table), then the client loads CPEQDB.lua -- which
 -- REPLACES _G.CPEQDB with the parsed table, i.e. the orphan situation -- and

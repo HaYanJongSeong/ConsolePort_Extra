@@ -888,6 +888,19 @@ local function questLogIndex(questID, fallback)
 	return isPositiveInt(index) or fallback
 end
 
+-- 0.11.1 world quest watch count. ExtraQuestButton reads the same pair
+-- (C_QuestLog.GetNumWorldQuestWatches / GetQuestIDForWorldQuestWatchIndex,
+-- ExtraQuestButton/utils.lua:207-208). A client that ships neither API simply
+-- yields nil here and the source is skipped; nothing else in this file changes.
+local function worldWatchCount()
+	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	if not C_QuestLog or type(C_QuestLog.GetNumWorldQuestWatches) ~= 'function' then
+		return nil
+	end
+	local num = isPositiveInt(safeCall(C_QuestLog.GetNumWorldQuestWatches))
+	return num or 0
+end
+
 local function collectCandidates()
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
@@ -928,6 +941,27 @@ local function collectCandidates()
 					if itemID and usableItem(itemID) then
 						addCandidate(list, seen, 'item', itemID,
 							{ questID = questID, source = 'watch' })
+					end
+				end
+			end
+		end
+	end
+
+	-- 2b. World quest watches (ExtraQuestButton reads these too): watch index
+	-- -> questID -> log index -> item. Same item path and the same
+	-- addCandidate(kind:id) dedupe as the regular watch list above, so a quest
+	-- seen in the log or in a watch is never added twice.
+	if C_QuestLog and type(C_QuestLog.GetNumWorldQuestWatches) == 'function'
+		and type(C_QuestLog.GetQuestIDForWorldQuestWatchIndex) == 'function' then
+		local num = isPositiveInt(safeCall(C_QuestLog.GetNumWorldQuestWatches))
+		if num then
+			for i = 1, num do
+				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForWorldQuestWatchIndex, i))
+				if questID then
+					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil))
+					if itemID and usableItem(itemID) then
+						addCandidate(list, seen, 'item', itemID,
+							{ questID = questID, source = 'worldwatch' })
 					end
 				end
 			end
@@ -2084,6 +2118,7 @@ local function slash(msg)
 		collectCandidates()
 		local n = #db.candidates
 		say(('CPEQ: candidates=%d index=%d'):format(n, db.candidateIndex or 1))
+		say(('CPEQ: worldWatches=%d'):format(worldWatchCount() or 0))
 		for i, c in ipairs(db.candidates) do
 			say(('CPEQ candidate[%d] %s%s'):format(i, candidateLabel(c),
 				(i == db.candidateIndex and candidateActive) and ' <= selected' or ''))
@@ -2131,7 +2166,8 @@ local function slash(msg)
 			.. ' handler=' .. (lastSnippet and 'on' or 'off')
 			.. '\nCPEQ_Y=' .. macroStatusText('CPEQ_Y')
 			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear')
-			.. '\nCPEQ events: eventsSkipped=' .. tostring(eventsSkipped))
+			.. '\nCPEQ events: eventsSkipped=' .. tostring(eventsSkipped)
+			.. '\nCPEQ world watches: worldWatches=' .. tostring(worldWatchCount() or 0))
 	elseif cmd == 'macros' then
 		-- READ-ONLY: current macro name / icon / first body line. Never edits.
 		for _, line in ipairs(macroSummary()) do say(line) end
