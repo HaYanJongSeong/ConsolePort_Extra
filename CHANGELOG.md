@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.11.3 - 2026-11-30 (P7 중앙 커서 CVar 충돌 재기록 + cvarDrift 보고)
+
+- **문제(설치본 실측):** `ConsolePort/Controller/Mouse.lua:396-400` 의
+  `Mouse:SetEnabled(true)` 가 `db:SetCVar('GamePadCursorCenteredEmulation', 0)`
+  을 호출한다. 즉 ConsolePort 마우스 핸들링이 켜지면 **0으로 강제**되고, 우리
+  애드온은 매 로드/로그인에 `GamePadCursorCenteredEmulation='1'` +
+  `CursorCenteredYPos='0.675'` 을 강제해 마지막 작성자가 이기는 상황이었다.
+  `View/Cursors/Crosshair.lua:28`·`SwingTimer.lua:133` 은 같은 CVar 로 자기
+  크로스헤어를 배치하므로, 중앙 고정이 꺼지면 **커서는 자유롭게 움직이고
+  크로스헤어는 0.675 고정** → `ConsolePort_SoftTip` 의 `TooltipToken()` 이
+  `mouseover` 를 최우선으로 쓰므로 **툴팁·LT/RT 타게팅이 크로스헤어와 다른
+  유닛**을 잡는다.
+- **수정:** `CVAR_UPDATE` 를 기존 이벤트 프레임에 등록하고, 승인된 **2개 CVar
+  외부 변경만** 감시한다.
+  - 값이 다르면 `cvarDrift=<이름>:<현재>-><목표>` 를 기록하고 우리 목표값으로
+    되쓴다. 전투 중이면 쓰지 않고 `pending` 에 남겨 `PLAYER_REGEN_ENABLED`
+    (기존 플러시 경로)에서 적용한다.
+  - 같은 값이면 스킵(자기 `SetCVar` 의 echo 포함 — 따라서 drift 는 즉시
+    지워지지 않고, 값이 다시 맞는 전체 `applyTargetingCVars()` 패스에서만
+    해제된다).
+  - 관리 대상이 아닌 CVar 는 **읽지도 쓰지도 않는다**(승인 범위 2개 유지).
+  - `/cpsmart status` 와 `/cpsmart cvars` 에 `cvarDrift=none` 또는
+    `cvarDrift=<name>:<cur>-><want>` 한 줄을 남겨 로그로 충돌을 관찰한다.
+- **주석·문서에 기록:** `mouseover` 최우선은 **중앙 고정이 켜져 있을 때만
+  성립**한다. 중앙 고정이 꺼져 있는 동안의 동작은 soft token 폴백으로 강등되는
+  것이며, 그 판단은 SoftTip 소유다(이 세션은 그 파일을 수정하지 않는다).
+  `docs/design.md` 의 "External writers (0.11.3, P7)" 절과 `AGENTS.md` 의 CVar
+  규칙에 같은 내용을 적었다.
+- Tests: AK1(외부 0 → 재기록 + drift 한 줄), AK2(같은 값 스킵),
+  AK3(승인 2개 외 CVar 무시·미읽기), AK4(전투 중 pending → REGEN 플러시),
+  AK5(값이 다시 맞으면 drift 해제) 추가, 이벤트 수 20 등록(AI1/AI2 갱신) —
+  `passed=725 failed=0 scenarios=147` (0.11.2의 714/145).
+
+
 ## 0.11.2 - 2026-11-30 (P6 Retail 아이콘 슬롯 소스 + P4 UPDATE_BINDINGS 1프레임 지연)
 
 - **P6 (High): 크로스바 아이콘 슬롯 폴백이 Retail에 없었다.**

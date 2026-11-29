@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.2**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.3**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -128,6 +128,7 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   New refresh events: `QUEST_WATCH_LIST_CHANGED`, `QUEST_WATCH_UPDATE`,
   `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`,
   `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`,
+  `CVAR_UPDATE` (0.11.3, the two approved CVars only),
   `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD` (plus existing
   `QUEST_LOG_UPDATE`). `/cpsmart candidates` prints the list; `status` prints
   `candidates=<n>` / `candidate=<key>` / `candidateActive=yes|no`.
@@ -195,7 +196,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.11.2) is `passed=714 failed=0 scenarios=145`, grow it, never shrink it.
+   Expected baseline (0.11.3) is `passed=725 failed=0 scenarios=147`, grow it, never shrink it.
 4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
    `scripts/deploy.sh` (or copy to
    `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
@@ -240,7 +241,22 @@ or ConsolePort settings.
   (`db.anchorMigrated`); `target` remains a manual option.
 - Only two CVars may be written, both targeting related:
   `GamePadCursorCenteredEmulation='1'` and `CursorCenteredYPos='0.675'`.
-  Everything else is read only. `ConsolePortSettings` and CPAPI *methods* are
+  Everything else is read only.
+  - **0.11.3 (P7) CVar conflict:** ConsolePort's `Mouse:SetEnabled(true)`
+    (`Controller/Mouse.lua:396-400`) forces `GamePadCursorCenteredEmulation`
+    back to `0`, while its crosshair/reticle and SoftTip's reticle are placed
+    from `CursorCenteredYPos`. With centered emulation OFF the cursor moves
+    freely while the crosshair stays at `0.675`, so the two point at different
+    units -- and SoftTip's `TooltipToken()` (mouseover first) then resolves
+    LT/RT targeting against a unit the crosshair is not on. **mouseover-first
+    is only sound while centered emulation is ON**; while it is off the soft
+    token is the fallback (SoftTip owns that decision; its file is off limits).
+  - `CVAR_UPDATE` is registered on the existing event frame and re-asserts
+    ONLY the two approved keys: different value -> record
+    `cvarDrift=<name>:<cur>-><want>` and write our value (combat: `pending`,
+    flushed on `PLAYER_REGEN_ENABLED`); same value -> skip; any other CVar ->
+    not even read. A full agreeing `applyTargetingCVars` pass clears the
+    record. Never widen the approved pair. `ConsolePortSettings` and CPAPI *methods* are
   never used; the only CPAPI read is the `ExtraActionButtonID` constant. The
   only ConsolePort call is the read-only `ConsolePort:GetCurrentBindings()`
   used to find the icon slot.
@@ -251,8 +267,16 @@ or ConsolePort settings.
   global is dropped.
 - Icons follow the secure `useAction` state; `IsShown()` is a read-only input
   used out of combat and for display only.
-  If the ConsolePort slot frame is not found, draw nothing and report
-  `iconSlot=missing`. Never guess a slot.
+  Slot discovery (0.11.2, P6) walks sources that actually exist, in order:
+  ConsolePort gamepad-bar bindings (Camelot only -- `GamepadActions.lua`
+  returns on the `IsCamelotVersion` guard, so Retail has no
+  `ConsolePortGamepadBar*Slot*` frames; the old hardcoded fallback list is
+  removed) -> the `GetBindingKey`/`GetBindingAction` command behind PAD4
+  (`CLICK <frame>:` or the `Actionbar.lua` Action->Widget name) ->
+  `ExtraActionButton1` -> a `GetActionInfo` slot scan for the extra action id.
+  `status`/`GetIconState()` report the source as
+  `slotSource=consoleport|pad4|extra|scan|none`. If no source resolves, draw
+  nothing and report `iconSlot=missing`. Never guess a slot.
 - No new tooltip frame. The icon overlay may show Blizzard's existing global
   `GameTooltip` on hover; that is an intentional display exception to the
   SoftTip ownership rule. `ConsolePort_SoftTip` (or ConsolePort's targeting

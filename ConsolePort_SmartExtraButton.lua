@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.2'
+M.Version = '0.11.3'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -181,6 +181,11 @@ local bindingStamp = 0 -- change trigger for the '_onattributechanged' re-run
 local currentItem = nil
 local currentSource = 'fallback'
 local lastCVarWrites = {} -- what applyTargetingCVars wrote on its last run
+-- 0.11.3 (P7): name -> '<current>-><want>' while an EXTERNAL writer (ConsolePort
+-- Mouse:SetEnabled, AzerPad, ...) disagrees with our approved value. Cleared the
+-- moment the value matches again. Reported as one `cvarDrift=` line, never as an
+-- error, and only ever for the two approved CVars.
+local cvarDrift = {}
 -- 0.11.1: events the registration guard had to skip. Counted by
 -- RegisterEventSafe() (declared next to ensureEvents() below) and reported
 -- as `eventsSkipped=<n>` on one line of /cpsmart status.
@@ -325,20 +330,87 @@ end
 -- hidden and the cast point on the crosshair. Only these two keys are ever
 -- written; a matching value is left untouched. OUT OF COMBAT only: in combat
 -- we defer via `pending` and retry on PLAYER_REGEN_ENABLED.
+--
+-- 0.11.3 (P7): ConsolePort writes the same pair out from under us.
+--   Controller/Mouse.lua:396-400  Mouse:SetEnabled(true) ->
+--     db:SetCVar('GamePadCursorCenteredEmulation', 0)
+--   View/Cursors/Crosshair.lua:28  Crosshair:Move() reads CursorCenteredYPos
+--   View/Cursors/SwingTimer.lua:133  same for the reticle
+-- When that write lands, the cursor roams freely while the crosshair (and
+-- SoftTip's reticle, which is placed from the same CVar) stays at 0.675 -- two
+-- different units. ConsolePort_SoftTip's TooltipToken() resolves LT/RT
+-- targeting with mouseover FIRST, so mouseover-first is only sound while
+-- centered emulation is ON; with it OFF the soft token is the honest fallback
+-- and the crosshair must not be trusted as the cursor. SoftTip owns that
+-- decision and its file is out of scope here, so this addon only restores the
+-- precondition (re-assert our two values) and reports the disagreement as
+-- `cvarDrift=<name>:<cur>-><want>` instead of silently losing the alignment.
+local MANAGED_CVARS = {
+	['GamePadCursorCenteredEmulation'] = WANT_CENTER_EMULATION,
+	['CursorCenteredYPos'] = WANT_CROSSHAIR_Y,
+}
+
 local function applyTargetingCVars()
 	if not (GetCVar and SetCVar) then return end
 	if inCombat() then pending = true; return end
 	local writes = {}
-	if GetCVar('GamePadCursorCenteredEmulation') ~= WANT_CENTER_EMULATION then
-		SetCVar('GamePadCursorCenteredEmulation', WANT_CENTER_EMULATION)
-		writes[#writes + 1] = { name = 'GamePadCursorCenteredEmulation', value = WANT_CENTER_EMULATION }
+	local function assertOne(name, want)
+		if GetCVar(name) ~= want then
+			SetCVar(name, want)
+			writes[#writes + 1] = { name = name, value = want }
+		end
 	end
-	if GetCVar('CursorCenteredYPos') ~= WANT_CROSSHAIR_Y then
-		SetCVar('CursorCenteredYPos', WANT_CROSSHAIR_Y)
-		writes[#writes + 1] = { name = 'CursorCenteredYPos', value = WANT_CROSSHAIR_Y }
-	end
+	assertOne('GamePadCursorCenteredEmulation', WANT_CENTER_EMULATION)
+	assertOne('CursorCenteredYPos', WANT_CROSSHAIR_Y)
 	lastCVarWrites = writes
+	-- Both back on target: a drift recorded earlier is over.
+	for name, want in pairs(MANAGED_CVARS) do
+		if GetCVar(name) == want then cvarDrift[name] = nil end
+	end
 end
+
+-- 0.11.3 (P7): CVAR_UPDATE for one of OUR two CVars. Any other CVar name is
+-- returned from before a single read: the approved write set stays exactly two
+-- keys, and a CVar we do not manage is never re-asserted, reported or touched.
+-- Same value -> skip (our own write echoing back, or ConsolePort agreeing);
+-- different value -> record the drift and put it back, deferring to
+-- PLAYER_REGEN_ENABLED in combat (the existing `pending` path).
+local function handleCVarDrift(name)
+	local want = MANAGED_CVARS[name]
+	if not want then return false end
+	if not (GetCVar and SetCVar) then return false end
+	local ok, cur = pcall(GetCVar, name)
+	if not ok or cur == nil then return false end
+	cur = tostring(cur)
+	-- Same value: skip. A previously recorded drift is NOT cleared here -- the
+	-- echo of our own SetCVar arrives with the matching value too, and clearing
+	-- on it would erase the conflict before anyone could read it. Only a full
+	-- applyTargetingCVars pass that finds agreement clears the record.
+	if cur == want then return false end
+	cvarDrift[name] = cur .. '->' .. want
+	if inCombat() then
+		pending = true
+		return true
+	end
+	SetCVar(name, want)
+	lastCVarWrites[#lastCVarWrites + 1] = { name = name, value = want }
+	return true
+end
+M.HandleCVarDrift = handleCVarDrift
+
+-- One line for /cpsmart status and /cpeq cvars: 'none', or one
+-- '<name>:<cur>-><want>' entry per managed CVar (stable order).
+local function cvarDriftBody()
+	local parts = {}
+	for _, name in ipairs({ 'GamePadCursorCenteredEmulation', 'CursorCenteredYPos' }) do
+		local d = cvarDrift[name]
+		if d then parts[#parts + 1] = name .. ':' .. d end
+	end
+	if #parts == 0 then return 'cvarDrift=none' end
+	return 'cvarDrift=' .. table.concat(parts, ',')
+end
+
+local function cvarDriftText() return 'CPEQ cvars: ' .. cvarDriftBody() end
 
 local function say(...)
 	if print then print(...) end
@@ -2334,6 +2406,7 @@ local function slash(msg)
 			.. ' handler=' .. (lastSnippet and 'on' or 'off')
 			.. '\nCPEQ_Y=' .. macroStatusText('CPEQ_Y')
 			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear')
+			.. '\n' .. cvarDriftText()
 			.. '\nCPEQ events: eventsSkipped=' .. tostring(eventsSkipped)
 			.. '\nCPEQ world watches: worldWatches=' .. tostring(worldWatchCount() or 0))
 	elseif cmd == 'macros' then
@@ -2431,7 +2504,7 @@ local function slash(msg)
 			:format(cvarText('GamePadCursorCenteredEmulation'), WANT_CENTER_EMULATION,
 				wrote('GamePadCursorCenteredEmulation'),
 				cvarText('CursorCenteredYPos'), WANT_CROSSHAIR_Y,
-				wrote('CursorCenteredYPos')))
+				wrote('CursorCenteredYPos')) .. ' ' .. cvarDriftBody())
 	else
 		say('CPEQ: /cpeq spell <name|id> | item | reset | status | macros (read-only)'
 			.. ' | next (alias cycle) | candidates | diag | cvars |'
@@ -2542,12 +2615,21 @@ local function ensureEvents()
 	-- no second (unnamed) event frame is created for the crosshair.
 	RegisterEventSafe(events, 'PLAYER_SOFT_ENEMY_CHANGED')
 	RegisterEventSafe(events, 'PLAYER_SOFT_INTERACT_CHANGED')
+	-- 0.11.3 (P7): re-assert the two approved CVars when ConsolePort (or any
+	-- other writer) changes them. Reuses this same event frame; no new frame.
+	RegisterEventSafe(events, 'CVAR_UPDATE')
 	local function handleEvent(_, event, arg1)
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
 			if db.xhair == false then return end
 			handleCrosshairReaction(event == 'PLAYER_SOFT_ENEMY_CHANGED'
 				and 'softenemy' or 'softinteract')
+			return
+		end
+		if event == 'CVAR_UPDATE' then
+			-- arg1 is the CVar that changed. Only our two approved keys are
+			-- ever re-asserted; everything else is ignored (P7).
+			handleCVarDrift(arg1)
 			return
 		end
 		if event == 'ADDON_LOADED' then

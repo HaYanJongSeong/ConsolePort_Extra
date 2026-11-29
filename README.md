@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.2** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.3** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -20,6 +20,7 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
   - `bindingParent`는 `db.bindParent`(`'PAD4'` 기본 | `'ALT-PAD4'` | `'off'`)를 읽기 전용 `GetBindingAction`으로 바인딩 커맨드로 번역한 값이다. `/cpsmart bind pad4|alt|off`로 바꾼다.
   - state driver: 키가 `PAD4`면 `[extrabar][petbattle] hide; show`, 그 외엔 `[petbattle] hide; show`. **기타행동 바가 뜨면 우리 버튼이 숨고 PAD4가 네이티브 기타행동으로 복귀**한다. 펫배틀도 숨는다.
   - 전투 중 갱신은 `pendingBind`로 미루고 `PLAYER_REGEN_ENABLED`에 반영한다.
+  - **0.11.2(P4): `UPDATE_BINDINGS` 재주장은 1프레ーム 지연**된다. ConsolePort가 `Controller/Bindings.lua`에서 **다음 프레임**에 자기 오버라이드를 되잡기 때문에 같은 프레임에 찍으면 같은 키 경쟁에서 우리 쪽이 진다. `RunNextFrame` → 없으면 `C_Timer.After(0)` 순으로 스케줄하고, 같은 프레임의 여러 이벤트는 재진입 가드 `bindDeferred` 때문에 스탬프 1회로 합쳐진다. 전투 중에는 스케줄 없이 기존 `pendingBind` 경로를 쓴다. `UPDATE_EXTRA_ACTIONBAR` / `PLAYER_ENTERING_WORLD` / `PLAYER_LOGIN` / `PLAYER_REGEN_ENABLED`의 재주장 경로는 그대로다.
   - 위의 전역 바인딩 쓰기 API는 스니펫 안에서도 **호출하지 않는다.** 프레임 로컬 `SetBindingClick`/`ClearBindings`만 쓰므로 저장된 바인딩은 건드릴 수 없다(0.9.0 사고 방지).
 - 버튼 `CPEQButton`은 그대로 존재한다. 스니펫이 꺼져 있으면(`off`) 사용자가 게임의 **키 설정**에서 Y(PAD4) 또는 원하는 키를 `/click CPEQButton`(또는 `/click` 매크로)에 직접 연결한다.
 - **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정:** 로드 시 전역 매크로 2개를 **없을 때만** 만든다.
@@ -187,12 +188,16 @@ PRE 실행마다 `debugClicks`를 1 증가시킨다(동작에 영향 없음). �
 
 ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대상의 아이콘과 `Y` 키 힌트를 그린다.
 
-- 슬롯 탐색 근거: ConsolePort `Model/Game/Actionbar.lua` 의 `Widget = 'ConsolePortGamepadBar%dSlot%d'`, `Controller/GamepadActions.lua` 의 `CreateActionSlotHandler(bar,index)`, 그리고 `OnNewBindings` 가 받는 바인딩 테이블. 이 애드온은 공개 API `ConsolePort:GetCurrentBindings()` 를 **읽기 전용**으로 조회해 PAD4 세트의 `ConsolePortGamepadBar%dSlot%d` 이름을 조립한다.
-- 바인딩을 읽을 수 없으면 `ConsolePortGamepadBar1Slot4`, `ConsolePortGamepadBar2Slot4` 후보를 순차 확인한다. 그래도 프레임이 없으면 **아무것도 그리지 않고** `status` 에 `iconSlot=missing` 만 표시한다(추정 배치 금지).
+- 슬롯 탐색은 **실제로 존재하는 소스를 순서대로** 시도하고, 찾은 소스를 `slotSource=` 로 표시한다(0.11.2, P6).
+  1. `consoleport` — Camelot(Forever) 전용. `Controller/GamepadActions.lua:1`이 `if not CPAPI.IsCamelotVersion then return end` 로 일찍 돌아가고 `Model/Game/Actionbar.lua` 의 `Gamepad = { Format, Widget }` 도 Camelot 에서만 채워지므로 **Retail 12.1.x에는 `ConsolePortGamepadBar*Slot*` 위젯이 없다.** 공개 API `ConsolePort:GetCurrentBindings()` 를 읽기 전용으로 조회해 PAD4 세트의 `CLICK ConsolePortGamepadBar%dSlot%d...` 타깃을 조립한다.
+  2. `pad4` — `GetBindingKey(bindParent/PAD4)` → `GetBindingAction(key)` → 명령이 가리키는 프레임. `CLICK <프레임>:` 정규식 또는 `Actionbar.lua:39-53` 의 Action→Widget 이름 매핑(`ACTIONBUTTON%d`→`ActionButton%d`, `EXTRAACTIONBUTTON1`→`ExtraActionButton1`, `MULTIACTIONBAR*`→`MultiBar*Button%d`). 자기 버튼·자기 오버레이를 앵커로 쓰지 않는다.
+  3. `extra` — `ExtraActionButton1`(`Actionbar.lua:39` 이 `CPAPI.ExtraActionButtonID` 에 매핑하는 네이티브 기타행동 단추).
+  4. `scan` — `GetActionInfo` 슬롯 스캔으로 기타행동 id(217)를 찾아, 블리자드 고정 슬롯 레이아웃에서 **이름을 확실히 말할 수 있는 범위만** 위젯명으로 바꾼다.
+- 어느 소스에서도 못 찾으면 **아무것도 그리지 않고** `status` 에 `iconSlot=missing slotSource=none` 만 표시한다. **추정 배치 금지** — 0.11.1 까지의 `ConsolePortGamepadBar1Slot4` / `...2Slot4` 하드코딩 폴백은 Retail 에 존재하지 않는 위젯명이라 제거했다.
 - 아이콘 소스: `extra`(기타행동 활성) → `spell`(`C_Spell.GetSpellTexture`/`GetSpellTexture`) → `item`(`GetItemIcon`) → `none`. 아이콘은 버튼의 `useAction` 상태를 따라가며, `ExtraActionButton1:IsShown()` 은 전투 밖 상태 선택과 표시용으로만 pcall 확인한다(전투 중 보호 속성 교체에는 사용하지 않음).
 - 갱신: 아이템/주문 변경, 퀘스트 로그 갱신, `ACTIONBAR_UPDATE_STATE`, `SPELLS_CHANGED`, `PLAYER_ENTERING_WORLD`, 전투 종료. 아이콘 프레임은 보호 슬롯에 앵커되므로 **전투 중 갱신은 보류**되고 전투 종료 후 반영된다.
 - 툴팁: 오버레이 `OnEnter` → 전역 `GameTooltip:SetOwner(overlay,'ANCHOR_RIGHT')` 후 아이템은 `SetItemByID`, 주문은 `SetSpellByID`. `OnLeave` → `GameTooltip:Hide()`. 실패는 pcall 로 무시한다. **전역 GameTooltip 금지 규칙은 SoftTip 소유 툴팁에 대한 것이며, 여기서는 Blizzard 기본 툴팁을 표시용으로 쓰는 것이 의도된 예외다.** 새 툴팁 프레임은 만들지 않는다.
-- `/cpsmart icon off` 는 오버레이를 숨기고 `CPEQDB.icon=false` 로 저장한다. `status` 는 `iconSlot`, `iconSource`, `iconTexture`, `icon=on|off` 를 출력한다.
+- `/cpsmart icon off` 는 오버레이를 숨기고 `CPEQDB.icon=false` 로 저장한다. `status` 는 `iconSlot`, `slotSource`(어떤 소스로 찾았는지), `iconSource`, `iconTexture`, `icon=on|off` 를 출력한다.
 
 ## 십자선 (공유 우선, 없으면 자체)
 
@@ -218,6 +223,9 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 
 이미 값이 맞으면 아무것도 쓰지 않는다. 전투 중에는 기록하지 않고 전투 종료 때까지 보류한다. 기록 내역은 `/cpsmart cvars` 로 확인할 수 있다(읽기 전용).
 
+**0.11.3(P7): 외부가 바꿔도 되돌린다.** `ConsolePort/Controller/Mouse.lua:396-400` 의 `Mouse:SetEnabled(true)` 는 `GamePadCursorCenteredEmulation` 을 **0으로 강제**하고, ConsolePort 도 `CursorCenteredYPos` 로 자기 크로스헤어/리티클을 배치한다(`View/Cursors/Crosshair.lua:28`, `SwingTimer.lua:133`). 중앙 고정이 꺼지면 **커서는 자유롭게 움직이는데 크로스헤어는 0.675 에 고정**돼 둘이 다른 유닛을 가리키고, `ConsolePort_SoftTip` 의 `TooltipToken()` 은 `mouseover` 를 최우선으로 쓰기 때문에 LT/RT 타게팅이 크로스헤어와 다른 유닛을 잡는다. **`mouseover` 최우선은 중앙 고정이 켜져 있을 때만 성립**하며, 꺼져 있는 동안에는 soft token 폴백으로 강등된다(그 판단은 SoftTip 소유 — 이 애드온은 그 파일을 수정하지 않는다).
+- `CVAR_UPDATE` 를 등록하고 **승인된 2개 CVar 외부의 변경만** 감시한다. 값이 다르면 `cvarDrift=<이름>:<현재>-><목표>` 를 남기고 우리 목표값으로 되돌린다(전투 중이면 `pending` → `PLAYER_REGEN_ENABLED`에서 적용). 같은 값이면 스킵하고, 다른 CVar 는 읽지도 쓰지도 않는다. `cvarDrift=` 한 줄은 `/cpsmart status` 와 `/cpsmart cvars` 에서 확인할 수 있다.
+
 **그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort 읽기는 아이콘 슬롯 조회(`GetCurrentBindings`)뿐이다. 이 애드온이 만드는 것은 **자기 프레임 / 자기 `CPEQDB` / 위 두 CVar** 뿐이며, 키 바인딩은 만들지도 쓰지도 않는다.
 
 ## 제한
@@ -225,8 +233,8 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 - 보호 환경 제약으로 대상 지정 중 여부를 알 수 없다. 두 번 연속 누르는 것이 자동 시전 제스처다.
 - `castmode=soft`의 마지막 줄은 조건 불충족 시 게임 조준 모드로 들어간다. **지상 지정 스킬이 `@softenemy`를 실제로 받아들이는지는 인게임 미검증**이며, 거부하면 bare `/cast` 폴백으로 기존 조준 흐름이 된다.
 - action 폴백의 보호 속성(`type`/`action`)은 전투 밖에서만 쓴다. `extra` / `castmode` 모드 자체를 바꾸는 것도 보호 속성 재기록이라 전투 밖에서만 적용되고, 전투 중 변경은 `pending`으로 미뤄진다. `ExtraActionButton1.action`이 상황에 따라 바뀌면 다음 비전투 시점에 반영된다.
-- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar를 맞추지만 환경에 따라 어긋날 수 있다. `/cpsmart diag` 로 확인하고 `/cpsmart anchor target` 폴백을 쓴다.
-- 크로스바 슬롯 이름·레이아웃은 ConsolePort 버전/설정에 따라 다를 수 있다. **인게임 검증 불가**이며, 탐색 실패 시 아이콘을 그리지 않는다. 실제 슬롯 이름이 다르면 `iconSlot=missing` 이 표시된다.
+- 커서가 십자선 중앙에 없으면 `[@cursor]`가 엉뚱한 곳에 시전된다. 로드 시 두 타게팅 CVar를 맞추지만 ConsolePort 가 `GamePadCursorCenteredEmulation` 을 0 으로 되돌리는 등 환경에 따라 어긋날 수 있다(0.11.3 부터 `CVAR_UPDATE` 로 재기록 + `cvarDrift=` 로 보고). `/cpsmart diag`·`/cpsmart cvars` 로 확인하고 `/cpsmart anchor target` 폴백을 쓴다.
+- 크로스바 슬롯 이름·레이아웃은 ConsolePort 버전/설정에 따라 다를 수 있다. **인게임 검증 불가**이며, 탐색 실패 시 아이콘을 그리지 않는다. 실제 소스가 하나도 없으면 `iconSlot=missing slotSource=none` 이 표시된다.
 - 아이콘 오버레이는 보호 슬롯에 앵커되므로 전투 중 갱신되지 않는다.
 - 퀘스트 아이템 재읽기, 주문 지정, 초기화, 후보 순환 스탬프는 전투 밖에서만 일어난다(전투 중에는 인덱스만 저장하고 `pending` → 전투 종료 반영).
 - **자동 후보 감지는 인게임 미검증**이다. 퀘스트/watch 목록과 존 능력 API의 실제 반환 형태, `FindSpellActionButtons` 제외 결과, 후보 선택 후 Y 입력은 게임에서 확인해야 한다.
@@ -254,7 +262,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.11.2): `passed=714 failed=0 scenarios=145`.
+현재 기준(0.11.3): `passed=725 failed=0 scenarios=147`.
 
 **인게임 미검증 (0.11.0):** PAD4가 스니펫의 `SetBindingClick`으로 실제로 우리
 버튼을 누르는지, 기타행동 바가 뜨면 PAD4가 `EXTRAACTIONBUTTON1`로 복귀하는지,

@@ -132,6 +132,9 @@ local function loadMod(opts)
 		setBindings = {}, bindingClicks = {}, saveBindings = 0,
 		stateDrivers = {}, stateUnregister = {},
 		setCVar = 0, setCVarCalls = {}, setCVarLog = {}, cvarReads = {},
+		-- 0.11.3 (P7): per-scenario CVar values; GetCVar reads these first, so
+		-- a test can play "ConsolePort changed it behind our back".
+		cvarValues = {},
 		forbidden = 0, prints = {}, questCalls = {}, tooltip = {},
 		candidateCalls = {}, -- 0.10.0 read-only source probes
 		crosshairFrame = nil, iconOverlay = nil, tooltipCreations = 0,
@@ -185,6 +188,7 @@ local function loadMod(opts)
 	end
 	G.GetCVar = function(name)
 		T.cvarReads[name] = (T.cvarReads[name] or 0) + 1
+		if T.cvarValues[name] ~= nil then return T.cvarValues[name] end
 		if opts.cvars and opts.cvars[name] ~= nil then return opts.cvars[name] end
 		return '0'
 	end
@@ -2652,7 +2656,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.2', 'AC: version is 0.11.2')
+	check(M.Version == '0.11.3', 'AC: version is 0.11.3')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3491,7 +3495,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.2', 'Y: code version is 0.11.2')
+	check(M.Version == '0.11.3', 'Y: code version is 0.11.3')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3521,14 +3525,14 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.2',
-		'AI1: file scope completed despite a rejected event (version 0.11.2)')
+	check(M ~= nil and M.Version == '0.11.3',
+		'AI1: file scope completed despite a rejected event (version 0.11.3)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
 	for _ in pairs(T.events) do registered = registered + 1 end
-	check(registered == 19,
-		'AI1: the other 19 events are registered (got ' .. tostring(registered) .. ')')
+	check(registered == 20,
+		'AI1: the other 20 events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
 		and T.events.PLAYER_SOFT_INTERACT_CHANGED == true,
 		'AI1: ADDON_LOADED, first and last events still registered')
@@ -3540,14 +3544,14 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.2',
+	check(M2 ~= nil and M2.Version == '0.11.3',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
 	local registered2 = 0
 	for _ in pairs(T2.events) do registered2 = registered2 + 1 end
-	check(registered2 == 19,
-		'AI2: the other 19 events are registered (got ' .. tostring(registered2) .. ')')
+	check(registered2 == 20,
+		'AI2: the other 20 events are registered (got ' .. tostring(registered2) .. ')')
 	check(T2.events.ADDON_LOADED == true and M2.GetButton() ~= nil,
 		'AI2: initOnce() still ran from ADDON_LOADED')
 	G.SlashCmdList.CPSMART('status')
@@ -3612,6 +3616,77 @@ do
 	T.runTimers()
 	check((b.attrs.binding or 0) > stamp0,
 		'AJ3: the flushed timer stamps the binding')
+end
+
+-- AK: 0.11.3 P7 -- CVAR_UPDATE re-asserts ONLY the two approved CVars --------
+-- ConsolePort/Controller/Mouse.lua SetEnabled(true) forces
+-- GamePadCursorCenteredEmulation to 0 while our crosshair (and SoftTip's
+-- reticle, placed from CursorCenteredYPos) stays at 0.675: the cursor and the
+-- crosshair then point at different units, which is exactly when
+-- mouseover-first targeting resolves LT/RT against a unit the crosshair is not
+-- on. We put our two values back, defer in combat, and report the drift.
+do
+	local T, M = loadMod({ eqbItem = 'item:444' })
+
+	-- AK1: ConsolePort turns centered emulation off -> re-assert + drift line.
+	T.cvarValues.GamePadCursorCenteredEmulation = '0'
+	local before = T.setCVar
+	T.fireEvent('CVAR_UPDATE', 'GamePadCursorCenteredEmulation')
+	check(T.setCVar == before + 1
+		and T.setCVarCalls.GamePadCursorCenteredEmulation == '1',
+		'AK1: an external 0 is put back to 1')
+	check(#T.setCVarLog == 3 and T.setCVarLog[3].name
+		== 'GamePadCursorCenteredEmulation',
+		'AK1: the re-assert writes only the managed CVar')
+	G.SlashCmdList.CPSMART('status')
+	local s = T.prints[#T.prints] or ''
+	check(s:find('cvarDrift=GamePadCursorCenteredEmulation:0->1', 1, true) ~= nil,
+		'AK1: status carries cvarDrift=<name>:<cur>-><want>')
+
+	-- AK2: the same value is skipped (our own write echoing back).
+	T.cvarValues.GamePadCursorCenteredEmulation = '1'
+	local before2 = T.setCVar
+	T.fireEvent('CVAR_UPDATE', 'GamePadCursorCenteredEmulation')
+	check(T.setCVar == before2, 'AK2: a matching value writes nothing')
+
+	-- AK3: a CVar outside the approved pair is never touched or reported.
+	T.cvarValues.SomeOtherCVar = '9'
+	local before3 = T.setCVar
+	T.fireEvent('CVAR_UPDATE', 'SomeOtherCVar')
+	check(T.setCVar == before3, 'AK3: an unmanaged CVar is ignored')
+	check(T.cvarReads.SomeOtherCVar == nil,
+		'AK3: an unmanaged CVar is not even read')
+
+	-- AK4: in combat the re-assert is deferred to PLAYER_REGEN_ENABLED.
+	local T4, M4 = loadMod({ eqbItem = 'item:444' })
+	-- Only the Y position drifts in this scenario: the emulation CVar already
+	-- holds our value, so every later pass writes at most one key.
+	T4.cvarValues.GamePadCursorCenteredEmulation = '1'
+	T4.cvarValues.CursorCenteredYPos = '0.5'
+	T4.combat = true
+	local w4 = T4.setCVar
+	T4.fireEvent('CVAR_UPDATE', 'CursorCenteredYPos')
+	check(T4.setCVar == w4 and M4.IsPending() == true,
+		'AK4: in combat no write, pending is set instead')
+	G.SlashCmdList.CPSMART('status')
+	local s4 = T4.prints[#T4.prints] or ''
+	check(s4:find('cvarDrift=CursorCenteredYPos:0.5->0.675', 1, true) ~= nil,
+		'AK4: the deferred drift is still reported')
+	T4.combat = false
+	T4.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T4.setCVar == w4 + 1
+		and T4.setCVarCalls.CursorCenteredYPos == '0.675' and M4.IsPending() == false,
+		'AK4: PLAYER_REGEN_ENABLED flushes the pending CVar')
+
+	-- AK5: once the value agrees again a full pass clears the record.
+	T4.cvarValues.CursorCenteredYPos = '0.675'
+	local w5 = T4.setCVar
+	M4.ApplyCVars()
+	check(T4.setCVar == w5, 'AK5: agreeing values are left untouched')
+	G.SlashCmdList.CPSMART('status')
+	local s5 = T4.prints[#T4.prints] or ''
+	check(s5:find('cvarDrift=none', 1, true) ~= nil,
+		'AK5: the drift record clears when both values agree')
 end
 
 local totalForbidden = 0

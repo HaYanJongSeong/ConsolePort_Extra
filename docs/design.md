@@ -97,6 +97,16 @@ ExtraQuestButton (p3lim) already ships:
   `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`, `PLAYER_LOGIN` and
   `PLAYER_REGEN_ENABLED`; in combat it sets `pendingBind` instead
   (ExtraQuestButton's `addon:DeferMethod(self, 'UpdateBinding')` pattern).
+- **0.11.2 (P4): `UPDATE_BINDINGS` re-stamps ONE FRAME LATER.** ConsolePort
+  re-claims its overrides on the next frame (`Controller/Bindings.lua:141-151`
+  `CPAPI Next(...)` -- "Deferred a frame so override owners have reclaimed")
+  and `Controller/Input.lua:329-351` hooks the `SetOverrideBinding` family to
+  pull them back when somebody writes first, so a same-frame stamp of ours
+  loses the key contest. `deferUpdateBinding()` schedules the stamp with
+  `RunNextFrame`, falls back to `C_Timer.After(0)`, and finally to the old
+  same-frame call; `bindDeferred` is the re-entry guard, so a burst of events
+  collapses into one stamp. In combat it only sets `pendingBind` (no
+  scheduling) and `PLAYER_REGEN_ENABLED` applies it, unchanged.
 - Direct target attributes (ExtraQuestButton:234-246 `UpdateAttributes`):
   `SetAttribute('item', 'item:' .. itemID)` when a quest item is resolved,
   `spell = <spellID>` when a spell is chosen, both nil otherwise. There is no
@@ -186,14 +196,32 @@ The third-party addon is optional. No `/click ExtraQuestButton` or
 
 ## Crossbar icon overlay
 
-ConsolePort creates protected slots named `ConsolePortGamepadBar%dSlot%d`
-(`Model/Game/Actionbar.lua`, `Controller/GamepadActions.lua`). The addon reads
-the public `ConsolePort:GetCurrentBindings()` table read-only, finds the set for
-`PAD4`, and parses the `ConsolePortGamepadBar%dSlot%d` target. If unavailable it
-probes `ConsolePortGamepadBar1Slot4` and `ConsolePortGamepadBar2Slot4`; if no
-frame exists it draws nothing and reports `iconSlot=missing` rather than
-guessing. The overlay is an insecure frame anchored to the secure slot, so icon
-refreshes are deferred in combat.
+Slot discovery walks sources that actually exist on the client and records
+which one answered (`slotSource=...`):
+
+1. `consoleport` -- `ConsolePort:GetCurrentBindings()` read-only, parsing the
+   `CLICK ConsolePortGamepadBar%dSlot%d:LeftButton` target for `PAD4`. This is
+   **Camelot (Forever) only**: `Controller/GamepadActions.lua:1` returns on
+   `if not CPAPI.IsCamelotVersion`, and `Model/Game/Actionbar.lua` fills its
+   `Gamepad = { Format, Widget }` block only there, so Retail 12.1.x never
+   creates those widgets.
+2. `pad4` -- `GetBindingKey(bindParent/PAD4)` -> `GetBindingAction(key)` ->
+   the frame the command targets: the `CLICK <frame>:` form, or the
+   `Actionbar.lua:39-53` Action -> Widget name mapping (`ACTIONBUTTON%d` ->
+   `ActionButton%d`, `EXTRAACTIONBUTTON1` -> `ExtraActionButton1`,
+   `MULTIACTIONBAR%dBUTTON%d` -> the matching `MultiBar*Button%d`). The
+   addon's own button and overlay are excluded as anchors.
+3. `extra` -- `ExtraActionButton1`, the native extra action
+   (`Actionbar.lua:39` maps `CPAPI.ExtraActionButtonID` to it).
+4. `scan` -- `GetActionInfo` over the action slots looking for the extra
+   action id, mapped to a widget name only for the bar ranges whose layout can
+   be named positively (1-12 `ActionButton`, then eight slots per extra bar).
+
+If no source resolves, it draws nothing and reports `iconSlot=missing
+slotSource=none` rather than guessing -- the pre-0.11.2 hardcoded
+`ConsolePortGamepadBar1Slot4` / `...2Slot4` fallback is gone with this, because
+those frames do not exist on Retail. The overlay is an insecure frame anchored
+to the discovered slot, so icon refreshes are deferred in combat.
 
 Icon priority is `extra` (extra bar applies) then `spell` then `item`, matching
 what the next Y press will do. The hover tooltip uses the shared Blizzard
@@ -206,6 +234,30 @@ Only two writes exist, both approved for targeting:
 `GamePadCursorCenteredEmulation='1'` and `CursorCenteredYPos='0.675'`.
 `/cpeq y <range>` can change the Y value while testing, which is a diagnostic
 escape hatch, not the default path.
+
+### External writers (0.11.3, P7)
+
+ConsolePort writes the same pair from underneath us:
+`Controller/Mouse.lua:396-400` `Mouse:SetEnabled(true)` forces
+`GamePadCursorCenteredEmulation` to `0`, while `View/Cursors/Crosshair.lua:28`
+and `SwingTimer.lua:133` place ConsolePort's own crosshair/reticle from
+`CursorCenteredYPos`. With centered emulation off the cursor moves freely while
+the crosshair stays at `0.675`, so the two point at **different units**.
+
+That matters because `ConsolePort_SoftTip`'s `TooltipToken()` resolves the
+tooltip (and therefore LT/RT soft targeting) with **mouseover first**.
+mouseover-first is only sound while centered emulation is ON: the pinned cursor
+then *is* the crosshair. While it is OFF, mouseover is not the unit under the
+crosshair and the soft token has to be treated as the fallback -- a SoftTip-side
+decision, recorded here but not implemented here (that file is out of scope).
+
+So this addon registers `CVAR_UPDATE` on its existing event frame and, for
+**its two approved keys only**, re-asserts the target value: different value ->
+record `cvarDrift=<name>:<cur>-><want>` and write (in combat: `pending`,
+flushed by `PLAYER_REGEN_ENABLED`), same value -> skip, any other CVar -> not
+even read. A later `applyTargetingCVars()` pass that finds both values
+agreeing clears the record. `/cpsmart status` and `/cpsmart cvars` print the
+`cvarDrift=` line so a conflict is visible in the log.
 
 ## Crosshair
 
