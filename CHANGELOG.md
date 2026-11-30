@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.5 - 2026-11-30 (보안 스니펫에서 function 키워드 제거)
+
+- 블리자드 `RestrictedExecution.lua:120–131`은 스니펫 본문에 `function`이 있으면 컴파일을 거부한다. `local function active()` 정의를 인라인 조건으로 바꾼다. 실기 `Logs/General.log`에서 `The function keyword is not permitted` 오류가 반복되어 Y 핸들러가 실행되지 않던 문제다.
+- 회귀: 포맷된 스니펫 본문에 `function` 키워드와 중괄호가 없음을 검사한다.
+- Miriam·Steam Deck 인게임 확인은 별도다.
+
 ## 0.11.4 - 2026-11-30 (선택한 키만 대여 + 실제 기타행동 상태 확인)
 
 - `PAD4` 또는 `ALT-PAD4` 중 설정한 키만 대여한다. 같은 명령에 매핑된 다른 키는 건드리지 않는다. `EXTRAACTIONBUTTON1` 대체 경로도 선택한 키가 역조회될 때만 쓴다.

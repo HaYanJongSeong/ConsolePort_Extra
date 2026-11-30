@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.4'
+M.Version = '0.11.5'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -288,13 +288,12 @@ local ATTRIBUTE_HANDLER = [[
 
 	-- Is there anything worth pressing? A quest item (item attribute), the
 	-- assigned spell (spell attribute) or the native extra action fallback.
-	local function active()
-		local item = self:GetAttribute('item')
-		if item and item ~= '' then return true end
-		if self:GetAttribute('spell') ~= nil then return true end
-		if self:GetAttribute('useAction') then return true end
-		return false
-	end
+	-- Inlined: a restricted snippet may not contain declarations.
+	local item = self:GetAttribute('item')
+	local spell = self:GetAttribute('spell')
+	local useAction = self:GetAttribute('useAction')
+	local active = (item ~= nil and item ~= '') or (spell ~= nil)
+		or (useAction ~= nil and useAction ~= false)
 
 	if name == 'item' or name == 'spell' or name == 'useAction'
 		or name == 'state-visible' or name == 'binding' then
@@ -302,7 +301,7 @@ local ATTRIBUTE_HANDLER = [[
 		-- driver: while the extra action bar (or a pet battle) is up we stand
 		-- down and ClearBindings() hands the key back to its own binding.
 		local driverHide = self:GetAttribute('state-visible') == 'hide'
-		if not driverHide and active() then
+		if not driverHide and active then
 			self:Show()
 		else
 			self:Hide()
