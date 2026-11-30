@@ -67,7 +67,7 @@ local GLOBALS_TO_CLEAR = {
 	'UnitCanAttack', 'UnitIsEnemy',
 	-- Icon overlay host globals.
 	'GameTooltip', 'GameTooltipTextLeft1', 'GetMouseFocus', 'GetMouseFoci',
-	'ExtraActionButton1', 'GetItemIcon', 'GetItemIconByID',
+	'ExtraActionBarFrame', 'ExtraActionButton1', 'HasExtraActionBar', 'GetItemIcon', 'GetItemIconByID',
 	'GetSpellTexture', 'C_Item',
 	'ConsolePortGamepadBar1Slot4', 'ConsolePortGamepadBar2Slot4',
 	-- 0.11.2 Retail slot sources + deferred UPDATE_BINDINGS.
@@ -315,6 +315,29 @@ local function loadMod(opts)
 		function fr:SetAttribute(k, v)
 			if v == nil then self.attrs[k] = nil else self.attrs[k] = v end
 		end
+		if opts.modelOwnerBindings and name == 'CPEQButton' then
+			-- Model only secure attribute dispatch and this frame's override set.
+			fr.overrides = {}
+			local setAttribute = fr.SetAttribute
+			function fr:SetAttribute(k, v)
+				local old = self.attrs[k]
+				setAttribute(self, k, v)
+				local handler = self.attrs._onattributechanged
+				if old ~= v and k:sub(1, 1) ~= '_' and handler then
+					self.inHandler = true
+					assert(loadchunk('local self, name, value = ...\n' .. handler))(self, k, v)
+					self.inHandler = false
+				end
+			end
+			function fr:ClearBindings()
+				assert(self.inHandler, 'owner clear must run in the secure handler')
+				self.overrides = {}
+			end
+			function fr:SetBindingClick(_, key, owner)
+				assert(self.inHandler and owner == self)
+				self.overrides[key] = owner
+			end
+		end
 		function fr:GetAttribute(k) return self.attrs[k] end
 		-- Texture stub (crosshair).
 		function fr:CreateTexture(layer, subtype)
@@ -502,6 +525,9 @@ local function loadMod(opts)
 			return nil
 		end
 	end
+	if opts.extraParentShown then
+		G.ExtraActionBarFrame = { IsShown = function() return true end }
+	end
 	if opts.extraFrame then
 		local icon = { texture = opts.extraTexture or 555666 }
 		function icon:GetTexture() return self.texture end
@@ -678,6 +704,13 @@ local function loadMod(opts)
 			end,
 		}
 	end
+	if opts.hasExtraActionBar then
+		G.C_ActionBar = G.C_ActionBar or {}
+		G.C_ActionBar.HasExtraActionBar = opts.hasExtraActionBar
+	end
+	if opts.legacyHasExtraActionBar then
+		G.HasExtraActionBar = opts.legacyHasExtraActionBar
+	end
 	if opts.itemUsable then
 		G.C_Item = G.C_Item or {}
 		function G.C_Item.IsUsableItem(id)
@@ -767,6 +800,7 @@ do
 		'A: exact secure templates requested (0.11.0 adds the attribute handler)')
 	check(b and b.clicks and b.clicks[1] == 'LeftButtonUp' and #b.clicks == 1,
 		'A: RegisterForClicks(LeftButtonUp) only (one click per press)')
+	check(b and b.attrs.useOnKeyDown == false, 'A: secure action explicitly uses key-up')
 	check(b and b.attrs.type == 'macro', "A: initial type='macro'")
 	check(b and b.attrs.step == 1, 'A: initial step=1')
 	check(b and b.attrs.mode == 'item', "A: initial mode from db ('item')")
@@ -2090,11 +2124,12 @@ do
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
 		extraFrame = true, extraShown = true, extraTexture = 555666,
+		hasExtraActionBar = function() return true end,
 		eqbItem = 'item:444',
 	})
 	local slot, src, tex = M.GetIconState()
 	check(src == 'extra' and tex == 555666,
-		'Z4: auto + shown extra bar -> extra icon')
+		'Z4: auto + active extra action -> extra icon')
 	G.SlashCmdList.CPEQ('extra off')
 	local _, src2 = M.GetIconState()
 	check(src2 == 'item', 'Z4: extra off falls back to the item icon')
@@ -2408,8 +2443,8 @@ do
 	for _ in SOURCE:gmatch('[:%.]%s*' .. 'Set' .. 'BindingClick%s*%(') do
 		methodCalls = methodCalls + 1
 	end
-	check(methodCalls >= 2,
-		'AB1: the snippet registers the key with the frame method SetBindingClick (slot 1 + slot 2)')
+	check(methodCalls >= 1,
+		'AB1: the snippet uses the owner frame method SetBindingClick')
 	for _, name in ipairs(API) do
 		check(scrubbed:find(name .. '%s*%(') == nil,
 			'AB1: source has no global ' .. name .. ' call')
@@ -2510,10 +2545,10 @@ do
 		'AB7: snippet calls the frame method SetBindingClick')
 	check(handler:find('GetBindingKey(', 1, true) ~= nil,
 		'AB7: snippet resolves the key with GetBindingKey')
-	check(handler:find("'%s'", 1, true) == nil,
+	check(handler:find('%q', 1, true) == nil,
 		'AB7: the %s placeholder was formatted with the resolved command')
 	check(type(M.AttributeHandler) == 'string'
-		and M.AttributeHandler:find('%s', 1, true) ~= nil,
+		and M.AttributeHandler:find('%q', 1, true) ~= nil,
 		'AB7: the raw snippet template is exposed as M.AttributeHandler')
 
 	-- (c) state driver registration.
@@ -2574,10 +2609,9 @@ do
 
 	run(mock, 'state-visible', 'show')
 	check(mock._shown == true, 'AB8: state-visible=show keeps the button shown')
-	check(#calls == 3 and calls[1] == 'clear'
-		and calls[2] == 'bind:1:PAD4:self:LeftButton'
-		and calls[3] == 'bind:2:ALT-PAD4:self:LeftButton',
-		'AB8: shown -> ClearBindings then SetBindingClick(1, PAD4) / (2, ALT-PAD4) on ourselves')
+	check(#calls == 2 and calls[1] == 'clear'
+		and calls[2] == 'bind:1:PAD4:self:LeftButton',
+		'AB8: shown -> ClearBindings then SetBindingClick for configured PAD4 on ourselves')
 
 	calls = {}
 	mock._attrs['state-visible'] = 'hide'
@@ -2615,6 +2649,9 @@ end
 -- AB10: /cpsmart bind pad4|alt|off only picks the borrowed key --------------
 do
 	local T, M = loadMod({ eqbItem = 'item:987654' })
+	G.GetBindingKey = function(cmd)
+		if cmd == 'EXTRAACTIONBUTTON1' then return 'PAD4', 'ALT-PAD4' end
+	end
 	local db = M.GetDB()
 	check(db.bindParent == 'PAD4', 'AB10: default bindParent is PAD4')
 	check(T.stateDrivers[1]
@@ -2651,12 +2688,129 @@ do
 end
 
 
+-- AB11: dropping the handler must first release its frame-owned override.
+for _, transition in ipairs({ 'off', 'unresolvable', 'combat off' }) do
+	local T, M = loadMod({ eqbItem = 'item:987654', modelOwnerBindings = true })
+	local b = T.button
+	check(b.overrides.PAD4 == b, 'AB11: visible owner borrows PAD4 before ' .. transition)
+	if transition == 'unresolvable' then
+		G.GetBindingKey = function() return nil end
+		M.UpdateBinding()
+	else
+		T.combat = transition == 'combat off'
+		G.SlashCmdList.CPSMART('bind off')
+		if T.combat then
+			check(M.IsPendingBind() and b.overrides.PAD4 == b,
+				'AB11: in combat the override remains until regen')
+			T.combat = false
+			T.fireEvent('PLAYER_REGEN_ENABLED')
+		end
+	end
+	check(next(b.overrides) == nil, 'AB11: no stale frame override after ' .. transition)
+	check(b.attrs._onattributechanged == nil and M.GetStateDriver() == nil,
+		'AB11: handler and driver gone after ' .. transition)
+end
+
+-- Simulate the custom visibility driver hiding the button before bind off.
+for _, combat in ipairs({ false, true }) do
+	local T, M = loadMod({ eqbItem = 'item:987654', modelOwnerBindings = true })
+	local b = T.button
+	b:SetAttribute('state-visible', 'hide')
+	check(not b:IsShown(), 'AB11: driver hide before bind off')
+	local unregisterCount = #T.stateUnregister
+	T.combat = combat
+	G.SlashCmdList.CPSMART('bind off')
+	if combat then
+		check(M.IsPendingBind() and not b:IsShown() and b.attrs['state-visible'] == 'hide'
+			and b.attrs._onattributechanged ~= nil and #T.stateUnregister == unregisterCount,
+			'AB11: hidden bind off defers driver removal and visibility until regen')
+		T.combat = false
+		T.fireEvent('PLAYER_REGEN_ENABLED')
+	end
+	check(not M.IsPendingBind() and #T.stateUnregister == unregisterCount + 1
+		and b.attrs._onattributechanged == nil and b.attrs['state-visible'] == nil
+		and b:IsShown() and next(b.overrides) == nil,
+		'AB11: bind off restores the hidden manual button (combat=' .. tostring(combat) .. ')')
+end
+
+-- AB12: a command shared by both keys may only lend the selected key.
+do
+	local T, M = loadMod({ eqbItem = 'item:987654', modelOwnerBindings = true,
+		bindingAction = 'EXTRAACTIONBUTTON1' })
+	local b = T.button
+	G.GetBindingKey = function(command)
+		if command == 'EXTRAACTIONBUTTON1' then return 'PAD4', 'ALT-PAD4' end
+	end
+	M.UpdateBinding()
+	check(b.overrides.PAD4 == b and b.overrides['ALT-PAD4'] == nil,
+		'AB12: default borrows only PAD4 when both keys share a command')
+	G.SlashCmdList.CPSMART('bind alt')
+	check(b.overrides.PAD4 == nil and b.overrides['ALT-PAD4'] == b,
+		'AB12: alt borrows only ALT-PAD4, including in reverse lookup slot two')
+	b:SetAttribute('state-visible', 'hide')
+	check(next(b.overrides) == nil, 'AB12: secure driver hide releases the borrowed key')
+	b:SetAttribute('state-visible', 'show')
+	G.GetBindingKey = function(command)
+		if command == 'EXTRAACTIONBUTTON1' then return 'PAD4' end
+	end
+	M.UpdateBinding()
+	check(next(b.overrides) == nil and M.GetStateDriver() == nil,
+		'AB12: an alt lookup that only returns PAD4 must not borrow it')
+end
+
+-- AB13: an empty but shown native bar must not steal Y.
+do
+	local active = false
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true,
+		extraParentShown = true, extraFrame = true, extraShown = true,
+		hasExtraActionBar = function() return active end,
+		legacyHasExtraActionBar = function() return true end,
+		zoneAbilities = { { spellID = 4242, name = 'Fake AoE Spell' } },
+		dbSeed = { mode = 'spell', spell = { id = 4242, name = 'Fake AoE Spell' } } })
+	local b = T.button
+	check(G.ExtraActionBarFrame:IsShown() and G.ExtraActionButton1:IsShown(),
+		'AB13: empty native parent and child are both shown')
+	check(b.attrs.type == 'macro' and b.attrs.spell == 4242 and b.overrides.PAD4 == b,
+		'AB13: API false overrides both shown frames and the legacy true result')
+	active = true
+	G.HasExtraActionBar = function() return false end
+	T.extraFrame.shown = false
+	b:SetAttribute('state-visible', 'hide') -- model the registered [extrabar] driver
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(b.attrs.type == 'action', 'AB13: event restamps manual state for a real extra')
+	check(M.GetStateDriver() == '[extrabar][petbattle] hide; show'
+		and not b:IsShown() and next(b.overrides) == nil,
+		'AB13: secure driver hands PAD4 back for a real extra')
+	active = false
+	T.extraFrame.shown = true
+	b:SetAttribute('state-visible', 'show')
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(b.attrs.type == 'macro' and b.attrs.spell == 4242 and b.overrides.PAD4 == b,
+		'AB13: event restores manual spell without waiting for another event')
+	G.SlashCmdList.CPSMART('next') -- action entry
+	G.SlashCmdList.CPSMART('next') -- wrap to the discovered spell
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(b.attrs.type == 'macro' and b.attrs.spell == 4242 and b.overrides.PAD4 == b,
+		'AB13: selected spell candidate keeps PAD4 with the empty visible native bar')
+end
+
+-- AB14: an unavailable presence API never makes shown frames authoritative.
+do
+	local T = loadMod({ eqbItem = 'item:12345', extraParentShown = true,
+		extraFrame = true, extraShown = true })
+	check(T.button.attrs.type == 'macro', 'AB14: no presence API does not trust shown frames')
+	G.C_ActionBar = { HasExtraActionBar = function() error('unavailable') end }
+	G.HasExtraActionBar = function() return true end
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(T.button.attrs.type == 'action', 'AB14: unusable modern API falls back to legacy presence')
+end
+
 -- AC: press-1 castmode soft (default) / aim --------------------------------
 do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.3', 'AC: version is 0.11.3')
+	check(M.Version == '0.11.4', 'AC: version is 0.11.4')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3080,10 +3234,10 @@ do
 
 	-- auto honors a live extra bar even with an item; off/on override it.
 	local T6, M6 = loadMod({ eqbItem = 'item:1', extraFrame = true,
-		extraShown = true })
+		extraShown = true, hasExtraActionBar = function() return true end })
 	check(T6.button.attrs.type == 'action'
 		and M6.GetFallback() == 'extra-action(217)',
-		'AF: auto + shown extra bar takes the action despite the item')
+		'AF: auto + active extra action takes the action despite the item')
 	G.SlashCmdList.CPEQ('extra off')
 	check(T6.button.attrs.type == 'macro'
 		and T6.button.attrs.macroItem1 == useSoft('item:1'),
@@ -3495,7 +3649,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.3', 'Y: code version is 0.11.3')
+	check(M.Version == '0.11.4', 'Y: code version is 0.11.4')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3525,8 +3679,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.3',
-		'AI1: file scope completed despite a rejected event (version 0.11.3)')
+	check(M ~= nil and M.Version == '0.11.4',
+		'AI1: file scope completed despite a rejected event (version 0.11.4)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -3544,7 +3698,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.3',
+	check(M2 ~= nil and M2.Version == '0.11.4',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')

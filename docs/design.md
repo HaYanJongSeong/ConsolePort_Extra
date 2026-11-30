@@ -74,9 +74,10 @@ ExtraQuestButton (p3lim) already ships:
   (full template list:
   `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`).
 - `item` / `spell` / `useAction` / `state-visible` changes decide show/hide:
-  - shown -> `GetBindingKey(bindingParent)` then the FRAME METHODS
-    `self:SetBindingClick(1, key1, self, 'LeftButton')` and
-    `self:SetBindingClick(2, key2, self, 'LeftButton')`;
+  - shown -> if `GetBindingKey(bindingParent)` lists the configured key, borrow
+    only that key with `self:SetBindingClick(1, configured, self, 'LeftButton')`;
+  - before handler removal -> `binding-release` clears the override in secure
+    context; removing the state driver restores visibility for manual clicking;
   - hidden -> `self:ClearBindings()`, which returns the key to the binding it
     had before we borrowed it.
 - The GLOBAL writers stay absent: `SetBinding`, `SaveBindings`,
@@ -86,7 +87,8 @@ ExtraQuestButton (p3lim) already ships:
 - `db.bindParent` (`'PAD4'` default, `'ALT-PAD4'`, `'off'`) is OUR SavedVariables
   key. It is translated to a binding COMMAND with the read-only
   `GetBindingAction` before it is handed to `GetBindingKey`;
-  `EXTRAACTIONBUTTON1` is the fallback (PAD4 usually runs that command).
+  `EXTRAACTIONBUTTON1` is the fallback only if the configured key is actually
+  bound to that command.
   `/cpsmart bind pad4|alt|off` changes only this value.
 - State driver (ExtraQuestButton/addon.lua:120):
   `RegisterStateDriver(button, 'visible', '[extrabar][petbattle] hide; show')`
@@ -140,9 +142,11 @@ when Y reached `CPEQButton`. 0.9.4 removed every `/click` line from macrotext:
 - `/cpsmart status` and Diag report `fallback=extra-action(<id>)|item|spell|none`,
   `actionId` and `debugClicks`.
 
-`IsShown()` is read out of combat for the `auto` choice and for the icon; it is
-never used to swap protected attributes during combat. A change to
-`ExtraActionButton1.action` is picked up at the next out-of-combat refresh.
+For `auto`, native extra-action presence is read from
+`C_ActionBar.HasExtraActionBar` or global `HasExtraActionBar`, not from frame
+visibility. When no candidate is active, `UPDATE_EXTRA_ACTIONBAR` refreshes
+this fallback out of combat or schedules it for after combat. The secure
+`[extrabar]` state driver controls PAD4 handoff independently.
 
 ## Auto candidates and command-only cycling (0.10.0)
 

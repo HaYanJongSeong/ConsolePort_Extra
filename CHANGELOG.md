@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.4 - 2026-11-30 (선택한 키만 대여 + 실제 기타행동 상태 확인)
+
+- `PAD4` 또는 `ALT-PAD4` 중 설정한 키만 대여한다. 같은 명령에 매핑된 다른 키는 건드리지 않는다. `EXTRAACTIONBUTTON1` 대체 경로도 선택한 키가 역조회될 때만 쓴다.
+- `/cpsmart bind off` 등으로 대여가 끝나면 보안 핸들러를 제거하기 전에 프레임 소유 바인딩을 해제한다. 상태 드라이버 해제 후 수동 클릭을 복구한다. 저장 바인딩은 변경하지 않는다.
+- `extra=auto`는 빈 버튼의 표시 여부 대신 `C_ActionBar.HasExtraActionBar` (또는 전역 `HasExtraActionBar`)로 실제 기타행동 유무를 확인한다. 활성 후보가 없으면 `UPDATE_EXTRA_ACTIONBAR`에서 기본 동작을 갱신하고, 전투 중에는 갱신을 미룬다. PAD4 양도는 기존 보안 `[extrabar]` 상태 드라이버가 맡는다.
+- `CPEQButton`은 `ActionButtonUseKeyDown` 값과 무관하게 키를 뗄 때만 실행한다.
+- 오프라인 회귀 시나리오: 대여 해제, 같은 명령의 다른 키 보존, 비어 있지만 표시된 기타행동 바, 상태 API가 없는 경우. Miriam·Steam Deck 인게임 확인은 별도다.
+
 ## 0.11.3 - 2026-11-30 (P7 중앙 커서 CVar 충돌 재기록 + cvarDrift 보고)
 
 - **문제(설치본 실측):** `ConsolePort/Controller/Mouse.lua:396-400` 의

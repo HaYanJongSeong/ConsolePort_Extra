@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.3**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.4**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -35,17 +35,19 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
       It only executes because the button template now carries
       `SecureHandlerStateTemplate, SecureHandlerAttributeTemplate` as well:
       `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`.
-    - While SHOWN it resolves the key with `GetBindingKey(bindingParent)` and
-      registers it with the FRAME METHOD `self:SetBindingClick(1, key1, self,
-      'LeftButton')` (and slot 2 for `key2`).
+    - While SHOWN it borrows only the configured key, and only if
+      `GetBindingKey(bindingParent)` lists that key. It uses the FRAME METHOD
+      `self:SetBindingClick(1, configured, self, 'LeftButton')`. Other keys on
+      the same command are untouched. Before removing the handler, trigger
+      `binding-release` to clear its owned override in secure context.
     - While HIDDEN it calls the FRAME METHOD `self:ClearBindings()`, so the key
       returns to the binding it had before we borrowed it (normally
       `EXTRAACTIONBUTTON1`).
     - `db.bindParent` picks the borrowed key: `'PAD4'` (default) |
       `'ALT-PAD4'` | `'off'` (snippet disabled). `bindingParent` is that key
       translated to the binding COMMAND it currently runs via the read-only
-      `GetBindingAction`; if it does not resolve, `EXTRAACTIONBUTTON1` is the
-      fallback.
+      `GetBindingAction`. The `EXTRAACTIONBUTTON1` fallback also requires a
+      reverse lookup containing the configured key.
     - State driver `RegisterStateDriver(button, 'visible', ...)`:
       `'[extrabar][petbattle] hide; show'` when `db.bindParent == 'PAD4'`,
       otherwise `'[petbattle] hide; show'`. So while the extra action bar (or
@@ -196,12 +198,28 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Expected baseline (0.11.3) is `passed=725 failed=0 scenarios=147`, grow it, never shrink it.
-4. Deploy the runtime files (`lua`, `toc`, `assets/`) with
-   `scripts/deploy.sh` (or copy to
-   `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`).
-5. `sha256sum` repo and install copies, they must match.
-6. Commit with a clean tree.
+   Previous release floor (0.11.3): `passed=725 failed=0 scenarios=147`.
+   Record the new total; keep `failed=0` and never shrink coverage.
+
+### Per-release checklist
+
+1. Match the Lua and TOC version, add the changelog entry, and pass the checks
+   above. Review the release diff; keep hidden backups out of Git and packages.
+2. With release approval, commit the reviewed changes and use only the private
+   GitHub repo `HaYanJongSeong/ConsolePort_SmartExtraButton`. Verify its visibility
+   is private and `origin` points to it before pushing. Tag the release commit
+   `vX.Y.Z` and create the matching GitHub release there with the changelog notes.
+3. With deployment approval, install the same release on **Miriam and Steam
+   Deck**. On Miriam use `scripts/deploy.sh` for the default install at
+   `/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns/ConsolePort_SmartExtraButton/`.
+   On Deck confirm the active Retail `Interface/AddOns` path before installing.
+   Deploy only the runtime Lua, TOC and `assets/`; compare installed SHA-256s
+   against the release files on both devices.
+4. On both devices, reload WoW and check `/cpsmart status`, then smoke-test Y on
+   release, PAD4 handoff when a real extra action appears, pet battle handoff,
+   and `bind alt|off` (including manual click with `off`). Record the tag/commit,
+   hash checks, and in-game result for each device; mark untested checks pending.
+   An offline pass or a matching hash alone is not an in-game pass.
 
 ## Diagnostics (chat only)
 
@@ -265,8 +283,11 @@ or ConsolePort settings.
   friendly/non-harmful.
 - Never write `CPSEBDB`; on first load it is inherited into `CPEQDB` and the old
   global is dropped.
-- Icons follow the secure `useAction` state; `IsShown()` is a read-only input
-  used out of combat and for display only.
+- Icons follow the secure `useAction` state. In `auto`, extra-action presence
+  comes from `C_ActionBar.HasExtraActionBar` or global `HasExtraActionBar`, not
+  frame visibility. `UPDATE_EXTRA_ACTIONBAR` restamps the fallback when no
+  candidate is active, deferred in combat. Secure `[extrabar]` controls PAD4
+  handoff independently.
   Slot discovery (0.11.2, P6) walks sources that actually exist, in order:
   ConsolePort gamepad-bar bindings (Camelot only -- `GamepadActions.lua`
   returns on the `IsCamelotVersion` guard, so Retail has no

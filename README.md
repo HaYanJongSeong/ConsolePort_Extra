@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.3** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.4** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -15,7 +15,7 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 - **0.9.0 규칙 (0.11.0에서도 유지):** 이 애드온은 **저장된 키 바인딩을 쓰지 않는다.** 전역 `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`, `ClearOverrideBindings`, `SetOverrideBindingClick` 호출이 코드에 없다. `db.bindMode`는 로드 시 항상 `off`로 강제되고, 예전 저장값의 `db.prevPad4`는 삭제된다.
 - **0.11.0 — 보안 스니펫 방식으로 키를 대여한다 (ExtraQuestButton 패턴 차용).** `db.bindMode='off'`의 의미는 "저장 바인딩을 쓰지 않는다"이고, 실제 동작은 아래 스니펫이 한다.
   - 버튼은 `SecureHandlerAttributeTemplate`을 포함한 템플릿을 가지며, `_onattributechanged` 스니펫(`ATTRIBUTE_HANDLER`)이 실행된다.
-  - **표시 중:** `GetBindingKey(bindingParent)`로 키를 조회해 **프레임 메소드** `self:SetBindingClick(1, key, self, 'LeftButton')`(2번 슬롯도 동일)로 등록 → Y를 누르면 그대로 `CPEQButton`이 눌린다.
+  - **표시 중:** `GetBindingKey(bindingParent)`에 설정한 키가 있을 때만 **프레임 메소드** `self:SetBindingClick(1, configured, self, 'LeftButton')`으로 그 키 하나를 등록 → Y를 누르면 그대로 `CPEQButton`이 눌린다.
   - **숨김:** **프레임 메소드** `self:ClearBindings()` → 키가 원래 바인딩(보통 `EXTRAACTIONBUTTON1`)으로 복귀한다.
   - `bindingParent`는 `db.bindParent`(`'PAD4'` 기본 | `'ALT-PAD4'` | `'off'`)를 읽기 전용 `GetBindingAction`으로 바인딩 커맨드로 번역한 값이다. `/cpsmart bind pad4|alt|off`로 바꾼다.
   - state driver: 키가 `PAD4`면 `[extrabar][petbattle] hide; show`, 그 외엔 `[petbattle] hide; show`. **기타행동 바가 뜨면 우리 버튼이 숨고 PAD4가 네이티브 기타행동으로 복귀**한다. 펫배틀도 숨는다.
@@ -194,7 +194,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
   3. `extra` — `ExtraActionButton1`(`Actionbar.lua:39` 이 `CPAPI.ExtraActionButtonID` 에 매핑하는 네이티브 기타행동 단추).
   4. `scan` — `GetActionInfo` 슬롯 스캔으로 기타행동 id(217)를 찾아, 블리자드 고정 슬롯 레이아웃에서 **이름을 확실히 말할 수 있는 범위만** 위젯명으로 바꾼다.
 - 어느 소스에서도 못 찾으면 **아무것도 그리지 않고** `status` 에 `iconSlot=missing slotSource=none` 만 표시한다. **추정 배치 금지** — 0.11.1 까지의 `ConsolePortGamepadBar1Slot4` / `...2Slot4` 하드코딩 폴백은 Retail 에 존재하지 않는 위젯명이라 제거했다.
-- 아이콘 소스: `extra`(기타행동 활성) → `spell`(`C_Spell.GetSpellTexture`/`GetSpellTexture`) → `item`(`GetItemIcon`) → `none`. 아이콘은 버튼의 `useAction` 상태를 따라가며, `ExtraActionButton1:IsShown()` 은 전투 밖 상태 선택과 표시용으로만 pcall 확인한다(전투 중 보호 속성 교체에는 사용하지 않음).
+- 아이콘 소스: `extra`(기타행동 활성) → `spell`(`C_Spell.GetSpellTexture`/`GetSpellTexture`) → `item`(`GetItemIcon`) → `none`. 아이콘은 버튼의 `useAction` 상태를 따라가며, `extra=auto`는 버튼의 표시 여부 대신 `C_ActionBar.HasExtraActionBar` 또는 전역 `HasExtraActionBar`로 실제 기타행동 유무를 확인한다. 전투 중 보호 속성 갱신은 미룬다.
 - 갱신: 아이템/주문 변경, 퀘스트 로그 갱신, `ACTIONBAR_UPDATE_STATE`, `SPELLS_CHANGED`, `PLAYER_ENTERING_WORLD`, 전투 종료. 아이콘 프레임은 보호 슬롯에 앵커되므로 **전투 중 갱신은 보류**되고 전투 종료 후 반영된다.
 - 툴팁: 오버레이 `OnEnter` → 전역 `GameTooltip:SetOwner(overlay,'ANCHOR_RIGHT')` 후 아이템은 `SetItemByID`, 주문은 `SetSpellByID`. `OnLeave` → `GameTooltip:Hide()`. 실패는 pcall 로 무시한다. **전역 GameTooltip 금지 규칙은 SoftTip 소유 툴팁에 대한 것이며, 여기서는 Blizzard 기본 툴팁을 표시용으로 쓰는 것이 의도된 예외다.** 새 툴팁 프레임은 만들지 않는다.
 - `/cpsmart icon off` 는 오버레이를 숨기고 `CPEQDB.icon=false` 로 저장한다. `status` 는 `iconSlot`, `slotSource`(어떤 소스로 찾았는지), `iconSource`, `iconTexture`, `icon=on|off` 를 출력한다.
@@ -262,7 +262,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-현재 기준(0.11.3): `passed=725 failed=0 scenarios=147`.
+이전 릴리스 기준(0.11.3): `passed=725 failed=0 scenarios=147`.
 
 **인게임 미검증 (0.11.0):** PAD4가 스니펫의 `SetBindingClick`으로 실제로 우리
 버튼을 누르는지, 기타행동 바가 뜨면 PAD4가 `EXTRAACTIONBUTTON1`로 복귀하는지,

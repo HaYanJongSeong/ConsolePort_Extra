@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.3'
+M.Version = '0.11.4'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -277,13 +277,14 @@ local PRE = table.concat({
 -- ClearBindings only add and remove bindings this frame owns; they never touch
 -- the saved binding set, so a force-close cannot lose the player's bindings.
 --
--- `bindingParent` is a binding COMMAND (resolved out of combat by
--- resolveBindingParent(); the configured key name 'PAD4' / 'ALT-PAD4' is
--- translated through GetBindingAction first) and it is the only `%s` in this
--- body. Insecure code re-stamps it with the monotonically increasing
--- `bindingStamp` attribute so every updateBinding() re-runs this body once.
+-- 같은 명령의 다른 키는 건드리지 않는다. binding-release는 제거 직전 해제용이다.
 local ATTRIBUTE_HANDLER = [[
-	local bindingParent = '%s'
+	if name == 'binding-release' then
+		self:ClearBindings()
+		return
+	end
+
+	local bindingParent, configured = %q, %q
 
 	-- Is there anything worth pressing? A quest item (item attribute), the
 	-- assigned spell (spell attribute) or the native extra action fallback.
@@ -312,11 +313,8 @@ local ATTRIBUTE_HANDLER = [[
 	if self:IsShown() then
 		self:ClearBindings()
 		local key1, key2 = GetBindingKey(bindingParent)
-		if key1 then
-			self:SetBindingClick(1, key1, self, 'LeftButton')
-		end
-		if key2 then
-			self:SetBindingClick(2, key2, self, 'LeftButton')
+		if key1 == configured or key2 == configured then
+			self:SetBindingClick(1, configured, self, 'LeftButton')
 		end
 	end
 ]]
@@ -861,14 +859,17 @@ local function itemFromQuestLog()
 	return nil
 end
 
--- READ-ONLY probe: is the native extra bar currently up? Display/state choice
--- only; it never drives a protected attribute swap while in combat.
-local function extraActionShown()
-	local f = rawget(_G, 'ExtraActionButton1')
-	if not f or type(f.IsShown) ~= 'function' then return false end
-	local ok, shown = pcall(f.IsShown, f)
-	if not ok or not readable(shown) then return false end
-	return shown and true or false
+-- 표시 여부와 실제 추가 액션 유무는 별개다. 키 양도는 [extrabar]가 맡는다.
+local function hasNativeExtraAction()
+	local actionBar = rawget(_G, 'C_ActionBar')
+	local function readPresence(fn)
+		if type(fn) ~= 'function' then return nil end
+		local ok, active = pcall(fn)
+		if ok and readable(active) and type(active) == 'boolean' then return active end
+	end
+	local active = readPresence(actionBar and actionBar.HasExtraActionBar)
+	if active ~= nil then return active end
+	return readPresence(rawget(_G, 'HasExtraActionBar')) == true
 end
 
 local function extraActionTexture()
@@ -1188,7 +1189,7 @@ end
 --   * macro state: type='macro' with the item/spell step macros; PRE stamps
 --     macrotext. PRE never overwrites the action state.
 -- db.extra: 'on' always action; 'off' never action; 'auto' action when the
--- extra bar is up or there is no item/spell cast, otherwise the macro.
+-- native extra action is present or there is no item/spell cast, otherwise the macro.
 -- Never writes a setting or another addon's state.
 local function applyFallbackState()
 	if not button then return end
@@ -1203,7 +1204,7 @@ local function applyFallbackState()
 	elseif db.extra == 'on' then
 		wantAction = true
 	else
-		wantAction = extraActionShown() or not (hasItem or hasSpell)
+		wantAction = hasNativeExtraAction() or not (hasItem or hasSpell)
 	end
 	if wantAction then
 		-- Same protected type=action path a selected 'action' candidate uses.
@@ -1686,35 +1687,26 @@ M.BindingMatch = bindingMatch
 -- 0.11.0 -- SECURE SNIPPET BINDING (pattern borrowed from ExtraQuestButton,
 -- ExtraQuestButton/addon.lua:97-130 UpdateBinding).
 --
--- db.bindParent is a KEY name ('PAD4', 'ALT-PAD4') or 'off'. The snippet needs
--- a binding COMMAND for GetBindingKey(), so the configured key is translated
--- to the command it currently runs (GetBindingAction, read-only). If that does
--- not resolve to a key we fall back to EXTRAACTIONBUTTON1 -- the command PAD4
--- usually owns in this setup (see AGENTS.md 'Known state') -- and only then
--- give up. Nothing here writes a binding: every call is read-only.
+-- 역조회 결과에 선택한 키가 있어야 한다. 대체 명령도 같은 조건을 적용한다.
 local function resolveBindingParent()
 	local configured = db.bindParent
 	if configured == 'off' or not configured then return configured, nil end
 	local getter = rawget(_G, 'GetBindingKey')
-	local function keysFor(cmd)
-		if type(getter) ~= 'function' or not cmd then return nil end
-		local ok, k = pcall(getter, cmd)
-		if not ok then return nil end
-		return k
+	local function hasKey(cmd)
+		if type(getter) ~= 'function' then return false end
+		local ok, key1, key2 = pcall(getter, cmd)
+		return ok and (key1 == configured or key2 == configured)
 	end
 	local command = readBindingAction(configured)
 	if not command or command == '' or command == 'NONE' then
 		command = configured
 	end
-	-- A gamepad key that does not resolve to a command of its own still lives
-	-- on EXTRAACTIONBUTTON1 in this setup (see AGENTS.md 'Known state'), so
-	-- 'PAD4' and 'ALT-PAD4' both fall back to the command the game actually
-	-- stores the key under.
-	if not keysFor(command) and tostring(configured):find('PAD', 1, true) then
-		command = 'EXTRAACTIONBUTTON1'
+	if hasKey(command) then return configured, command end
+	if command ~= 'EXTRAACTIONBUTTON1' and configured:find('PAD', 1, true)
+		and hasKey('EXTRAACTIONBUTTON1') then
+		return configured, 'EXTRAACTIONBUTTON1'
 	end
-	if not keysFor(command) then return configured, nil end
-	return configured, command
+	return configured, nil
 end
 M.ResolveBindingParent = resolveBindingParent
 
@@ -1772,7 +1764,7 @@ local function updateBinding()
 	local keyName, command = resolveBindingParent()
 	local snippet, driver
 	if command then
-		snippet = ATTRIBUTE_HANDLER:format(command)
+		snippet = ATTRIBUTE_HANDLER:format(command, keyName)
 		if keyName == 'PAD4' then
 			driver = '[extrabar][petbattle] hide; show'
 		else
@@ -1780,6 +1772,10 @@ local function updateBinding()
 		end
 	end
 
+	if snippet == nil and lastSnippet ~= nil then
+		-- 기존 핸들러가 살아 있을 때 보안 컨텍스트에서 소유 바인딩을 해제한다.
+		button:SetAttribute('binding-release', bindingStamp + 1)
+	end
 	if snippet ~= lastSnippet then
 		button:SetAttribute('_onattributechanged', snippet)
 		lastSnippet = snippet
@@ -1792,6 +1788,11 @@ local function updateBinding()
 			RegisterStateDriver(button, 'visible', driver)
 		end
 		lastDriver = driver
+		if not driver then
+			-- 드라이버 해제는 이전 상태를 지우지 않으므로 수동 클릭 상태로 복구한다.
+			button:SetAttribute('state-visible', nil)
+			button:Show()
+		end
 	end
 
 	bindingStamp = bindingStamp + 1
@@ -1881,6 +1882,8 @@ local function ensureButton()
 	-- Registering AnyUp (or both Down/Up) can deliver two clicks or none
 	-- depending on the input path.
 	button:RegisterForClicks('LeftButtonUp')
+	-- ActionButtonUseKeyDown과 무관하게 이 버튼은 키를 뗄 때만 실행한다.
+	button:SetAttribute('useOnKeyDown', false)
 	-- The button is the binding target while it is shown. Since 0.11.0 the
 	-- ATTRIBUTE_HANDLER snippet may hide it (extra action bar up / pet battle /
 	-- nothing to run) and ClearBindings() hands the key back, so "hidden" is
@@ -2660,6 +2663,10 @@ local function ensureEvents()
 			or event == 'PLAYER_ENTERING_WORLD' or event == 'ACTIONBAR_SLOT_CHANGED'
 			or event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'UPDATE_BINDINGS' then
 			refreshCandidates()
+			if event == 'UPDATE_EXTRA_ACTIONBAR' and not candidateActive then
+				if inCombat() then pending = true
+				else stampCurrent() end
+			end
 			refreshIcon()
 			-- 0.11.0: the extra bar coming up/down changes which key we may
 			-- borrow and the player may have re-bound Y. Re-run UpdateBinding
