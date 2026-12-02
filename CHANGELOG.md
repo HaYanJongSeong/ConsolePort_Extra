@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.10 - 2026-12-02
+
+- Added `CPEQ.GetIconSnapshot()` for live icon/anchor/frame and applied secure-state diagnostics. Rendering, selection and binding behavior are unchanged.
+
 ## 0.11.9 - 2026-12-02
 
 - Keep the active Y payload synchronized when opening the candidate list changes the automatic recommendation.

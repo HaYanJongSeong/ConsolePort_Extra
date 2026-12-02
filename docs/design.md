@@ -320,3 +320,9 @@ hover on Blizzard's global `GameTooltip`.
 - Advancing the candidate on each Y press: rejected because it would change
   what the existing single-key gesture does. Cycling stays command-only.
 - Copying Forever UI wholesale: too much surface area for one button.
+
+### Icon diagnostic API
+
+`CPEQ.GetIconSnapshot()` returns a fresh live table of readable scalars. `slot` and `slotSource` identify the last slot resolution (retained when disabled); `anchor` and `anchorPoint` read the overlay’s actual first point even when hidden. A missing value means unavailable, not `false`. Shown, visible, strata, level and effective alpha are reported separately for the slot and overlay. `texture` reads the texture region, which can retain a texture while hidden. `hideReason` identifies the last refresh branch or the observed overlay visibility; it does not infer occlusion or prove that pixels are visible.
+
+`candidate` is the indexed candidate; `candidateActive` is the selection flag; `appliedCandidate` is the last candidate stamped. `appliedItem`, `appliedSpell` and `appliedAction` read the secure attributes. `driver` is the last configured condition; `driverState` is the observed attribute. `bindingBase` and `bindingEffective` are client lookups without/with overrides, not proof of override ownership. The call neither refreshes nor saves anything.

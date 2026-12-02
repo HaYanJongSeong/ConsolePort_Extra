@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.9'
+M.Version = '0.11.10'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -176,7 +176,7 @@ local wrapped, pending
 -- PLAYER_REGEN_ENABLED). `lastSnippet` / `lastDriver` keep updateBinding()
 -- idempotent so a repeated call never churns the state driver.
 local pendingBind = false
-local lastSnippet, lastDriver
+local lastSnippet, lastDriver, appliedBindingKey
 local bindingStamp = 0 -- change trigger for the '_onattributechanged' re-run
 local currentItem = nil
 local currentSource = 'fallback'
@@ -1167,9 +1167,11 @@ end
 -- db.extra: 'on' always action; 'off' never action; 'auto' action when the
 -- native extra action is present or there is no item/spell cast, otherwise the macro.
 -- Never writes a setting or another addon's state.
+local appliedCandidate
 local function applyFallbackState()
 	if not button then return end
 	if inCombat() then pending = true; return end
+	appliedCandidate = nil
 	actionId = resolveExtraActionId()
 	local hasItem = currentItem ~= nil
 	local hasSpell = (db.mode == 'spell' and db.spell ~= nil
@@ -1291,6 +1293,7 @@ end
 local iconOverlay, iconTexture, iconKeyText
 local iconSlotName, iconSlotSource, iconSource, iconTextureID
 local iconAnchor, iconAnchorTicker
+local iconSlot, iconHideReason
 local iconItemID, iconSpellID
 
 -- Forward: the binding readers are defined with the binding helpers below
@@ -1528,17 +1531,19 @@ end
 
 local function ensureIconOverlay()
 	if not db.icon then
+		iconHideReason = 'disabled'
 		if iconOverlay then iconOverlay:Hide() end
 		return false
 	end
 	local name, slot, source = findIconSlot()
-	iconSlotName, iconSlotSource = name, source
+	iconSlotName, iconSlotSource, iconSlot = name, source, slot
 	if not slot then
+		iconHideReason = 'no-slot'
 		if iconOverlay then iconOverlay:Hide() end
 		return false
 	end
 	if not iconOverlay then
-		if not CreateFrame then return false end
+		if not CreateFrame then iconHideReason = 'no-overlay'; return false end
 		iconOverlay = CreateFrame('Frame', 'CPEQIconOverlay', UIParent)
 		iconOverlay:SetSize(32, 32)
 		if iconOverlay.SetFrameStrata then iconOverlay:SetFrameStrata('MEDIUM') end
@@ -1634,11 +1639,13 @@ local function refreshIcon()
 	end
 
 	if tex then
+		iconHideReason = not iconTexture and 'no-texture-region' or nil
 		iconSource, iconTextureID = src or 'none', tex
 		iconItemID, iconSpellID = itemID, spellID
 		if iconTexture then iconTexture:SetTexture(tex) end
 		iconOverlay:Show()
 	else
+		iconHideReason = 'no-texture'
 		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
 		if iconTexture then iconTexture:SetTexture(nil) end
 		iconOverlay:Hide()
@@ -1668,6 +1675,7 @@ stampCandidate = function(c, keepStep)
 		currentItem, currentSource = 'item:' .. c.id, 'candidate'
 	end
 	button:SetAttribute('step', step)
+	appliedCandidate = c.key
 	refreshIcon()
 end
 
@@ -1861,6 +1869,7 @@ local function updateBinding()
 
 	bindingStamp = bindingStamp + 1
 	button:SetAttribute('binding', bindingStamp)
+	appliedBindingKey = command and keyName or nil
 end
 M.UpdateBinding = updateBinding
 
@@ -2858,6 +2867,77 @@ M.InitCrosshair = initCrosshair
 M.GetCrosshair = function() return crosshairFrame end
 M.SetCrosshairEnabled = setCrosshairEnabled
 M.SetCrosshairY = setCrosshairY
+-- 읽기 전용 공개 스냅샷. 읽을 수 없는 값은 빠지며 프레임은 반환하지 않는다.
+do
+	local function checked(v)
+		local ok, allowed = pcall(readable, v)
+		return ok and allowed
+	end
+	local function scalar(v)
+		if not checked(v) then return nil end
+		local t = type(v)
+		if t == 'boolean' or t == 'number' or t == 'string' then return v end
+	end
+	local function method(obj, name, arg)
+		if not checked(obj) then return nil end
+		local ok, value, relative = pcall(function()
+			if arg == nil then return obj[name](obj) end
+			return obj[name](obj, arg)
+		end)
+		if ok then return value, relative end
+	end
+	local function binding(key, effective)
+		local v = safeCall(rawget(_G, 'GetBindingAction'), key, effective)
+		if checked(v) and type(v) == 'string' then return v end
+	end
+	M.GetIconSnapshot = function()
+		local point, relative = method(iconOverlay, 'GetPoint', 1)
+		local function frameName(frame)
+			if not checked(frame) then return nil end
+			if type(frame) == 'string' then return frame end
+			return scalar(method(frame, 'GetName'))
+		end
+		local shown = scalar(method(iconOverlay, 'IsShown'))
+		local visible = scalar(method(iconOverlay, 'IsVisible'))
+		local reason = iconHideReason
+		if not reason then
+			if not iconOverlay then reason = 'not-initialized'
+			elseif shown == false then reason = 'overlay-not-shown'
+			elseif visible == false then reason = 'overlay-not-visible'
+			elseif visible == true then reason = 'none'
+			else reason = 'unknown' end
+		end
+		local candidate = indexedCandidate()
+		local key = appliedBindingKey or (db.bindParent ~= 'off' and db.bindParent or nil)
+		return {
+			version = M.Version, iconEnabled = db.icon, refreshPending = pending,
+			anchor = frameName(relative), anchorPoint = scalar(point),
+			slot = iconSlotName, slotSource = iconSlotSource, source = iconSource,
+			texture = scalar(method(iconTexture, 'GetTexture')), hideReason = reason,
+			slotShown = scalar(method(iconSlot, 'IsShown')),
+			slotVisible = scalar(method(iconSlot, 'IsVisible')),
+			slotStrata = scalar(method(iconSlot, 'GetFrameStrata')),
+			slotLevel = scalar(method(iconSlot, 'GetFrameLevel')),
+			slotEffectiveAlpha = scalar(method(iconSlot, 'GetEffectiveAlpha')),
+			overlayShown = shown, overlayVisible = visible,
+			overlayStrata = scalar(method(iconOverlay, 'GetFrameStrata')),
+			overlayLevel = scalar(method(iconOverlay, 'GetFrameLevel')),
+			overlayEffectiveAlpha = scalar(method(iconOverlay, 'GetEffectiveAlpha')),
+			candidate = candidate and candidate.key, candidateActive = candidateActive,
+			appliedCandidate = appliedCandidate,
+			appliedItem = scalar(method(button, 'GetAttribute', 'item')),
+			appliedSpell = scalar(method(button, 'GetAttribute', 'spell')),
+			appliedAction = scalar(method(button, 'GetAttribute', 'action')),
+			buttonType = scalar(method(button, 'GetAttribute', 'type')),
+			buttonShown = scalar(method(button, 'IsShown')),
+			buttonVisible = scalar(method(button, 'IsVisible')),
+			driver = lastDriver, driverState = scalar(method(button, 'GetAttribute', 'state-visible')),
+			bindingKey = key, appliedBindingKey = appliedBindingKey, bindingPending = pendingBind,
+			bindingBase = key and binding(key, false), bindingEffective = key and binding(key, true),
+		}
+	end
+end
+
 -- Crossbar icon overlay test handles.
 M.RefreshIcon = refreshIcon
 M.GetIconOverlay = function() return iconOverlay end

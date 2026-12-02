@@ -350,6 +350,7 @@ local function loadMod(opts)
 				vertexColor = nil, blendMode = nil, allPoints = nil, _shown = true,
 			}
 			function tex:SetTexture(p) self.path = p end
+			function tex:GetTexture() return self.path end
 			function tex:SetVertexColor(r, g, b, a) self.vertexColor = { r, g, b, a } end
 			function tex:SetBlendMode(m) self.blendMode = m end
 			function tex:SetAllPoints(target) self.allPoints = target end
@@ -381,6 +382,7 @@ local function loadMod(opts)
 		end
 		-- Geometry / visibility stubs (crosshair placement).
 		function fr:SetPoint(...) self.points[#self.points + 1] = { ... }; self.point = self.points[#self.points] end
+		function fr:GetPoint() return unpack(self.point or {}) end
 		function fr:ClearAllPoints() self.points = {}; self.point = nil end
 		function fr:SetSize(w, h) self.size = { w, h } end
 		function fr:SetAlpha(a) self.alpha = a end
@@ -2975,7 +2977,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.9', 'AC: version is 0.11.9')
+	check(M.Version == '0.11.10', 'AC: version is 0.11.10')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3868,7 +3870,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.9', 'Y: code version is 0.11.9')
+	check(M.Version == '0.11.10', 'Y: code version is 0.11.10')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3898,8 +3900,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.9',
-		'AI1: file scope completed despite a rejected event (version 0.11.9)')
+	check(M ~= nil and M.Version == '0.11.10',
+		'AI1: file scope completed despite a rejected event (version 0.11.10)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -3917,7 +3919,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.9',
+	check(M2 ~= nil and M2.Version == '0.11.10',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4060,6 +4062,87 @@ do
 	local s5 = T4.prints[#T4.prints] or ''
 	check(s5:find('cvarDrift=none', 1, true) ~= nil,
 		'AK5: the drift record clears when both values agree')
+end
+
+-- AL: Live icon diagnostics describe observations, not guesses.
+do
+	local T, M = loadMod({ noEqb = true, extraFrame = true, extraShown = true,
+		extraTexture = 424242, pad4Action = 'EXTRAACTIONBUTTON1' })
+	local get = M.GetIconSnapshot
+	check(type(get) == 'function', 'AL: public icon snapshot exists')
+	if get then
+		local overlay, slot = T.iconOverlay, G.ExtraActionButton1
+		slot.GetName = function() return 'ExtraActionButton1' end
+		slot.IsVisible = function() return false end
+		slot.GetFrameStrata = function() return 'LOW' end
+		slot.GetFrameLevel = function() return 3 end
+		slot.GetEffectiveAlpha = function() return 0 end
+		overlay.GetFrameStrata = function() return 'MEDIUM' end
+		overlay.GetFrameLevel = function() return 9 end
+		overlay.GetEffectiveAlpha = function() return 0.5 end
+		overlay.IsVisible = function() return false end
+		G.GetBindingAction = function(_, effective)
+			return effective and 'CLICK CPEQButton:LeftButton' or 'EXTRAACTIONBUTTON1'
+		end
+		local snap = get()
+		check(snap.anchor == 'ExtraActionButton1' and snap.slotSource == 'pad4'
+			and snap.source == 'extra' and snap.texture == 424242,
+			'AL: actual anchor, source and texture')
+		check(snap.slotShown == true and snap.slotVisible == false
+			and snap.overlayShown == true and snap.overlayVisible == false
+			and snap.hideReason == 'overlay-not-visible', 'AL: shown differs from visible')
+		check(snap.buttonType == 'action' and snap.appliedAction == 217
+			and snap.bindingBase == 'EXTRAACTIONBUTTON1'
+			and snap.bindingEffective == 'CLICK CPEQButton:LeftButton',
+			'AL: applied action and base/effective binding observations')
+		check(snap.slotStrata == 'LOW' and snap.slotLevel == 3 and snap.slotEffectiveAlpha == 0
+			and snap.overlayStrata == 'MEDIUM' and snap.overlayLevel == 9
+			and snap.overlayEffectiveAlpha == 0.5, 'AL: frame layering and effective alpha')
+		local oldSecret = G.issecretvalue
+		G.issecretvalue = function(v) return v == 0.5 end
+		check(get().overlayEffectiveAlpha == nil, 'AL: secret alpha is omitted')
+		G.issecretvalue = oldSecret
+		local other = { GetName = function() return 'OtherAnchor' end }
+		overlay:SetPoint('CENTER', other, 'CENTER')
+		check(get().anchor == 'OtherAnchor' and get().slot == 'ExtraActionButton1',
+			'AL: actual point is not inferred from resolution')
+		M.slash('icon off')
+		check(get().hideReason == 'disabled' and get().overlayShown == false,
+			'AL: disabled is the branch reason')
+		M.slash('icon on')
+		G.ExtraActionButton1 = nil
+		M.RefreshIcon()
+		check(get().hideReason == 'no-slot' and get().slot == nil,
+			'AL: no resolved slot is not a texture failure')
+	end
+end
+
+do
+	local _, M = loadMod({ noEqb = true, extraFrame = true, extraShown = true })
+	G.ExtraActionButton1.icon = nil
+	M.RefreshIcon()
+	if M.GetIconSnapshot then
+		check(M.GetIconSnapshot().hideReason == 'no-texture', 'AL: missing texture branch')
+	end
+end
+
+-- AM: Pending candidate is not the item the secure button can use yet.
+do
+	local T, M = loadMod({ noEqb = true, questClassic = {
+		entries = { 'item:42', 'item:43' },
+	}, dbSeed = { extra = 'off' } })
+	local get = M.GetIconSnapshot
+	T.combat = true
+	M.NextCandidate()
+	local d = get()
+	check(d.version == M.Version and d.refreshPending and d.candidate == 'item:43'
+		and d.candidateActive and d.appliedItem == 'item:42' and not d.appliedCandidate,
+		'AM: deferred selection does not change applied item')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	d = get()
+	check(d.appliedItem == 'item:43' and d.appliedCandidate == 'item:43' and not d.refreshPending,
+		'AM: the post-combat sample reports the newly stamped candidate')
 end
 
 local totalForbidden = 0
