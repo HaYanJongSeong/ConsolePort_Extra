@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.8** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.9** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -190,7 +190,7 @@ PRE 실행마다 `debugClicks`를 1 증가시킨다(동작에 영향 없음). �
 3. 그래도 없으면 item 매크로를 찍지 않고(action 폴백으로 전환; `extra=off`면 none). 11.0.2 `/click` 체이닝 금지로 `ExtraQuestButton`/`ExtraActionButton1`을 매크로에서 클릭하지 않는다.
 4. 로드되지 않은 애드온을 가리키는 `/click` 줄은 어느 경우에도 매크로에 넣지 않는다.
 
-`/cpsmart status` 는 `extraQuestButton=loaded|absent`, `itemSource=questlog|eqb|fallback`, `item=`, 그리고 `fallback=extra-action(<id>)|item|spell|none`, `actionId`, `debugClicks` 를 표시한다. 어떤 경우에도 설정을 바꿔 아이템을 만들어내지 않는다.
+`/cpsmart status` 는 `extraQuestButton=loaded|absent`, `itemSource=questlog|watch|worldwatch|candidate|eqb|fallback`, `item=`, 그리고 `fallback=extra-action(<id>)|item|spell|none`, `actionId`, `debugClicks` 를 표시한다. 어떤 경우에도 설정을 바꿔 아이템을 만들어내지 않는다.
 
 ## 크로스바 Y 슬롯 아이콘
 

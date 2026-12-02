@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.9 - 2026-12-02
+
+- Keep the active Y payload synchronized when opening the candidate list changes the automatic recommendation.
+
 ## 0.11.8 - 2026-12-02
 
 - AUTO Y ranks eligible quest items by confirmed exact-map POI, then valid same-continent distance. Missing data keeps discovery order.

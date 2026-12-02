@@ -165,7 +165,6 @@ survives reordering; losing it returns to AUTO. EQB is optional, not the
 ranking authority; its existing read-only fallback remains when no eligible
 quest item is found.
 
-
 ConsolePort's `Rings/Controller/Auto.lua` discovers usable things from the quest
 log/watch list, zone abilities and the extra action. Y should reach any of them
 without the player editing a macro, but a Y press must keep doing exactly what
@@ -176,12 +175,12 @@ it does today. The two needs are separated:
   `QUEST_DATA_LOAD_RESULT`, `UNIT_QUEST_LOG_CHANGED`, `SPELLS_CHANGED`,
   `ACTIONBAR_SLOT_CHANGED`, `BAG_UPDATE_DELAYED`, `UPDATE_BINDINGS`,
   `UPDATE_EXTRA_ACTIONBAR`, `PLAYER_ENTERING_WORLD`, plus the existing
-  `QUEST_LOG_UPDATE`). Quest items come from the full log **and** the watch list
+  `QUEST_LOG_UPDATE` and `ZONE_CHANGED*`). Quest items come from the full log **and** the watch list
   (watch index → `GetQuestIDForQuestWatchIndex` → `GetLogIndexForQuestID` →
   `GetQuestLogSpecialItemInfo(log index)`); the meta `questID` is kept. Zone
   abilities are dropped when `C_ActionBar.FindSpellActionButtons` shows they
   are already on the bar. The extra action follows `db.extra`. Dedupe is by
-  `kind:id`, capped at 8. `C_Item.IsUsableItem` is pcall-guarded: missing API or
+  `kind:id`; only non-quest candidates are capped at 8. `C_Item.IsUsableItem` is pcall-guarded: missing API or
   an error means unknown (keep), an explicit `false` drops the item.
 - **Storage is ours only:** `CPEQDB.candidates` (array) and
   `CPEQDB.candidateIndex` (1-based integer). No ConsolePort DB, binding or CVar
@@ -193,7 +192,7 @@ it does today. The two needs are separated:
   Item/spell candidates get plain `/cast` and `/use` bodies (11.0.2 blocks
   `/click` chaining); action candidates reuse the 0.9.4 `type='action'` path and
   keep `debugClicks`. Manual `spell`/`item`/`extra` commands clear the
-  candidate selection so existing behavior is unchanged for old installs.
+  candidate selection and restore the configured mode.
 - **In combat** the command only changes the saved index and sets `pending`;
   `PLAYER_REGEN_ENABLED` applies the stamp. A Y press never changes the index.
 

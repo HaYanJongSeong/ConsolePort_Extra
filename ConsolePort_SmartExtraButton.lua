@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.8'
+M.Version = '0.11.9'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -2422,10 +2422,13 @@ local function slash(msg)
 		nextCandidate()
 	elseif cmd == 'candidates' then
 		local previous = selectedCandidate()
+		local previousBest = db.candidates[1]
 		collectCandidates()
-		local current = selectedCandidate()
+		local current, best = selectedCandidate(), db.candidates[1]
 		if previous and (not current or previous.key ~= current.key) then
 			applyRefreshedCandidate(previous)
+		elseif not current and (previousBest and previousBest.key) ~= (best and best.key) then
+			if inCombat() then pending = true else stampCurrent(); refreshIcon() end
 		end
 		local n = #db.candidates
 		say(('CPEQ: candidates=%d index=%d'):format(n, db.candidateIndex or 1))

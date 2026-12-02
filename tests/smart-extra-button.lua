@@ -1208,6 +1208,9 @@ do
 	check(auto(101) and M.GetCandidates()[2].key == 'item:102'
 		and M.GetCandidates()[3].key == 'item:104',
 		'P-auto: rejected distances fall back without dropping items')
+	distances[1002] = 0
+	G.SlashCmdList.CPSMART('candidates')
+	check(auto(102), 'P-auto: listing candidates refreshes the Y payload when the top item changes')
 end
 
 do
@@ -2972,7 +2975,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.8', 'AC: version is 0.11.8')
+	check(M.Version == '0.11.9', 'AC: version is 0.11.9')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3865,7 +3868,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.8', 'Y: code version is 0.11.8')
+	check(M.Version == '0.11.9', 'Y: code version is 0.11.9')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3895,8 +3898,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.8',
-		'AI1: file scope completed despite a rejected event (version 0.11.8)')
+	check(M ~= nil and M.Version == '0.11.9',
+		'AI1: file scope completed despite a rejected event (version 0.11.9)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -3914,7 +3917,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.8',
+	check(M2 ~= nil and M2.Version == '0.11.9',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
