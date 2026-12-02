@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.12** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
+현재 버전: **0.11.13** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -204,7 +204,8 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 - 어느 소스에서도 못 찾으면 **아무것도 그리지 않고** `status` 에 `iconSlot=missing slotSource=none` 만 표시한다. **추정 배치 금지** — 0.11.1 까지의 `ConsolePortGamepadBar1Slot4` / `...2Slot4` 하드코딩 폴백은 Retail 에 존재하지 않는 위젯명이라 제거했다.
 - 아이콘 소스: `extra`(기타행동 활성) → `spell`(`C_Spell.GetSpellTexture`/`GetSpellTexture`) → `item`(`GetItemIcon`) → `none`. 아이콘은 버튼의 `useAction` 상태를 따라가며, `extra=auto`는 버튼의 표시 여부 대신 `C_ActionBar.HasExtraActionBar` 또는 전역 `HasExtraActionBar`로 실제 기타행동 유무를 확인한다. 전투 중 보호 속성 갱신은 미룬다.
 - 갱신: 아이템/주문 변경, 퀘스트 로그 갱신, `ACTIONBAR_UPDATE_STATE`, `SPELLS_CHANGED`, `PLAYER_ENTERING_WORLD`, 전투 종료. 아이콘 프레임은 보호 슬롯에 앵커되므로 **전투 중 갱신은 보류**되고 전투 종료 후 반영된다.
-- 툴팁: 오버레이 `OnEnter` → 전역 `GameTooltip:SetOwner(overlay,'ANCHOR_RIGHT')` 후 아이템은 `SetItemByID`, 주문은 `SetSpellByID`. `OnLeave` → `GameTooltip:Hide()`. 실패는 pcall 로 무시한다. **전역 GameTooltip 금지 규칙은 SoftTip 소유 툴팁에 대한 것이며, 여기서는 Blizzard 기본 툴팁을 표시용으로 쓰는 것이 의도된 예외다.** 새 툴팁 프레임은 만들지 않는다.
+- 툴팁: Blizzard 전역 `GameTooltip`에 적용된 아이템(`SetItemByID`), 주문(`SetSpellByID`), 추가 행동 슬롯(`SetAction`)만 표시한다. 전투 중 PAD4가 기본 바로 넘어가면 더 이상 맞지 않는 툴팁은 표시하지 않는다. 오버레이가 소유한 툴팁만 닫으며 새 툴팁 프레임은 만들지 않는다.
+- 적용된 행동의 아이콘을 가져올 수 없으면 오버레이를 숨긴다. 다른 아이템의 아이콘, 툴팁, 재사용 대기시간으로 대체하지 않는다.
 - `/cpsmart icon off` 는 오버레이를 숨기고 `CPEQDB.icon=false` 로 저장한다. `status` 는 `iconSlot`, `slotSource`(어떤 소스로 찾았는지), `iconSource`, `iconTexture`, `icon=on|off` 를 출력한다.
 
 ## 십자선 (공유 우선, 없으면 자체)

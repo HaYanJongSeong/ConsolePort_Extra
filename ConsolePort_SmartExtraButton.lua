@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.12'
+M.Version = '0.11.13'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -1295,7 +1295,7 @@ local iconOverlay, iconTexture, iconKeyText
 local iconSlotName, iconSlotSource, iconSource, iconTextureID
 local iconAnchor, iconAnchorTicker
 local iconSlot, iconHideReason
-local iconItemID, iconSpellID
+local iconPayloadID
 local iconCooldown, iconCooldownActionID
 local cooldownKind, cooldownID, cooldownStart, cooldownDuration, cooldownRate
 
@@ -1472,16 +1472,27 @@ local function hideIconTooltip(owner)
 	end)
 end
 
+local function staleAfterNativeHandoff()
+	-- The secure driver can release PAD4 before the deferred overlay refresh.
+	return appliedBindingKey == 'PAD4' and button:GetAttribute('state-visible') == 'hide'
+		and hasNativeExtraAction()
+		and (iconSource ~= 'extra' or resolveExtraActionId() ~= iconPayloadID)
+end
+
 local function showIconTooltip(owner)
 	local tip = rawget(_G, 'GameTooltip')
 	if not owner or not owner:IsShown() or not tip then return end
-	local setter, id
-	if iconSource == 'item' and iconItemID then
-		setter, id = tip.SetItemByID, iconItemID
-	elseif iconSource == 'spell' and iconSpellID then
-		setter, id = tip.SetSpellByID, iconSpellID
+	local setter, id = nil, iconPayloadID
+	if staleAfterNativeHandoff() then
+		hideIconTooltip(owner)
+		return
+	end
+	if iconSource == 'item' then
+		setter = tip.SetItemByID
+	elseif iconSource == 'spell' then
+		setter = tip.SetSpellByID
 	elseif iconSource == 'extra' then
-		setter, id = tip.SetAction, resolveExtraActionId()
+		setter = tip.SetAction
 	end
 	local fallback = iconSource == 'extra' and type(tip.SetText) == 'function'
 	if type(setter) ~= 'function' and not fallback then return end
@@ -1582,10 +1593,8 @@ end
 local function refreshIconCooldown()
 	if not iconCooldown then return end
 	if not db.icon or not iconTexture or not iconOverlay:IsVisible() then clearIconCooldown(); return end
-	local kind, id = iconSource
-	if kind == 'item' then id = iconItemID
-	elseif kind == 'spell' then id = iconSpellID
-	elseif kind == 'extra' then id = iconCooldownActionID end
+	local kind, id = iconSource, iconPayloadID
+	if kind == 'extra' then id = iconCooldownActionID end
 	if not id then clearIconCooldown(); return end
 	if kind ~= cooldownKind or id ~= cooldownID then clearIconCooldown() end
 	local ok, start, duration, rate = pcall(readIconCooldown, kind, id)
@@ -1662,6 +1671,7 @@ end
 local function refreshIcon()
 	if not db.icon then clearIconCooldown() end
 	if inCombat() then
+		if staleAfterNativeHandoff() then hideIconTooltip(iconOverlay) end
 		-- Native extra action can change independently of our deferred icon.
 		if iconSource == 'extra' then iconCooldownActionID = nil; clearIconCooldown() end
 		pending = true
@@ -1690,47 +1700,31 @@ local function refreshIcon()
 	end
 	if not ensureIconOverlay() then
 		clearIconCooldown()
-		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
+		iconSource, iconTextureID, iconPayloadID = 'none', nil, nil
 		iconCooldownActionID = nil
 		return false
 	end
 
-	local src, tex, itemID, spellID
-	-- The icon follows the same secure state the button will execute.
-	local useExtra = useAction
-	if useExtra then
-		tex = extraActionTexture()
-		if tex then src = 'extra' end
-	end
-	-- A selected candidate supplies its own icon without touching db.spell.
-	if not tex and candidateActive then
-		local c = selectedCandidate()
-		if c and c.kind == 'spell' then
-			spellID = c.id
-			tex = spellTexture(spellID)
-			if tex then src = 'spell' end
-		elseif c and c.kind == 'item' then
-			itemID = c.id
-			tex = itemTexture('item:' .. c.id)
-			if tex then src = 'item' end
-		end
-	end
-	if not tex and db.mode == 'spell' and db.spell then
-		spellID = tonumber(db.spell.id)
-		tex = spellTexture(spellID)
-		if tex then src = 'spell' end
-	end
-	if not tex and currentItem then
-		itemID = tonumber(tostring(currentItem):match('(%d+)'))
-		tex = itemTexture(currentItem)
-		if tex then src = 'item' end
+	local src, id, tex
+	-- Match PRE's applied branch, even when both mirrors are present. A missing
+	-- texture hides this payload; it never makes another payload executable.
+	if button and button:GetAttribute('useAction') then
+		src, id = 'extra', button:GetAttribute('action')
+		if id == resolveExtraActionId() then tex = extraActionTexture() end
+	elseif button and button:GetAttribute('mode') == 'spell' then
+		src, id = 'spell', tonumber(button:GetAttribute('spell'))
+		tex = spellTexture(id)
+	elseif button then
+		local item = button:GetAttribute('item')
+		src, id = 'item', tonumber(tostring(item or ''):match('(%d+)'))
+		if id then tex = itemTexture(item) end
 	end
 
 	if tex then
+		if src ~= iconSource or id ~= iconPayloadID then hideIconTooltip(iconOverlay) end
 		iconHideReason = not iconTexture and 'no-texture-region' or nil
-		iconSource, iconTextureID = src or 'none', tex
-		iconItemID, iconSpellID = itemID, spellID
-		iconCooldownActionID = (src == 'extra') and actionId or nil
+		iconSource, iconTextureID, iconPayloadID = src, tex, id
+		iconCooldownActionID = (src == 'extra') and id or nil
 		if iconTexture then iconTexture:SetTexture(tex) end
 		iconOverlay:Show()
 		if iconTexture then refreshIconCooldown() else clearIconCooldown() end
@@ -1738,7 +1732,7 @@ local function refreshIcon()
 		clearIconCooldown()
 		iconCooldownActionID = nil
 		iconHideReason = 'no-texture'
-		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
+		iconSource, iconTextureID, iconPayloadID = 'none', nil, nil
 		if iconTexture then iconTexture:SetTexture(nil) end
 		iconOverlay:Hide()
 	end

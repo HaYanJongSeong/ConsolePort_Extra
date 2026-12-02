@@ -2361,6 +2361,64 @@ do
 		'Z5: native action without tooltip data uses the text fallback')
 end
 
+-- Z5a: missing texture cannot substitute a different executable payload.
+do
+	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', eqbItem = 'item:123' })
+	local o, tip, cd = T.iconOverlay, G.GameTooltip, T.iconCooldown
+	function tip:IsOwned(owner) return self.owner == owner end
+	function tip:Show() self.shown = true end
+	local itemReads = 0
+	G.C_Item = { GetItemCooldown = function() itemReads = itemReads + 1; return 12, 8, true end }
+	M.RefreshIcon()
+	check(cd._shown and itemReads == 1, 'Z5a: visible item cooldown before switching')
+	o._scripts.OnEnter(o)
+	tip.itemID, tip.shown = nil, nil
+	G.C_Spell.GetSpellTexture = function() return nil end
+	M.slash('spell 12345')
+	tip:SetOwner({}, 'ANCHOR_LEFT')
+	o._scripts.OnEnter(o)
+	local _, source, texture = M.GetIconState()
+	check(T.button.attrs.spell == 12345 and T.button.attrs.item == 'item:123',
+		'Z5a: applied spell coexists with inactive item')
+	check(source == 'none' and texture == nil and not o:IsShown(), 'Z5a: no substitute item icon')
+	check(tip.itemID == nil and not tip.shown and tip.owner ~= o, 'Z5a: no substitute item tooltip')
+	check(itemReads == 1 and not cd._shown, 'Z5a: no substitute item cooldown')
+end
+
+-- Z5b: combat slot drift cannot replace the applied tooltip or take over native hover.
+do
+	local T = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', noEqb = true,
+		modelOwnerBindings = true, pad4Action = 'EXTRAACTIONBUTTON1',
+		extraFrame = true, extraShown = true, extraActionAttr = 219,
+		hasExtraActionBar = function() return true end })
+	local o, tip, b = T.iconOverlay, G.GameTooltip, T.button
+	function tip:IsOwned(owner) return self.owner == owner end
+	function tip:Show() self.shown = (self.shown or 0) + 1 end
+	function tip:SetAction(id) self.actionID = id end
+	T.combat = true
+	T.extraFrame.GetAttribute = function() return 220 end
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	o._scripts.OnEnter(o)
+	check(b.attrs.action == 219 and b.overrides.PAD4 == b and tip.actionID == 219 and tip.shown == 1,
+		'Z5b: retained PAD4 hovers the applied 219 after the live slot moves to 220')
+	b:SetAttribute('state-visible', 'hide')
+	local beforeHandoff = tip.hidden
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(tip.hidden == beforeHandoff + 1, 'Z5b: handoff dismisses the stale overlay-owned tooltip')
+	tip:SetOwner(T.extraFrame, 'ANCHOR_LEFT')
+	tip.actionID = nil
+	local hidden = tip.hidden
+	o._scripts.OnEnter(o)
+	check(not b.overrides.PAD4 and tip.owner == T.extraFrame and tip.actionID == nil
+		and tip.shown == 1 and tip.hidden == hidden,
+		'Z5b: ceded PAD4 cannot show a stale payload or touch the native tooltip')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	o._scripts.OnEnter(o)
+	check(b.attrs.action == 220 and tip.actionID == 220 and tip.shown == 2,
+		'Z5b: regen brings the overlay back in sync with the native slot')
+end
+
 -- Z6: /cpeq icon on|off toggles and persists --------------------------------
 do
 	local T, M = loadMod({
@@ -3174,7 +3232,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.12', 'AC: version is 0.11.12')
+	check(M.Version == '0.11.13', 'AC: version is 0.11.13')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4069,7 +4127,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.12', 'Y: code version is 0.11.12')
+	check(M.Version == '0.11.13', 'Y: code version is 0.11.13')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4099,8 +4157,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.12',
-		'AI1: file scope completed despite a rejected event (version 0.11.12)')
+	check(M ~= nil and M.Version == '0.11.13',
+		'AI1: file scope completed despite a rejected event (version 0.11.13)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4118,7 +4176,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.12',
+	check(M2 ~= nil and M2.Version == '0.11.13',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')

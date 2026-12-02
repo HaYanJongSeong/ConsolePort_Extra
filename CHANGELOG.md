@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.13 - 2026-12-02
+
+- If the applied spell has no texture, hide the overlay instead of showing an unrelated item icon, tooltip, or cooldown.
+- Keep the tooltip on the applied extra-action slot during combat. If PAD4 has returned to the native bar, do not show a stale overlay tooltip.
+
 ## 0.11.12 - 2026-12-02
 
 - AUTO borrows PAD4 only when there is a payload; an empty extra slot is not a candidate.

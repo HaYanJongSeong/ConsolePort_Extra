@@ -305,6 +305,10 @@ Variables; only the documented `_G.CPSoftTip` methods are used.
 No tooltip frame is created. ConsolePort_SoftTip (or ConsolePort's targeting
 module) shows the target tooltip. The only tooltip use is the crossbar icon's
 hover on Blizzard's global `GameTooltip`.
+The icon, tooltip and cooldown use the same applied payload; a missing texture
+hides the overlay. In combat, extra-action hover uses the displayed applied
+slot, not the live native slot. If PAD4 has already returned to the native bar
+and the display is stale, the overlay leaves the native tooltip alone.
 
 ## Rejected ideas
 
