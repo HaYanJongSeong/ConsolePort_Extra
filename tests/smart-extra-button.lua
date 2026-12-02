@@ -3232,7 +3232,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.13', 'AC: version is 0.11.13')
+	check(M.Version == '0.11.14', 'AC: version is 0.11.14')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3871,6 +3871,52 @@ do
 		'AG5c: both paths accept the first-slot legacy ID')
 end
 
+-- AG5d: quest 11617 can require item 34772 without exposing a native link.
+do
+	local ids, native, complete, count = { 11617 }, {}, false, 1
+	local indexById = { [11617] = 1 }
+	local T, M = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
+		itemUsable = { [34772] = false },
+		questModern = { ids = ids, items = native, watches = { 11617 }, indexById = indexById,
+			isComplete = function() return complete end } })
+	G.C_Item.GetItemCount = function(id)
+		if id == 34772 then return count end
+	end
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	local candidate = hasCandidate(M, 'item:34772')
+	check(#M.GetCandidates() == 1 and candidate and candidate.meta.questID == 11617
+		and T.button.attrs.macroItem1 == useSoft('item:34772'),
+		'AG5d: owned item reaches AUTO without a native link even while unusable')
+	count = 0
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(#M.GetCandidates() == 0 and T.button.attrs.macroItem1 == nil,
+		'AG5d: unowned item clears AUTO')
+	count, ids[1] = 1, 11618
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 0, 'AG5d: unrelated log row and stale watch do not qualify')
+	ids[1], complete = 11617, true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 0, 'AG5d: completed quest does not qualify')
+	complete = nil
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 0, 'AG5d: unknown completion does not qualify')
+	complete, count = false, nil
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 0, 'AG5d: unknown ownership does not qualify')
+	count = 1
+	ids[2], native[11618] = 11618, 'item:34772'
+	indexById[11618] = 2
+	G.C_Item.IsUsableItem = function() return true end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 1 and hasCandidate(M, 'item:34772'),
+		'AG5d: fallback and a native source dedupe')
+	native[11617] = 'item:34772'
+	T.fireEvent('QUEST_LOG_UPDATE')
+	candidate = hasCandidate(M, 'item:34772')
+	check(#M.GetCandidates() == 1 and candidate and candidate.meta.source == 'questlog',
+		'AG5d: native link wins when available')
+end
+
 -- AG6: the new read-only refresh events are registered and actually refresh.
 do
 	local T, M = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
@@ -4127,7 +4173,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.13', 'Y: code version is 0.11.13')
+	check(M.Version == '0.11.14', 'Y: code version is 0.11.14')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4157,8 +4203,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.13',
-		'AI1: file scope completed despite a rejected event (version 0.11.13)')
+	check(M ~= nil and M.Version == '0.11.14',
+		'AI1: file scope completed despite a rejected event (version 0.11.14)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4176,7 +4222,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.13',
+	check(M2 ~= nil and M2.Version == '0.11.14',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')

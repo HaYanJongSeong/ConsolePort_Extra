@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.13'
+M.Version = '0.11.14'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -847,6 +847,15 @@ local function usableItem(id)
 	return usable ~= false
 end
 
+-- Borean Tundra: this quest can require the item without a native special link.
+local function ownedQuest11617Item(questLog)
+	local complete = safeCall(questLog.IsComplete, 11617)
+	if not readable(complete) or complete ~= false then return nil end
+	local items = rawget(_G, 'C_Item')
+	-- Default count excludes bank and charge counts.
+	if isPositiveInt(safeCall(items and items.GetItemCount, 34772)) then return 34772 end
+end
+
 local function addCandidate(list, seen, kind, id, meta)
 	local n = isPositiveInt(id)
 	if not n then return end
@@ -935,8 +944,8 @@ local function collectCandidates()
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
 	local ranks, distances = {}, {}
 	local localIDs
-	local function addQuestItem(itemID, questID, source)
-		if not itemID or not usableItem(itemID) then return end
+	local function addQuestItem(itemID, questID, source, ownedQuestItem)
+		if not itemID or (not ownedQuestItem and not usableItem(itemID)) then return end
 		localIDs = localIDs or localQuestIDs(C_QuestLog)
 		if questID and distances[questID] == nil then
 			distances[questID] = questDistanceSq(C_QuestLog, questID) or false
@@ -974,7 +983,14 @@ local function collectCandidates()
 				local index = info and isPositiveInt(info.questLogIndex)
 				if questID and not index then index = questLogIndex(questID, i) end
 				local itemID = itemIdFromQuestInfo(index or i, questID, C_QuestLog)
-				addQuestItem(itemID, questID, 'questlog')
+				local ownedQuestItem
+				if questID == 11617 and (not itemID or itemID == 34772) then
+					ownedQuestItem = ownedQuest11617Item(C_QuestLog)
+				end
+				-- Ownership and quest state are enough for this item; do not
+				-- require it to be usable before the player has a valid target.
+				addQuestItem(itemID or ownedQuestItem, questID,
+					itemID and 'questlog' or 'questfallback', ownedQuestItem)
 			end
 		end
 	end

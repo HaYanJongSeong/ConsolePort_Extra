@@ -183,7 +183,9 @@ it does today. The two needs are separated:
   abilities are dropped when `C_ActionBar.FindSpellActionButtons` shows they
   are already on the bar. The extra action follows `db.extra`. Dedupe is by
   `kind:id`; only non-quest candidates are capped at 8. `C_Item.IsUsableItem` is pcall-guarded: missing API or
-  an error means unknown (keep), an explicit `false` drops the item.
+  an error means unknown (keep), an explicit `false` drops the item. The sole
+  exception is owned item `34772` for incomplete quest `11617` in the full log:
+  it shares quest ranking and dedupe even without a native link or a valid target.
 - **Storage is ours only:** `CPEQDB.candidates` (array) and
   `CPEQDB.candidateIndex` (1-based integer). No ConsolePort DB, binding or CVar
   write is added.

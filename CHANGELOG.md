@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.14 - 2026-12-02
+
+- Offer item `34772` for active, incomplete quest `11617` when the player has it, even without a native quest-item link or a valid target yet.
+
 ## 0.11.13 - 2026-12-02
 
 - If the applied spell has no texture, hide the overlay instead of showing an unrelated item icon, tooltip, or cooldown.

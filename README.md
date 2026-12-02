@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.13** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
+현재 버전: **0.11.14** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -163,7 +163,9 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때
 4. **존 능력:** `C_ZoneAbility.GetActiveAbilities()` → `spell:<id>`. `C_ActionBar.FindSpellActionButtons(spellID)`가 버튼을 반환하면 이미 액션바에 있으므로 제외한다.
 5. **기타행동:** `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`(217) → `action:<id>`. `db.extra=off`면 후보에서 제외한다.
 
-`kind:id`로 중복 제거하고 **최대 8개**다. `C_Item.IsUsableItem`은 pcall로 확인한다. API가 없거나 예외면 "알 수 없음"으로 유지하고 명시적 `false`만 제외한다.
+퀘스트 `11617`이 로그에 있고 미완료이며 아이템 `34772`를 소지했다면, 기본 아이템 링크가 없어도 같은 퀘스트 후보로 추가한다. 이 경우 아직 사용할 수 있는 대상이 없어도 후보를 유지한다.
+
+`kind:id`로 중복 제거하고 퀘스트 이외 후보는 **최대 8개**다. 위 예외를 제외하고 `C_Item.IsUsableItem`은 pcall로 확인한다. API가 없거나 예외면 "알 수 없음"으로 유지하고 명시적 `false`만 제외한다.
 
 `/cpsmart next`(별칭 `cycle`)는 정렬된 후보를 순환해 즉시 적용한다. 후보가 사라지면 다른 후보를 고정하지 않고 AUTO로 돌아간다. **`db.mode`는 바꾸지 않는다.** 버튼의 보호 `mode` 속성만 후보 종류에 맞춰 PRE가 `/cast` 또는 `/use` 매크로를 고르게 한다. 주문/아이템 후보는 체이닝 없는 일반 `/cast`·`/use` 매크로, 기타행동 후보는 기존 `type='action'` 경로(`debugClicks` 유지)를 쓴다.
 
