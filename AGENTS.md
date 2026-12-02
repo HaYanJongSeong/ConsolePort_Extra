@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.10**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.11**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -36,13 +36,11 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
       `SecureHandlerStateTemplate, SecureHandlerAttributeTemplate` as well:
       `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`.
     - While SHOWN it borrows only the configured key, and only if
-      `GetBindingKey(bindingParent)` lists that key. It uses the FRAME METHOD
-      `self:SetBindingClick(1, configured, self, 'LeftButton')`. Other keys on
-      the same command are untouched. Before removing the handler, trigger
-      `binding-release` to clear its owned override in secure context.
-    - While HIDDEN it calls the FRAME METHOD `self:ClearBindings()`, so the key
-      returns to the binding it had before we borrowed it (normally
-      `EXTRAACTIONBUTTON1`).
+      `GetBindingKey(bindingParent)` lists that key. ConsolePort 3.3.20 uses
+      its secure Layers `Claim` at `OVERRIDE` (below `NAV`/`MODAL`); older
+      versions use `self:SetBindingClick(true, configured, self, 'LeftButton')`.
+    - While HIDDEN, or before replacing the handler, release the claim (or
+      clear the frame-local override) in secure context.
     - `db.bindParent` picks the borrowed key: `'PAD4'` (default) |
       `'ALT-PAD4'` | `'off'` (snippet disabled). `bindingParent` is that key
       translated to the binding COMMAND it currently runs via the read-only
@@ -73,11 +71,10 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
     touched.
   - Never reintroduce the GLOBAL `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`,
     `ClearOverrideBindings` or `SetOverrideBindingClick`, and never install a
-    binding re-apply hook or event path. The only approved binding call since
-    0.11.0 is the FRAME METHOD `<frame>:SetBindingClick(...)` (plus the frame
-    method `ClearBindings`) inside the secure snippet; the offline suite
-    asserts the source contains no GLOBAL binding-write call (AB1) and
-    executes the snippet to prove the frame-method form is what runs (AB8).
+    binding re-apply hook. Only the secure snippet may call ConsolePort
+    Layers `Claim`/`Release` or the restricted frame binding methods. AB1
+    rejects global calls; AB8 exercises the snippet and, with
+    `CONSOLEPORT_LAYERS` set, the installed ConsolePort routing code.
 - **Global macros (0.9.1):** instead of binding keys, the addon creates two
   global macros at load ONLY when `GetMacroIndexByName(name) == 0`:
   `CPEQ_Y` (`INV_Misc_QuestionMark`, `/click CPEQButton`) and `CPEQ_Clear`

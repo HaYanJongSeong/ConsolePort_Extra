@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.11 - 2026-12-02
+
+- Show the current Y item, spell, or extra action cooldown on its icon. Clear it when the payload changes or timing is unavailable.
+- Route the visible SmartExtraButton through ConsolePort 3.3.20 Layers at `OVERRIDE`, above Crossbar refreshes and below navigation and modal claims.
+- Release the claim for the PAD4 extra-bar handoff, pet battles, and binding selection changes. No saved bindings are changed.
+
 ## 0.11.10 - 2026-12-02
 
 - Added `CPEQ.GetIconSnapshot()` for live icon/anchor/frame and applied secure-state diagnostics. Rendering, selection and binding behavior are unchanged.

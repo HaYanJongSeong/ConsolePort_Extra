@@ -44,7 +44,7 @@ local GLOBALS_TO_CLEAR = {
 	'ExtraQuestButton', 'UIParent', 'InCombatLockdown', 'CreateFrame',
 	'SecureHandlerWrapScript', 'SetOverrideBindingClick', 'SetOverrideBinding',
 	'ClearOverrideBindings', 'SetBinding', 'SetBindingClick', 'SaveBindings',
-	'GetCurrentBindingSet', 'SetCVar', 'GetCVar', 'ConsolePort', 'CPAPI',
+	'GetCurrentBindingSet', 'SetCVar', 'GetCVar', 'ConsolePort', 'ConsolePortLayers', 'CPAPI',
 	'C_AddOns', 'IsAddOnLoaded',
 	'C_Spell', 'GetSpellInfo', 'print', 'self',
 	'SlashCmdList', 'SLASH_CPEQ1', 'SLASH_CPSMART1', 'SLASH_CPSMART2',
@@ -300,6 +300,7 @@ local function loadMod(opts)
 		T.wrapped = w
 	end
 
+	G.ConsolePortLayers = opts.cpLayers
 	G.CreateFrame = function(kind, name, parent, template)
 		T.createFrame = T.createFrame + 1
 		if kind == 'GameTooltip' then T.tooltipCreations = T.tooltipCreations + 1 end
@@ -343,6 +344,9 @@ local function loadMod(opts)
 			end
 		end
 		function fr:GetAttribute(k) return self.attrs[k] end
+		function fr:GetName() return self.name end
+		function fr:SetFrameRef(k, frame) self.attrs['frameref-' .. k] = frame end
+		function fr:GetFrameRef(k) return self.attrs['frameref-' .. k] end
 		-- Texture stub (crosshair).
 		function fr:CreateTexture(layer, subtype)
 			local tex = {
@@ -384,6 +388,14 @@ local function loadMod(opts)
 		function fr:SetPoint(...) self.points[#self.points + 1] = { ... }; self.point = self.points[#self.points] end
 		function fr:GetPoint() return unpack(self.point or {}) end
 		function fr:ClearAllPoints() self.points = {}; self.point = nil end
+		if kind == 'Cooldown' then
+			T.iconCooldown = fr
+			function fr:SetAllPoints(target) self.allPoints = target end
+			function fr:SetDrawEdge(v) self.drawEdge = v end
+			function fr:SetHideCountdownNumbers(v) self.hideNumbers = v end
+			function fr:SetCooldown(...) self.timer = { ... }; self.starts = (self.starts or 0) + 1 end
+			function fr:Clear() self.timer = nil end
+		end
 		function fr:SetSize(w, h) self.size = { w, h } end
 		function fr:SetAlpha(a) self.alpha = a end
 		function fr:SetScale(s) self.scale = s end
@@ -2357,6 +2369,73 @@ do
 		'Z8: regen applies the pending icon refresh')
 end
 
+-- Z8a: cooldown follows the displayed payload; invalid data clears it.
+do
+	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', eqbItem = 'item:123' })
+	local cd = T.iconCooldown or {}
+	local requested
+	G.C_Item = { GetItemCooldown = function(id) requested = id; return 12, 8, true end }
+	M.RefreshIcon()
+	check(cd.parent == T.iconOverlay and cd.allPoints == T.iconOverlay
+		and cd.template == 'CooldownFrameTemplate' and cd.mouseEnabled == false,
+		'Z8a: cooldown is a click-through child bounded by the existing icon')
+	check(requested == 123 and cd.timer and cd.timer[1] == 12 and cd.timer[2] == 8
+		and cd._shown, 'Z8a: displayed item uses Retail item tuple')
+	local starts = cd.starts
+	T.iconTick()
+	check(cd.starts == starts, 'Z8a: unchanged ticker sample does not restart cooldown')
+
+	local spell = { startTime = 21, duration = 9, isEnabled = true, isActive = true, modRate = 1.5 }
+	G.C_Spell.GetSpellCooldown = function(id) requested = id; return spell end
+	M.slash('spell 12345')
+	check(requested == 12345 and cd.timer and cd.timer[1] == 21 and cd.timer[3] == 1.5,
+		'Z8a: spell replaces item timer and forwards Retail modRate')
+	local protectedWrite = T.button.SetAttribute
+	T.button.SetAttribute = function() error('cooldown path wrote a protected attribute') end
+	T.combat = true
+	spell = { startTime = 23, duration = 11, isEnabled = true, isActive = true, modRate = 1 }
+	local chatCount = #T.prints
+	T.fireEvent('SPELL_UPDATE_COOLDOWN')
+	check(T.events.SPELL_UPDATE_COOLDOWN and cd.timer and cd.timer[1] == 23
+		and #T.prints == chatCount, 'Z8a: spell cooldown event is cosmetic even in combat')
+	G.issecretvalue = function(v) return v == 11 end
+	T.iconTick()
+	check(cd.timer == nil and cd._shown == false, 'Z8a: restricted numeric field clears without comparison')
+	G.issecretvalue = nil
+	T.iconTick()
+	M.slash('icon off')
+	check(cd.timer == nil and cd._shown == false, 'Z8a: hiding icon clears timer even in combat')
+	T.button.SetAttribute = protectedWrite
+end
+
+-- Z8b: cooldown for a native action uses its stamped slot, not the icon anchor.
+do
+	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4',
+		extraFrame = true, extraShown = true, extraActionAttr = 219,
+		hasExtraActionBar = function() return true end })
+	local cd = T.iconCooldown or {}
+	local requested
+	G.C_ActionBar.GetActionCooldown = function(slot)
+		requested = slot
+		return { startTime = 30, duration = 4, isEnabled = true, isActive = true, modRate = 1 }
+	end
+	T.fireEvent('ACTIONBAR_UPDATE_COOLDOWN')
+	check(T.events.ACTIONBAR_UPDATE_COOLDOWN and requested == 219
+		and cd.timer and cd.timer[2] == 4, 'Z8b: native action uses C_ActionBar table and stamped slot')
+	T.extraFrame.GetAttribute = function() return 220 end
+	T.fireEvent('ACTIONBAR_UPDATE_COOLDOWN')
+	check(cd.timer == nil and cd._shown == false,
+		'Z8b: changed native slot immediately clears before the overlay is restamped')
+	T.extraFrame.GetAttribute = function() return 219 end
+	T.iconTick()
+	G.C_ActionBar.GetActionCooldown = function() error('unavailable') end
+	T.iconTick()
+	check(cd.timer == nil and cd._shown == false, 'Z8b: failing action API clears the previous timer')
+	G.C_ActionBar.GetActionCooldown = nil
+	M.RefreshIcon()
+	check(cd.timer == nil and cd._shown == false, 'Z8b: missing action API leaves no timer')
+end
+
 -- Z9: 0.11.2 P6 -- 'CLICK <frame>:' command resolves to that frame ----------
 do
 	local T, M = loadMod({
@@ -2756,14 +2835,15 @@ do
 		_attrs = { item = 'item:987654', ['state-visible'] = 'show' },
 		_shown = true,
 	}
+	function mock:GetName() return 'CPEQButton' end
 	function mock:GetAttribute(k) return self._attrs[k] end
 	function mock:SetAttribute(k, v) self._attrs[k] = v end
 	function mock:Show() self._shown = true end
 	function mock:Hide() self._shown = false end
 	function mock:IsShown() return self._shown end
 	function mock:ClearBindings() calls[#calls + 1] = 'clear' end
-	function mock:SetBindingClick(index, key, frame, mouse)
-		calls[#calls + 1] = ('bind:%s:%s:%s:%s'):format(tostring(index),
+	function mock:SetBindingClick(priority, key, frame, mouse)
+		calls[#calls + 1] = ('bind:%s:%s:%s:%s'):format(tostring(priority),
 			tostring(key), frame == mock and 'self' or 'other', tostring(mouse))
 	end
 	G.GetBindingKey = function(cmd)
@@ -2777,7 +2857,7 @@ do
 	run(mock, 'state-visible', 'show')
 	check(mock._shown == true, 'AB8: state-visible=show keeps the button shown')
 	check(#calls == 2 and calls[1] == 'clear'
-		and calls[2] == 'bind:1:PAD4:self:LeftButton',
+		and calls[2] == 'bind:true:PAD4:self:LeftButton',
 		'AB8: shown -> ClearBindings then SetBindingClick for configured PAD4 on ourselves')
 
 	calls = {}
@@ -2794,6 +2874,66 @@ do
 	check(mock._shown == false, 'AB8: losing the item hides the button')
 	check(#calls == 1 and calls[1] == 'clear',
 		'AB8: no item -> ClearBindings, Y returns to the native extra action')
+end
+
+-- Integration: run the installed ConsolePort layer snippets against the addon.
+-- CONSOLEPORT_LAYERS points to ConsolePort/Controller/Layers.lua on Miriam.
+local layersFile = os.getenv('CONSOLEPORT_LAYERS')
+if layersFile then
+	local file = assert(io.open(layersFile, 'r'))
+	local source = file:read('*a')
+	file:close()
+	local snippets, effective = {}, {}
+	local layers = {}
+	function layers:GetAttribute(name) return snippets[name] and name end
+	function layers:RunAttribute(name, ...) return assert(snippets[name])(...) end
+	function layers:SetBindingClick(priority, key, target, mouse)
+		effective[key] = { priority = priority, target = target, mouse = mouse }
+	end
+	function layers:ClearBinding(key) effective[key] = nil end
+	local env = {
+		ALIAS = {}, CLAIMS = {}, LIVE = {}, LEVEL_NAV = 3,
+		LEVELS = { BASE = 1, OVERRIDE = 2, NAV = 3, MODAL = 4 },
+		newtable = function(...) return { ... } end, tremove = table.remove,
+	}
+	setmetatable(env, { __index = G })
+	for _, name in ipairs({ 'Claim', 'Release', 'Resolve' }) do
+		local body = assert(source:match('\n%s+' .. name .. ' = %[%[(.-)%]%]'))
+		body = body:gsub("self::(%w+)%(", "self:RunAttribute('%1', ")
+		snippets[name] = setfenv(assert(loadchunk('local self = ...\n'
+			.. 'return function(...)\n' .. body .. '\nend')), env)(layers)
+	end
+	local function crossbar()
+		layers:RunAttribute('Claim', 'row', 'BASE', 'PAD4', 'click',
+			'ConsolePortGroupCrossbar_PAD4', 'ControllerInput')
+	end
+	local function target()
+		local binding = effective.PAD4
+		return binding and (binding.target .. ':' .. binding.mouse)
+	end
+	crossbar()
+	local T, M = loadMod({ eqbItem = 'item:34669', cpLayers = layers, modelOwnerBindings = true })
+	local button = T.button
+	local function show(state) button:SetAttribute('state-visible', state) end
+	show('show')
+	check(target() == 'CPEQButton:LeftButton', 'AB8 CP: displayed quest item wins over Crossbar')
+	layers:RunAttribute('Release', 'row', 'PAD4')
+	crossbar()
+	check(target() == 'CPEQButton:LeftButton', 'AB8 CP: Crossbar refresh preserves the claim')
+	layers:RunAttribute('Claim', 'menu', 'MODAL', 'PAD4', 'click', 'Menu', 'LeftButton')
+	check(target() == 'Menu:LeftButton' and effective.PAD4.priority, 'AB8 CP: modal still wins')
+	layers:RunAttribute('Release', 'menu', 'PAD4')
+	check(target() == 'CPEQButton:LeftButton', 'AB8 CP: modal release restores the quest item')
+	for _, reason in ipairs({ 'extrabar', 'petbattle' }) do
+		show('hide')
+		check(target() == 'ConsolePortGroupCrossbar_PAD4:ControllerInput' and not button:IsShown(),
+			'AB8 CP: hands off to Crossbar during ' .. reason)
+		show('show')
+		check(target() == 'CPEQButton:LeftButton', 'AB8 CP: reclaims after ' .. reason)
+	end
+	M.GetDB().bindParent = 'off'
+	M.UpdateBinding()
+	check(target() == 'ConsolePortGroupCrossbar_PAD4:ControllerInput', 'AB8 CP: off releases the claim')
 end
 
 -- AB9: item vs spell attributes follow the resolved target -------------------
@@ -2977,7 +3117,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.10', 'AC: version is 0.11.10')
+	check(M.Version == '0.11.11', 'AC: version is 0.11.11')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3870,7 +4010,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.10', 'Y: code version is 0.11.10')
+	check(M.Version == '0.11.11', 'Y: code version is 0.11.11')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3900,14 +4040,14 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.10',
-		'AI1: file scope completed despite a rejected event (version 0.11.10)')
+	check(M ~= nil and M.Version == '0.11.11',
+		'AI1: file scope completed despite a rejected event (version 0.11.11)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
 	for _ in pairs(T.events) do registered = registered + 1 end
-	check(registered == 22,
-		'AI1: the other 22 events are registered (got ' .. tostring(registered) .. ')')
+	check(registered == 25,
+		'AI1: the other 25 events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
 		and T.events.PLAYER_SOFT_INTERACT_CHANGED == true,
 		'AI1: ADDON_LOADED, first and last events still registered')
@@ -3919,14 +4059,14 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.10',
+	check(M2 ~= nil and M2.Version == '0.11.11',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
 	local registered2 = 0
 	for _ in pairs(T2.events) do registered2 = registered2 + 1 end
-	check(registered2 == 22,
-		'AI2: the other 22 events are registered (got ' .. tostring(registered2) .. ')')
+	check(registered2 == 25,
+		'AI2: the other 25 events are registered (got ' .. tostring(registered2) .. ')')
 	check(T2.events.ADDON_LOADED == true and M2.GetButton() ~= nil,
 		'AI2: initOnce() still ran from ADDON_LOADED')
 	G.SlashCmdList.CPSMART('status')

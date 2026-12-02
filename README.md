@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.10** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.11** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -15,13 +15,13 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 - **0.9.0 규칙 (0.11.0에서도 유지):** 이 애드온은 **저장된 키 바인딩을 쓰지 않는다.** 전역 `SetBinding*`, `SaveBindings`, `GetCurrentBindingSet`, `ClearOverrideBindings`, `SetOverrideBindingClick` 호출이 코드에 없다. `db.bindMode`는 로드 시 항상 `off`로 강제되고, 예전 저장값의 `db.prevPad4`는 삭제된다.
 - **0.11.0 — 보안 스니펫 방식으로 키를 대여한다 (ExtraQuestButton 패턴 차용).** `db.bindMode='off'`의 의미는 "저장 바인딩을 쓰지 않는다"이고, 실제 동작은 아래 스니펫이 한다.
   - 버튼은 `SecureHandlerAttributeTemplate`을 포함한 템플릿을 가지며, `_onattributechanged` 스니펫(`ATTRIBUTE_HANDLER`)이 실행된다.
-  - **표시 중:** `GetBindingKey(bindingParent)`에 설정한 키가 있을 때만 **프레임 메소드** `self:SetBindingClick(1, configured, self, 'LeftButton')`으로 그 키 하나를 등록 → Y를 누르면 그대로 `CPEQButton`이 눌린다.
-  - **숨김:** **프레임 메소드** `self:ClearBindings()` → 키가 원래 바인딩(보통 `EXTRAACTIONBUTTON1`)으로 복귀한다.
+  - **표시 중:** `GetBindingKey(bindingParent)`에 설정한 키가 있을 때만 ConsolePort Layers에 `OVERRIDE`로 등록한다. Crossbar(`BASE`)보다 높고 탐색·모달(`NAV`/`MODAL`)보다 낮다. Layers가 없는 버전에서는 프레임 메소드 `self:SetBindingClick(true, configured, self, 'LeftButton')`을 사용한다. 첫 인자는 우선순위다.
+  - **숨김:** 우리 claim 또는 프레임 오버라이드를 해제해 ConsolePort 또는 기본 바인딩에 키를 돌려준다.
   - `bindingParent`는 `db.bindParent`(`'PAD4'` 기본 | `'ALT-PAD4'` | `'off'`)를 읽기 전용 `GetBindingAction`으로 바인딩 커맨드로 번역한 값이다. `/cpsmart bind pad4|alt|off`로 바꾼다.
   - state driver: 키가 `PAD4`면 `[extrabar][petbattle] hide; show`, 그 외엔 `[petbattle] hide; show`. **기타행동 바가 뜨면 우리 버튼이 숨고 PAD4가 네이티브 기타행동으로 복귀**한다. 펫배틀도 숨는다.
   - 전투 중 갱신은 `pendingBind`로 미루고 `PLAYER_REGEN_ENABLED`에 반영한다.
-  - **0.11.2(P4): `UPDATE_BINDINGS` 재주장은 1프레ーム 지연**된다. ConsolePort가 `Controller/Bindings.lua`에서 **다음 프레임**에 자기 오버라이드를 되잡기 때문에 같은 프레임에 찍으면 같은 키 경쟁에서 우리 쪽이 진다. `RunNextFrame` → 없으면 `C_Timer.After(0)` 순으로 스케줄하고, 같은 프레임의 여러 이벤트는 재진입 가드 `bindDeferred` 때문에 스탬프 1회로 합쳐진다. 전투 중에는 스케줄 없이 기존 `pendingBind` 경로를 쓴다. `UPDATE_EXTRA_ACTIONBAR` / `PLAYER_ENTERING_WORLD` / `PLAYER_LOGIN` / `PLAYER_REGEN_ENABLED`의 재주장 경로는 그대로다.
-  - 위의 전역 바인딩 쓰기 API는 스니펫 안에서도 **호출하지 않는다.** 프레임 로컬 `SetBindingClick`/`ClearBindings`만 쓰므로 저장된 바인딩은 건드릴 수 없다(0.9.0 사고 방지).
+  - `UPDATE_BINDINGS`는 한 프레임 지연해 여러 이벤트를 한 번으로 묶고, ConsolePort가 갱신을 마친 뒤 기본 바인딩을 다시 읽는다.
+  - 스니펫은 전역 바인딩 쓰기 API를 직접 호출하지 않는다. Layers claim과 프레임 오버라이드는 일시적이다.
 - 버튼 `CPEQButton`은 그대로 존재한다. 스니펫이 꺼져 있으면(`off`) 사용자가 게임의 **키 설정**에서 Y(PAD4) 또는 원하는 키를 `/click CPEQButton`(또는 `/click` 매크로)에 직접 연결한다.
 - **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정:** 로드 시 전역 매크로 2개를 **없을 때만** 만든다.
   - `CPEQ_Y` — 아이콘 `INV_Misc_QuestionMark`, 본문 `/click CPEQButton`
@@ -270,13 +270,7 @@ luajit -b ConsolePort_SmartExtraButton.lua /dev/null
 luajit tests/smart-extra-button.lua
 ```
 
-이전 릴리스 기준(0.11.3): `passed=725 failed=0 scenarios=147`.
-
-**인게임 미검증 (0.11.0):** PAD4가 스니펫의 `SetBindingClick`으로 실제로 우리
-버튼을 누르는지, 기타행동 바가 뜨면 PAD4가 `EXTRAACTIONBUTTON1`로 복귀하는지,
-펫배틀 숨김, `/cpsmart bind alt|off` 실측, 프레임 메소드 `SetBindingClick` 첫
-인자의 정확한 의미(인덱스 vs 우선순위 — ExtraQuestButton은 `1`/`2`, AzerPad은
-`true`를 쓰며 둘 다 배포판에 존재).
+Miriam에서는 설치된 `ConsolePort/Controller/Layers.lua` 경로를 `CONSOLEPORT_LAYERS`에 지정해 같은 테스트를 실행하면 Crossbar 갱신, 모달 우선권, 기타행동 바·펫배틀 상태 전환에 따른 키 양도를 검증한다. 실제 게임 입력은 별도 확인이 필요하다.
 
 ## 진단 기록 (ConsolePort_BugFix 로 이전)
 

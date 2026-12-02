@@ -74,12 +74,14 @@ ExtraQuestButton (p3lim) already ships:
   (full template list:
   `SecureActionButtonTemplate,SecureHandlerBaseTemplate,SecureHandlerStateTemplate,SecureHandlerAttributeTemplate`).
 - `item` / `spell` / `useAction` / `state-visible` changes decide show/hide:
-  - shown -> if `GetBindingKey(bindingParent)` lists the configured key, borrow
-    only that key with `self:SetBindingClick(1, configured, self, 'LeftButton')`;
-  - before handler removal -> `binding-release` clears the override in secure
-    context; removing the state driver restores visibility for manual clicking;
-  - hidden -> `self:ClearBindings()`, which returns the key to the binding it
-    had before we borrowed it.
+  - shown -> if `GetBindingKey(bindingParent)` lists the configured key, use
+    ConsolePort Layers' secure `Claim` at `OVERRIDE` (above Crossbar's `BASE`,
+    below `NAV` and `MODAL`). Without Layers use the Retail restricted method
+    `self:SetBindingClick(true, configured, self, 'LeftButton')`; the first
+    argument is the engine priority, not a slot index;
+  - hidden or before replacing the handler -> release only our claim (or clear
+    our frame-local override). Removing the state driver restores visibility
+    for manual clicking.
 - The GLOBAL writers stay absent: `SetBinding`, `SaveBindings`,
   `SetOverrideBindingClick`, `ClearOverrideBindings`, `GetCurrentBindingSet`
   are never called, so the saved binding set is unreachable and the 0.9.0

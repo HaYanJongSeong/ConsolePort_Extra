@@ -98,10 +98,9 @@
 --     attribute; it only runs because the button now carries
 --     'SecureHandlerStateTemplate, SecureHandlerAttributeTemplate' as well.
 --   * While the button is SHOWING, the handler registers the borrowed key with
---     the FRAME METHOD `self:SetBindingClick(index, key, self, 'LeftButton')`
---     (slots 1 and 2) after resolving it with `GetBindingKey(bindingParent)`.
---   * While it is HIDDEN it calls the FRAME METHOD `self:ClearBindings()`, so
---     the key reverts to the binding it had before we borrowed it.
+--     ConsolePort Layers' secure OVERRIDE claim, or the frame's own priority
+--     override on versions without Layers, after checking GetBindingKey.
+--   * While HIDDEN it releases that claim/override, revealing the prior binding.
 --   * Frame-level SetBindingClick / ClearBindings are NOT the global binding
 --     writers: SetBinding / SaveBindings / SetOverrideBindingClick /
 --     ClearOverrideBindings are still never called anywhere in this file, so
@@ -151,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.10'
+M.Version = '0.11.11'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -263,58 +262,50 @@ local PRE = table.concat({
 -- only runs when the frame carries SecureHandlerAttributeTemplate, so that
 -- template is part of the button's template list (see ensureButton()).
 --
--- What it does, mirroring the reference:
---   * item / spell / useAction / state-visible changes decide show vs hide;
---   * a hidden button calls the FRAME METHOD self:ClearBindings(), so the key
---     falls back to the binding it had before we borrowed it;
---   * a visible button re-reads the key of `bindingParent` with GetBindingKey
---     and registers it on OURSELVES with the FRAME METHOD SetBindingClick
---     (slots 1 and 2), so a Y press clicks CPEQButton directly.
---
--- BINDING SAFETY (0.9.0 incident): the GLOBAL binding-write APIs
--- (SetBinding, SaveBindings, SetOverrideBindingClick, ClearOverrideBindings)
--- are NEVER called -- here or anywhere else. Frame-local SetBindingClick /
--- ClearBindings only add and remove bindings this frame owns; they never touch
--- the saved binding set, so a force-close cannot lose the player's bindings.
---
--- 같은 명령의 다른 키는 건드리지 않는다. binding-release는 제거 직전 해제용이다.
+-- ConsolePort 3.3.20 routes the bar through Layers at BASE. Use its secure
+-- Claim/Release path (same as ConsolePort's Interact driver) so a bar refresh
+-- does not displace us and NAV/MODAL still win. Older versions use the Retail
+-- restricted frame method (first argument is boolean priority, not a slot).
+-- Neither path writes saved bindings.
 local ATTRIBUTE_HANDLER = [[
+	local bindingParent, configured = %q, %q
+	local layers = %s and self:GetFrameRef('CPEQLayers')
+	local owner = layers and self:GetName()
 	if name == 'binding-release' then
-		self:ClearBindings()
+		if layers then
+			layers:RunAttribute('Release', owner, configured)
+		else
+			self:ClearBindings()
+		end
 		return
 	end
+	if name ~= 'item' and name ~= 'spell' and name ~= 'useAction'
+		and name ~= 'state-visible' and name ~= 'binding' then return end
 
-	local bindingParent, configured = %q, %q
-
-	-- Is there anything worth pressing? A quest item (item attribute), the
-	-- assigned spell (spell attribute) or the native extra action fallback.
-	-- Inlined: a restricted snippet may not contain declarations.
 	local item = self:GetAttribute('item')
 	local spell = self:GetAttribute('spell')
 	local useAction = self:GetAttribute('useAction')
 	local active = (item ~= nil and item ~= '') or (spell ~= nil)
 		or (useAction ~= nil and useAction ~= false)
+	local visible = active and self:GetAttribute('state-visible') ~= 'hide'
+	if visible then self:Show() else self:Hide() end
 
-	if name == 'item' or name == 'spell' or name == 'useAction'
-		or name == 'state-visible' or name == 'binding' then
-		-- 'state-visible' is written by the [extrabar]/[petbattle] state
-		-- driver: while the extra action bar (or a pet battle) is up we stand
-		-- down and ClearBindings() hands the key back to its own binding.
-		local driverHide = self:GetAttribute('state-visible') == 'hide'
-		if not driverHide and active then
-			self:Show()
-		else
-			self:Hide()
-			self:ClearBindings()
-		end
-	end
-
-	if self:IsShown() then
-		self:ClearBindings()
+	if visible then
 		local key1, key2 = GetBindingKey(bindingParent)
 		if key1 == configured or key2 == configured then
-			self:SetBindingClick(1, configured, self, 'LeftButton')
+			if layers then
+				layers:RunAttribute('Claim', owner, 'OVERRIDE', configured, 'click', owner, 'LeftButton')
+			else
+				self:ClearBindings()
+				self:SetBindingClick(true, configured, self, 'LeftButton')
+			end
+			return
 		end
+	end
+	if layers then
+		layers:RunAttribute('Release', owner, configured)
+	else
+		self:ClearBindings()
 	end
 ]]
 
@@ -1295,6 +1286,8 @@ local iconSlotName, iconSlotSource, iconSource, iconTextureID
 local iconAnchor, iconAnchorTicker
 local iconSlot, iconHideReason
 local iconItemID, iconSpellID
+local iconCooldown, iconCooldownActionID
+local cooldownKind, cooldownID, cooldownStart, cooldownDuration, cooldownRate
 
 -- Forward: the binding readers are defined with the binding helpers below
 -- (0.11.2 uses them for the Retail slot source).
@@ -1529,6 +1522,70 @@ local function spellTexture(id)
 	return nil
 end
 
+-- Retail 12.1.5: ItemDocumentation returns a tuple (as used by
+-- ExtraQuestButton). SpellDocumentation and ActionBarFrameDocumentation
+-- return SpellCooldownInfo; the table or any timing field may be restricted.
+local function readIconCooldown(kind, id)
+	local function known(v)
+		local isSecret, canAccess = _G.issecretvalue, _G.canaccessvalue
+		return not (isSecret and isSecret(v)) and (not canAccess or canAccess(v))
+	end
+	local function positive(v)
+		return known(v) and type(v) == 'number' and v > 0 and v < math.huge
+	end
+	local start, duration, rate, enabled
+	if kind == 'item' then
+		if not C_Item or not C_Item.GetItemCooldown then return end
+		start, duration, enabled = C_Item.GetItemCooldown(id)
+		rate = 1
+	else
+		local api, getter
+		if kind == 'spell' then
+			api, getter = C_Spell, 'GetSpellCooldown'
+		else
+			-- The native widget can change before our overlay is restamped.
+			local texture = extraActionTexture()
+			if not known(texture) or not known(iconTextureID) or texture ~= iconTextureID
+				or resolveExtraActionId() ~= id then return end
+			api, getter = C_ActionBar, 'GetActionCooldown'
+		end
+		if not api or not api[getter] then return end
+		local info = api[getter](id)
+		if not known(info) or type(info) ~= 'table' then return end
+		local active = info.isActive
+		if not known(active) or active ~= true then return end
+		start, duration, rate, enabled = info.startTime, info.duration, info.modRate, info.isEnabled
+	end
+	if known(enabled) and enabled == true and positive(start) and positive(duration) and positive(rate) then
+		return start, duration, rate
+	end
+end
+
+local function clearIconCooldown()
+	if iconCooldown and cooldownKind then
+		iconCooldown:Clear()
+		iconCooldown:Hide()
+	end
+	cooldownKind, cooldownID, cooldownStart, cooldownDuration, cooldownRate = nil, nil, nil, nil, nil
+end
+
+local function refreshIconCooldown()
+	if not iconCooldown then return end
+	if not db.icon or not iconTexture or not iconOverlay:IsVisible() then clearIconCooldown(); return end
+	local kind, id = iconSource
+	if kind == 'item' then id = iconItemID
+	elseif kind == 'spell' then id = iconSpellID
+	elseif kind == 'extra' then id = iconCooldownActionID end
+	if not id then clearIconCooldown(); return end
+	if kind ~= cooldownKind or id ~= cooldownID then clearIconCooldown() end
+	local ok, start, duration, rate = pcall(readIconCooldown, kind, id)
+	if not ok or not start then clearIconCooldown(); return end
+	if start == cooldownStart and duration == cooldownDuration and rate == cooldownRate then return end
+	iconCooldown:SetCooldown(start, duration, rate)
+	cooldownKind, cooldownID, cooldownStart, cooldownDuration, cooldownRate = kind, id, start, duration, rate
+	iconCooldown:Show()
+end
+
 local function ensureIconOverlay()
 	if not db.icon then
 		iconHideReason = 'disabled'
@@ -1567,7 +1624,18 @@ local function ensureIconOverlay()
 		end
 		iconOverlay:SetScript('OnEnter', showIconTooltip)
 		iconOverlay:SetScript('OnLeave', hideIconTooltip)
-		iconOverlay:SetScript('OnHide', hideIconTooltip)
+		-- Native swipe only: preserve the icon size, label and click-through hover.
+		iconCooldown = CreateFrame('Cooldown', nil, iconOverlay, 'CooldownFrameTemplate')
+		iconCooldown:SetAllPoints(iconOverlay)
+		iconCooldown:EnableMouse(false)
+		iconCooldown:SetDrawEdge(false)
+		iconCooldown:SetHideCountdownNumbers(true)
+		iconCooldown:SetScript('OnCooldownDone', function(self) self:Hide() end)
+		iconCooldown:Hide()
+		iconOverlay:SetScript('OnHide', function(self)
+			clearIconCooldown()
+			hideIconTooltip(self)
+		end)
 	end
 	if iconAnchor ~= slot then
 		hideIconTooltip(iconOverlay)
@@ -1582,20 +1650,28 @@ end
 -- insecure frame anchored to a secure ConsolePort slot, so we do not re-anchor
 -- in combat. Icons therefore update after combat ends.
 local function refreshIcon()
-	if inCombat() then pending = true; return false end
+	if not db.icon then clearIconCooldown() end
+	if inCombat() then
+		-- Native extra action can change independently of our deferred icon.
+		if iconSource == 'extra' then iconCooldownActionID = nil; clearIconCooldown() end
+		pending = true
+		return false
+	end
 	-- The bar can create or release layout widgets without a Blizzard event.
 	-- Poll only the two Retail candidates; do a full refresh on anchor changes.
 	if db.icon then
 		local timer = rawget(_G, 'C_Timer')
 		if not iconAnchorTicker and timer and timer.NewTicker then
 			iconAnchorTicker = timer.NewTicker(0.5, function()
-				if inCombat() then return end
+				if inCombat() then refreshIconCooldown(); return end
 				local _, slot = slotFromRetailConsolePort()
 				if slot ~= nil then
-					if slot ~= iconAnchor then refreshIcon() end
+					if slot ~= iconAnchor then refreshIcon(); return end
 				elseif db.bindParent ~= 'ALT-PAD4' and isRetailConsolePortY(iconSlotName) then
 					refreshIcon()
+					return
 				end
+				refreshIconCooldown()
 			end)
 		end
 	elseif iconAnchorTicker then
@@ -1603,7 +1679,9 @@ local function refreshIcon()
 		iconAnchorTicker = nil
 	end
 	if not ensureIconOverlay() then
+		clearIconCooldown()
 		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
+		iconCooldownActionID = nil
 		return false
 	end
 
@@ -1642,9 +1720,13 @@ local function refreshIcon()
 		iconHideReason = not iconTexture and 'no-texture-region' or nil
 		iconSource, iconTextureID = src or 'none', tex
 		iconItemID, iconSpellID = itemID, spellID
+		iconCooldownActionID = (src == 'extra') and actionId or nil
 		if iconTexture then iconTexture:SetTexture(tex) end
 		iconOverlay:Show()
+		if iconTexture then refreshIconCooldown() else clearIconCooldown() end
 	else
+		clearIconCooldown()
+		iconCooldownActionID = nil
 		iconHideReason = 'no-texture'
 		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
 		if iconTexture then iconTexture:SetTexture(nil) end
@@ -1801,7 +1883,7 @@ local function bindingDiag()
 	elseif bindingMatch(pad4) == 'yes' then
 		hint = 'PAD4 already clicks our button; the snippet re-asserts it'
 	elseif command then
-		hint = ('secure snippet borrows %s from the %s binding via SetBindingClick')
+		hint = ('secure snippet borrows %s from the %s binding')
 			:format(tostring(keyName), tostring(command))
 	else
 		hint = 'secure snippet has no resolvable key for ' .. tostring(keyName)
@@ -1822,8 +1904,8 @@ M.BindingDiag = bindingDiag
 --
 -- State driver (ExtraQuestButton/addon.lua:120):
 --   * the default PAD4 key competes with the native extra action bar, so the
---     bar (and any pet battle) hides us -> ClearBindings() -> PAD4 goes back
---     to EXTRAACTIONBUTTON1 and the game handles the press itself;
+--     bar (and any pet battle) hides us -> releases the key to ConsolePort
+--     or to the base EXTRAACTIONBUTTON1 binding;
 --   * any other key only yields during a pet battle.
 -- `bindingStamp` is written last: it always changes, so the freshly stamped
 -- snippet runs once and (re)registers the key even when the driver's own
@@ -1836,7 +1918,15 @@ local function updateBinding()
 	local keyName, command = resolveBindingParent()
 	local snippet, driver
 	if command then
-		snippet = ATTRIBUTE_HANDLER:format(command, keyName)
+		local layers = rawget(_G, 'ConsolePortLayers')
+		local routed = layers and type(button.SetFrameRef) == 'function'
+			and type(layers.GetAttribute) == 'function'
+			and type(layers:GetAttribute('Claim')) == 'string'
+			and type(layers:GetAttribute('Release')) == 'string'
+		if routed and not button:GetAttribute('frameref-CPEQLayers') then
+			button:SetFrameRef('CPEQLayers', layers)
+		end
+		snippet = ATTRIBUTE_HANDLER:format(command, keyName, routed and 'true' or 'false')
 		if keyName == 'PAD4' then
 			driver = '[extrabar][petbattle] hide; show'
 		else
@@ -1844,7 +1934,7 @@ local function updateBinding()
 		end
 	end
 
-	if snippet == nil and lastSnippet ~= nil then
+	if snippet ~= lastSnippet and lastSnippet ~= nil then
 		-- 기존 핸들러가 살아 있을 때 보안 컨텍스트에서 소유 바인딩을 해제한다.
 		button:SetAttribute('binding-release', bindingStamp + 1)
 	end
@@ -1874,18 +1964,9 @@ end
 M.UpdateBinding = updateBinding
 
 -- 0.11.2 (P4): UPDATE_BINDINGS must not re-stamp in the SAME frame.
--- ConsolePort re-claims its own overrides one frame later --
--- Controller/Bindings.lua:141-151 defers OnEmulationChanged through the CPAPI
---   Next(...) scheduler
---   -- "Deferred a frame so override owners have reclaimed"
--- and Controller/Input.lua:329-351 installs hooksecurefunc on the
--- SetOverrideBinding family, which pulls its overrides back when somebody
--- writes first. A same-frame stamp of ours therefore loses the key contest and
--- ConsolePort wins it; stamping one frame later makes us the later writer, and
--- its hook re-asserts ours if the two still collide. `bindDeferred` is the re-entry guard: at most one
--- deferred re-stamp may be in flight, so a burst of UPDATE_BINDINGS events
--- collapses into a single stamp. In combat nothing is written anyway --
--- updateBinding() sets `pendingBind` and PLAYER_REGEN_ENABLED applies it.
+-- Coalesce binding changes and let ConsolePort finish its deferred refresh
+-- before resolving the underlying key again. In combat updateBinding only
+-- sets pendingBind; PLAYER_REGEN_ENABLED applies protected changes.
 local bindDeferred = false
 local function deferUpdateBinding()
 	if inCombat() then updateBinding(); return end
@@ -1959,7 +2040,7 @@ local function ensureButton()
 	button:SetAttribute('useOnKeyDown', false)
 	-- The button is the binding target while it is shown. Since 0.11.0 the
 	-- ATTRIBUTE_HANDLER snippet may hide it (extra action bar up / pet battle /
-	-- nothing to run) and ClearBindings() hands the key back, so "hidden" is
+	-- nothing to run) and releases the key, so "hidden" is
 	-- now a deliberate state and no longer a broken binding. When the snippet is
 	-- switched off (`/cpsmart bind off`) the button is kept shown as before.
 	-- There is no texture/anchor, so "shown" costs nothing on screen; do NOT
@@ -2701,7 +2782,15 @@ local function ensureEvents()
 	-- 0.11.3 (P7): re-assert the two approved CVars when ConsolePort (or any
 	-- other writer) changes them. Reuses this same event frame; no new frame.
 	RegisterEventSafe(events, 'CVAR_UPDATE')
+	RegisterEventSafe(events, 'BAG_UPDATE_COOLDOWN')
+	RegisterEventSafe(events, 'SPELL_UPDATE_COOLDOWN')
+	RegisterEventSafe(events, 'ACTIONBAR_UPDATE_COOLDOWN')
 	local function handleEvent(_, event, arg1)
+		if event == 'BAG_UPDATE_COOLDOWN' or event == 'SPELL_UPDATE_COOLDOWN'
+			or event == 'ACTIONBAR_UPDATE_COOLDOWN' then
+			refreshIconCooldown()
+			return
+		end
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
 			if db.xhair == false then return end
@@ -2820,7 +2909,7 @@ ensureEvents()
 
 M.PRE = PRE
 -- 0.11.0 secure attribute snippet (test handle): the raw template with its
--- single %s for the resolved binding command. It is stamped into the button's
+-- resolved binding command, configured key, and Layers availability. It is stamped into the button's
 -- '_onattributechanged' attribute by updateBinding().
 M.AttributeHandler = ATTRIBUTE_HANDLER
 M.GetStateDriver = function() return lastDriver end
