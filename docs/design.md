@@ -150,6 +150,22 @@ this fallback out of combat or schedules it for after combat. The secure
 
 ## Auto candidates and command-only cycling (0.10.0)
 
+Since 0.11.8, AUTO uses the same eligible quest items as cycling, not a separate
+first-log-item scan. Retail generated API contracts (`MapDocumentation.lua`,
+`QuestLogDocumentation.lua`, `QuestInfoSharedDocumentation.lua`):
+`C_Map.GetBestMapForUnit('player')` yields a UI map ID or nil;
+`C_QuestLog.GetQuestsOnMap(uiMapID)` yields `QuestPOIMapInfo` rows. A row
+confirms locality only if its `mapID` matches and `isQuestStart == false`.
+`C_QuestLog.GetDistanceSqToQuest(questID)` yields `distanceSq, onContinent`
+or no result. Only finite, nonnegative distances with `onContinent == true`
+are ranked. Exact local POIs win first, then smaller distance; ties and
+unknowns keep discovery order. Duplicate item IDs retain the best quest
+association. Quest/zone events refresh the ranking. A manual `kind:id`
+survives reordering; losing it returns to AUTO. EQB is optional, not the
+ranking authority; its existing read-only fallback remains when no eligible
+quest item is found.
+
+
 ConsolePort's `Rings/Controller/Auto.lua` discovers usable things from the quest
 log/watch list, zone abilities and the extra action. Y should reach any of them
 without the player editing a macro, but a Y press must keep doing exactly what

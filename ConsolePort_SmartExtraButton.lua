@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.7'
+M.Version = '0.11.8'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -755,22 +755,6 @@ end
 
 local eqbLoaded = false
 
--- Scan the quest log ourself when ExtraQuestButton is absent/disabled.
--- 12.1.x splits this across two APIs (verified in game):
---   count : C_QuestLog.GetNumQuestLogEntries()   -- present
---   item  : GetQuestLogSpecialItemInfo(logIndex)  -- GLOBAL, takes a log index
--- The count API exists only under C_QuestLog and the item API exists only as the
--- global; the global GetNumQuestLogEntries was removed in 9.0.1 and the
--- complementary item form was never shipped, so neither complement is probed.
--- GetQuestLogSpecialItemInfo takes a LOG INDEX, never a questID. Follow
--- ExtraQuestButton's getValidQuestItem pattern: questID -> GetLogIndexForQuestID
--- -> GetQuestLogSpecialItemInfo(index). GetInfo may hand back questLogIndex
--- directly (preferred); otherwise convert the questID via GetLogIndexForQuestID
--- / GetQuestLogIndexForQuestID, then fall back to the iteration index. Completed
--- quests are NOT filtered out: if the API still returns an item link we use it
--- (no EQB noCompleteItems/completeItems correction here). Collect every readable
--- return first, then prefer an item link string over a bare number.
-
 -- Quest log size comes only from C_QuestLog; the 9.0.1-removed global
 -- GetNumQuestLogEntries is never read.
 local function questLogCount()
@@ -790,8 +774,9 @@ local function questSpecialItem(logIndex)
 end
 
 local function isPositiveInt(v)
+	if not readable(v) then return nil end
 	local n = tonumber(v)
-	if not (n and n > 0 and n == math.floor(n)) then return nil end
+	if not (n and n > 0 and n < math.huge and n == math.floor(n)) then return nil end
 	return math.floor(n)
 end
 
@@ -805,70 +790,17 @@ local function parseQuestItem(first, ...)
 	-- Native returns link, texture, charges, ... . Only an item link
 	-- or a legacy ID in the first (item) slot identifies the item.
 	local id = questItemLinkId(first)
-	if id then return id, true end
+	if id then return id end
 	for i = 1, select('#', ...) do
 		id = questItemLinkId(select(i, ...))
-		if id then return id, true end
+		if id then return id end
 	end
-	if readable(first) then return isPositiveInt(first), false end
+	return isPositiveInt(first)
 end
 
 local function itemIdFromQuestInfo(index)
 	if not index then return nil end
 	return parseQuestItem(questSpecialItem(index))
-end
-
-local function itemFromQuestLog()
-	local fallbackItem
-
-	local function validIndex(v)
-		return type(v) == 'number' and v > 0 and v == math.floor(v)
-	end
-
-	local C_QuestLog = rawget(_G, 'C_QuestLog')
-	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function' then
-		local num = questLogCount()
-		if type(num) == 'number' and num > 0 then
-			for i = 1, num do
-				local info
-				if type(C_QuestLog.GetInfo) == 'function' then
-					info = safeCall(C_QuestLog.GetInfo, i)
-					if type(info) ~= 'table' then info = nil end
-				end
-
-				-- 1. questLogIndex handed back by GetInfo (retail) wins outright.
-				local logIndex = info and info.questLogIndex
-				if not validIndex(logIndex) then
-					-- 2. Resolve questID, then convert it to a log index.
-					local questID = info and info.questID
-					if not validIndex(questID) then
-						if type(C_QuestLog.GetQuestIDForLogIndex) == 'function' then
-							questID = safeCall(C_QuestLog.GetQuestIDForLogIndex, i)
-						end
-						if not validIndex(questID) and type(C_QuestLog.GetQuestIDForQuestLogIndex) == 'function' then
-							questID = safeCall(C_QuestLog.GetQuestIDForQuestLogIndex, i)
-						end
-					end
-					if validIndex(questID) then
-						if type(C_QuestLog.GetLogIndexForQuestID) == 'function' then
-							logIndex = safeCall(C_QuestLog.GetLogIndexForQuestID, questID)
-						end
-						if not validIndex(logIndex) and type(C_QuestLog.GetQuestLogIndexForQuestID) == 'function' then
-							logIndex = safeCall(C_QuestLog.GetQuestLogIndexForQuestID, questID)
-						end
-					end
-				end
-				if not validIndex(logIndex) then logIndex = i end
-
-				-- Index-based call (completed quests included when itemLink exists).
-				local id, linked = itemIdFromQuestInfo(logIndex)
-				if linked then return tostring(id) end
-				fallbackItem = fallbackItem or id
-			end
-		end
-	end
-
-	return fallbackItem and tostring(fallbackItem)
 end
 
 -- 표시 여부와 실제 추가 액션 유무는 별개다. 키 양도는 [extrabar]가 맡는다.
@@ -925,7 +857,7 @@ local function addCandidate(list, seen, kind, id, meta)
 	list[#list + 1] = { kind = kind, id = n, key = key, meta = meta or {} }
 end
 
--- questID -> log index (same conversion the legacy item scan uses).
+-- questID -> log index for the global GetQuestLogSpecialItemInfo.
 local function questLogIndex(questID, fallback)
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
 	if not C_QuestLog then return fallback end
@@ -958,32 +890,92 @@ local function indexedCandidate()
 	return db.candidates[isPositiveInt(db.candidateIndex) or 1]
 end
 
+-- Exact-map objective POIs are positive evidence only; a missing row says
+-- nothing about locality. The Retail distance API reports distance squared
+-- and a separate onContinent flag, not a usable distance in every case.
+local function localQuestIDs(questLog)
+	local map = rawget(_G, 'C_Map')
+	local ids = {}
+	if not (map and type(map.GetBestMapForUnit) == 'function'
+		and questLog and type(questLog.GetQuestsOnMap) == 'function') then return ids end
+	local ok, mapID = pcall(map.GetBestMapForUnit, 'player')
+	if not (ok and readable(mapID) and type(mapID) == 'number'
+		and mapID > 0 and mapID < math.huge and mapID == math.floor(mapID)) then return ids end
+	local gotRows, rows = pcall(questLog.GetQuestsOnMap, mapID)
+	if not (gotRows and readable(rows) and type(rows) == 'table') then return ids end
+	for _, row in ipairs(rows) do
+		if readable(row) and type(row) == 'table' and readable(row.mapID) and row.mapID == mapID
+			and readable(row.isQuestStart) and row.isQuestStart == false and readable(row.questID)
+			and type(row.questID) == 'number' and row.questID > 0 and row.questID < math.huge
+			and row.questID == math.floor(row.questID) then
+			ids[row.questID] = true
+		end
+	end
+	return ids
+end
+
+local function questDistanceSq(questLog, questID)
+	if not questID or type(questLog.GetDistanceSqToQuest) ~= 'function' then return nil end
+	local ok, distance, onContinent = pcall(questLog.GetDistanceSqToQuest, questID)
+	if ok and readable(onContinent) and onContinent == true and readable(distance)
+		and type(distance) == 'number' and distance >= 0 and distance < math.huge then
+		return distance
+	end
+end
+
+local function rankBefore(a, b)
+	if a.localPOI ~= b.localPOI then return a.localPOI end
+	if a.distance ~= b.distance then return (a.distance or math.huge) < (b.distance or math.huge) end
+	return a.order < b.order
+end
+
 local function collectCandidates()
-	local previous = indexedCandidate()
+	local previous = candidateActive and indexedCandidate()
 	local previousKey = previous and (previous.kind .. ':' .. previous.id)
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	local ranks, distances = {}, {}
+	local localIDs
+	local function addQuestItem(itemID, questID, source)
+		if not itemID or not usableItem(itemID) then return end
+		localIDs = localIDs or localQuestIDs(C_QuestLog)
+		if questID and distances[questID] == nil then
+			distances[questID] = questDistanceSq(C_QuestLog, questID) or false
+		end
+		local key = 'item:' .. itemID
+		local prior = ranks[key]
+		local rank = { localPOI = localIDs[questID] == true, distance = distances[questID] or nil,
+			order = prior and prior.order or #list + 1 }
+		local meta = { questID = questID, source = source }
+		if not prior then
+			addCandidate(list, seen, 'item', itemID, meta)
+			ranks[key] = rank
+		elseif rankBefore(rank, prior) then
+			list[prior.order].meta = meta
+			ranks[key] = rank
+		end
+	end
 
 	-- 1. Full quest log: count from C_QuestLog, item from the GLOBAL
 	-- GetQuestLogSpecialItemInfo(logIndex). GetInfo may hand back questLogIndex.
 	if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == 'function' then
-		local num = isPositiveInt(safeCall(C_QuestLog.GetNumQuestLogEntries))
+		local num = questLogCount()
 		if num then
 			for i = 1, num do
 				local info = safeCall(C_QuestLog.GetInfo, i)
-				if type(info) ~= 'table' then info = nil end
+				if not readable(info) or type(info) ~= 'table' then info = nil end
 				local questID = info and isPositiveInt(info.questID)
 				if not questID and type(C_QuestLog.GetQuestIDForLogIndex) == 'function' then
 					questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForLogIndex, i))
 				end
-				-- GetInfo.questLogIndex wins outright (same as itemFromQuestLog).
+				if not questID and type(C_QuestLog.GetQuestIDForQuestLogIndex) == 'function' then
+					questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForQuestLogIndex, i))
+				end
+				-- GetInfo.questLogIndex wins outright.
 				local index = info and isPositiveInt(info.questLogIndex)
 				if questID and not index then index = questLogIndex(questID, i) end
 				local itemID = itemIdFromQuestInfo(index or i)
-				if itemID and usableItem(itemID) then
-					addCandidate(list, seen, 'item', itemID,
-						{ questID = questID, source = 'questlog' })
-				end
+				addQuestItem(itemID, questID, 'questlog')
 			end
 		end
 	end
@@ -997,10 +989,7 @@ local function collectCandidates()
 				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForQuestWatchIndex, i))
 				if questID then
 					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil))
-					if itemID and usableItem(itemID) then
-						addCandidate(list, seen, 'item', itemID,
-							{ questID = questID, source = 'watch' })
-					end
+					addQuestItem(itemID, questID, 'watch')
 				end
 			end
 		end
@@ -1018,14 +1007,13 @@ local function collectCandidates()
 				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForWorldQuestWatchIndex, i))
 				if questID then
 					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil))
-					if itemID and usableItem(itemID) then
-						addCandidate(list, seen, 'item', itemID,
-							{ questID = questID, source = 'worldwatch' })
-					end
+					addQuestItem(itemID, questID, 'worldwatch')
 				end
 			end
 		end
 	end
+
+	table.sort(list, function(a, b) return rankBefore(ranks[a.key], ranks[b.key]) end)
 
 	-- 3. Zone abilities NOT already present as action-bar buttons.
 	local questCount = #list
@@ -1063,9 +1051,10 @@ local function collectCandidates()
 	for i, c in ipairs(list) do
 		if c.key == previousKey then
 			db.candidateIndex = i
-			break
+			return list
 		end
 	end
+	candidateActive = false -- the explicit key disappeared; resume AUTO, do not pin a replacement
 	return list
 end
 
@@ -1227,7 +1216,7 @@ local function applyFallbackState()
 	end
 end
 
--- Resolve the quest item read-only: our own quest-log scan first, then
+-- Resolve the highest-ranked eligible quest candidate, then
 -- ExtraQuestButton's 'item' attribute only when that addon is loaded. OUT OF
 -- COMBAT only. Never writes a setting or another addon's state.
 local function refreshItemMacro()
@@ -1244,10 +1233,10 @@ local function refreshItemMacro()
 	if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 
 	local resolved, source
-	local id = itemFromQuestLog()
-	if id then
-		resolved = 'item:' .. id
-		source = 'questlog'
+	local best = db.candidates[1]
+	if best and best.kind == 'item' then
+		resolved = best.key
+		source = best.meta.source
 	end
 	if not resolved and eqbLoaded then
 		local eqb = rawget(_G, 'ExtraQuestButton')
@@ -1259,6 +1248,7 @@ local function refreshItemMacro()
 			end
 		end
 	end
+	if resolved ~= currentItem and db.mode == 'item' then button:SetAttribute('step', 1) end
 	currentItem = resolved
 	currentSource = resolved and source or 'fallback'
 	applyFallbackState()
@@ -1684,7 +1674,7 @@ end
 -- Re-read the read-only sources; a selected candidate is re-stamped only out of
 -- combat (otherwise `pending` defers the change to PLAYER_REGEN_ENABLED).
 local function applyRefreshedCandidate(previous)
-	if not candidateActive then return end
+	if not candidateActive and not previous then return end
 	local c = selectedCandidate()
 	if not c then candidateActive = false end
 	if inCombat() then pending = true
@@ -1711,14 +1701,15 @@ end
 -- db.mode stays exactly as the player set it. The next out-of-combat moment
 -- stamps the new candidate immediately; combat defers via `pending`.
 local function nextCandidate()
+	local previous = selectedCandidate()
 	local list = collectCandidates()
 	local n = #list
 	if n == 0 then
-		applyRefreshedCandidate()
+		applyRefreshedCandidate(previous)
 		say('CPEQ: no candidates detected')
 		return nil
 	end
-	local index = isPositiveInt(db.candidateIndex) or 0
+	local index = previous and not candidateActive and 0 or (isPositiveInt(db.candidateIndex) or 0)
 	index = (index % n) + 1
 	db.candidateIndex = index
 	candidateActive = true
@@ -2603,14 +2594,11 @@ local function initOnce()
 	if initialized then return end
 	initialized = true
 	adoptSaved()
+	collectCandidates()
 	ensureButton()
 	applyTargetingCVars()
 	-- Global helper macros (create only when absent; no bindings are written).
 	ensureMacros()
-	-- Populate the auto candidate list (read-only, our CPEQDB only).
-	-- candidateActive stays false until the player runs /cpsmart next, so the
-	-- legacy item/spell/action behavior is unchanged for existing installs.
-	collectCandidates()
 	-- Crosshair: share ConsolePort_SoftTip's frame when it is already loaded,
 	-- otherwise build and own our own (previous behavior). A SoftTip that loads
 	-- later is picked up by the ADDON_LOADED handler below.
@@ -2677,6 +2665,8 @@ local function ensureEvents()
 	RegisterEventSafe(events, 'QUEST_TURNED_IN')
 	RegisterEventSafe(events, 'ADDON_LOADED')
 	RegisterEventSafe(events, 'ZONE_CHANGED')
+	RegisterEventSafe(events, 'ZONE_CHANGED_INDOORS')
+	RegisterEventSafe(events, 'ZONE_CHANGED_NEW_AREA')
 	RegisterEventSafe(events, 'PLAYER_REGEN_ENABLED')
 	RegisterEventSafe(events, 'ACTIONBAR_UPDATE_STATE')
 	RegisterEventSafe(events, 'SPELLS_CHANGED')
@@ -2740,8 +2730,11 @@ local function ensureEvents()
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
 			or event == 'PLAYER_ENTERING_WORLD' or event == 'ACTIONBAR_SLOT_CHANGED'
 			or event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'UPDATE_BINDINGS' then
-			refreshCandidates()
-			if event == 'UPDATE_EXTRA_ACTIONBAR' and not candidateActive then
+			local previousBest = db.candidates[1]
+			local applied = refreshCandidates()
+			local best = db.candidates[1]
+			if not applied and (event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'PLAYER_ENTERING_WORLD'
+				or (previousBest and previousBest.key) ~= (best and best.key)) then
 				if inCombat() then pending = true
 				else stampCurrent() end
 			end
@@ -2787,7 +2780,9 @@ local function ensureEvents()
 		end
 		-- Quest / bag / watch changes: re-read read-only candidate sources and
 		-- the quest item out of combat only. No binding or setting is touched.
-		if not refreshCandidates() then refreshItemMacro() end
+		if not refreshCandidates() then
+			if inCombat() then pending = true else stampCurrent() end
+		end
 		refreshIcon()
 	end
 

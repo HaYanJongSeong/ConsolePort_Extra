@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.7** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.8** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -165,7 +165,7 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때
 
 `kind:id`로 중복 제거하고 **최대 8개**다. `C_Item.IsUsableItem`은 pcall로 확인한다. API가 없거나 예외면 "알 수 없음"으로 유지하고 명시적 `false`만 제외한다.
 
-`/cpsmart next`(별칭 `cycle`)는 저장된 `candidateIndex`만 `1 → … → 1`로 바꾸고 즉시 스탬프한다. **`db.mode`는 바꾸지 않는다.** 버튼의 보호 `mode` 속성만 후보 종류에 맞춰 PRE가 `/cast` 또는 `/use` 매크로를 고르게 한다. 주문/아이템 후보는 체이닝 없는 일반 `/cast`·`/use` 매크로, 기타행동 후보는 기존 `type='action'` 경로(`debugClicks` 유지)를 쓴다.
+`/cpsmart next`(별칭 `cycle`)는 정렬된 후보를 순환해 즉시 적용한다. 후보가 사라지면 다른 후보를 고정하지 않고 AUTO로 돌아간다. **`db.mode`는 바꾸지 않는다.** 버튼의 보호 `mode` 속성만 후보 종류에 맞춰 PRE가 `/cast` 또는 `/use` 매크로를 고르게 한다. 주문/아이템 후보는 체이닝 없는 일반 `/cast`·`/use` 매크로, 기타행동 후보는 기존 `type='action'` 경로(`debugClicks` 유지)를 쓴다.
 
 **Y를 누를 때마다 후보가 넘어가지 않는다.** 순환은 명령으로만 한다. 전투 중 명령은 인덱스만 저장하고 `pending`을 세운 뒤 `PLAYER_REGEN_ENABLED`에 반영한다. PRE의 `cycleN` 속성 전환 확장은 보호 속성 쓰기 자체가 전투 중 금지되어 실익이 없으므로 적용하지 않았다(보류 패턴으로 같은 안전성을 확보한다).
 
@@ -185,7 +185,7 @@ PRE 실행마다 `debugClicks`를 1 증가시킨다(동작에 영향 없음). �
 
 ## 아이템 해석 우선순위 (전투 밖에서만)
 
-1. 퀘스트 로그를 **읽기 전용**으로 직접 훑는다(`C_QuestLog.GetQuestLogSpecialItemInfo` 등). ExtraQuestButton이 없어도 이 경로만으로 동작한다. **0.9.2: ExtraQuestButton의 `questID→logIndex` 변환 방식을 채택했다.** 이 API는 questID가 아니라 **로그 인덱스**를 받으므로, `C_QuestLog.GetInfo(i)`가 주는 `questLogIndex`를 우선 쓰고 없으면 `C_QuestLog.GetLogIndexForQuestID(questID)`(폴백 `GetQuestLogIndexForQuestID`)로 인덱스를 얻어 호출한다. 전역 `GetQuestLogSpecialItemInfo(i)` 폴백은 인덱스 호출을 유지한다. EQB의 완료 보정(`noCompleteItems`/`completeItems`)은 복사하지 않으며, 완료 퀘스트라도 itemLink가 있으면 그대로 사용한다.
+1. **AUTO 퀘스트 아이템:** 퀘스트 로그·감시·월드퀘스트 감시에서 찾은 사용 가능한 후보를 공유한다. 현재 지도(`C_Map.GetBestMapForUnit('player')`)에 일치하는 시작점이 아닌 퀘스트 POI를 먼저, 같은 대륙에서 얻은 유한한 제곱거리가 짧은 순으로 고른다. 정보가 없거나 같으면 발견 순서를 유지한다. 후보가 사라지기 전까지 직접 순환해 고른 `kind:id`가 우선한다. 지도/퀘스트 변경 시 갱신하며 프레임마다 검색하지 않는다.
 2. `ExtraQuestButton`이 **로드된 경우에만** 그 `item` 속성을 읽는다(`C_AddOns.IsAddOnLoaded` 확인).
 3. 그래도 없으면 item 매크로를 찍지 않고(action 폴백으로 전환; `extra=off`면 none). 11.0.2 `/click` 체이닝 금지로 `ExtraQuestButton`/`ExtraActionButton1`을 매크로에서 클릭하지 않는다.
 4. 로드되지 않은 애드온을 가리키는 `/click` 줄은 어느 경우에도 매크로에 넣지 않는다.

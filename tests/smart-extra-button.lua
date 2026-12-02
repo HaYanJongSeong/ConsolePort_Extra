@@ -51,7 +51,7 @@ local GLOBALS_TO_CLEAR = {
 	'hooksecurefunc', 'C_Timer', 'GetBindingAction', 'GetBindingKey', 'GetTime',
 	-- 0.11.0 secure state driver (ExtraQuestButton pattern).
 	'RegisterStateDriver', 'UnregisterStateDriver',
-	'C_QuestLog', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
+	'C_QuestLog', 'C_Map', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
 	-- 0.10.0 auto-candidate read-only host APIs.
 	'C_ZoneAbility', 'C_ActionBar',
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
@@ -1167,6 +1167,64 @@ do
 	G.SlashCmdList.CPSMART('status')
 	check((T.prints[#T.prints] or ''):find('item=item:556677', 1, true) ~= nil,
 		'P: status exposes resolved currentItem')
+end
+
+-- P-auto: discovery order is only a fallback; zone/quest events re-rank AUTO.
+do
+	local T, M = loadMod({ noEqb = true, questModern = {
+		ids = { 1001, 1002, 1003, 1004 },
+		items = { [1001] = 'item:101', [1002] = 'item:102',
+			[1003] = 'item:103', [1004] = 'item:104' },
+	} })
+	local attrs = T.button.attrs
+	local function auto(id) return attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:' .. id) end
+	check(auto(101), 'P-auto: missing APIs keep discovery-order fallback')
+	local mapID, distances = 77, { [1001] = 10000, [1002] = 20, [1003] = 200, [1004] = 1 }
+	G.C_Map = { GetBestMapForUnit = function(unit) if unit == 'player' then return mapID end end }
+	G.C_QuestLog.GetQuestsOnMap = function(map)
+		if map == 77 then return { { questID = 1003, mapID = 77, isQuestStart = false },
+			{ questID = 1004, mapID = 78, isQuestStart = false },
+			{ questID = 1001, mapID = 77, isQuestStart = true } } end
+	end
+	G.C_QuestLog.GetDistanceSqToQuest = function(id) return distances[id], id ~= 1004 end
+	T.fireEvent('ZONE_CHANGED_NEW_AREA')
+	check(auto(103), 'P-auto: confirmed local quest beats the first and nearer nonlocal items')
+	mapID = 78
+	T.fireEvent('ZONE_CHANGED_INDOORS')
+	check(auto(102), 'P-auto: valid nearer distance wins without local POIs; off-continent ignored')
+	check(M.GetCandidates()[4].key == 'item:104', 'P-auto: unknown candidate remains selectable')
+	M.NextCandidate()
+	local manual = M.GetCandidate().key
+	check(manual == 'item:103', 'P-auto: explicit cycling selects the next ranked item')
+	mapID = 77
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(M.GetCandidate().key == manual and M.GetCandidateIndex() == 1
+		and attrs.macroItem1 == useSoft('item:103'), 'P-auto: explicit kind:id survives re-ranking')
+	G.GetQuestLogSpecialItemInfo = function(i) if i ~= 3 then return 'item:' .. (100 + i) end end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(not M.IsCandidateActive() and auto(102), 'P-auto: removed selection returns to AUTO')
+	distances[1001], distances[1002] = math.huge, -1
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(auto(101) and M.GetCandidates()[2].key == 'item:102'
+		and M.GetCandidates()[3].key == 'item:104',
+		'P-auto: rejected distances fall back without dropping items')
+end
+
+do
+	local T, M = loadMod({ noEqb = true, questModern = {
+		ids = { 1001, 1002, 1003 },
+		items = { [1001] = 'item:101', [1002] = 'item:102', [1003] = 'item:101' },
+	} })
+	G.C_QuestLog.GetDistanceSqToQuest = function(id)
+		if id == 1001 then return 10000, true end
+		if id == 1002 then return 9, true end
+		return 0, true
+	end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	local first = M.GetCandidates()[1]
+	check(first.key == 'item:101' and first.meta.questID == 1003
+		and T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:101'),
+		'P-auto: deduped item retains its best quest association, including zero distance')
 end
 
 -- P2: 0.9.2 questID -> logIndex conversion (ExtraQuestButton pattern) -------
@@ -2914,7 +2972,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.7', 'AC: version is 0.11.7')
+	check(M.Version == '0.11.8', 'AC: version is 0.11.8')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3419,8 +3477,8 @@ do
 		'AG1: candidate is item:700700')
 	check(c ~= nil and c.meta.questID == 700 and c.meta.source == 'watch',
 		'AG1: candidate meta carries questID / watch source')
-	check(T.button.attrs.type == 'action',
-		'AG1: watch-only item does not change the legacy macro state')
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:700700')
+		and M.GetItemSource() == 'watch', 'AG1: AUTO shares the eligible watch-only candidate')
 end
 
 -- AG2: active zone abilities, excluding spells already on the action bar.
@@ -3526,8 +3584,9 @@ do
 	table.remove(entries, 2)
 	T.fireEvent('QUEST_LOG_UPDATE')
 	check(M.GetCandidateIndex() == 1 and M.GetCandidate().key == 'item:40001'
-		and b.attrs.macroItem1 == useSoft('item:40001') and b.attrs.step == 1,
-		'AG5b: removal selects the first remaining candidate and resets Y')
+		and not M.IsCandidateActive()
+		and b.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:40001') and b.attrs.step == 1,
+		'AG5b: removal restores AUTO without pinning the replacement and resets Y')
 	for i = #entries, 1, -1 do entries[i] = nil end
 	G.C_ZoneAbility.GetActiveAbilities = function() return {} end
 	T.fireEvent('QUEST_LOG_UPDATE')
@@ -3806,7 +3865,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.7', 'Y: code version is 0.11.7')
+	check(M.Version == '0.11.8', 'Y: code version is 0.11.8')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3836,14 +3895,14 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.7',
-		'AI1: file scope completed despite a rejected event (version 0.11.7)')
+	check(M ~= nil and M.Version == '0.11.8',
+		'AI1: file scope completed despite a rejected event (version 0.11.8)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
 	for _ in pairs(T.events) do registered = registered + 1 end
-	check(registered == 20,
-		'AI1: the other 20 events are registered (got ' .. tostring(registered) .. ')')
+	check(registered == 22,
+		'AI1: the other 22 events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
 		and T.events.PLAYER_SOFT_INTERACT_CHANGED == true,
 		'AI1: ADDON_LOADED, first and last events still registered')
@@ -3855,14 +3914,14 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.7',
+	check(M2 ~= nil and M2.Version == '0.11.8',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
 	local registered2 = 0
 	for _ in pairs(T2.events) do registered2 = registered2 + 1 end
-	check(registered2 == 20,
-		'AI2: the other 20 events are registered (got ' .. tostring(registered2) .. ')')
+	check(registered2 == 22,
+		'AI2: the other 22 events are registered (got ' .. tostring(registered2) .. ')')
 	check(T2.events.ADDON_LOADED == true and M2.GetButton() ~= nil,
 		'AI2: initOnce() still ran from ADDON_LOADED')
 	G.SlashCmdList.CPSMART('status')

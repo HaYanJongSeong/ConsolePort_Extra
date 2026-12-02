@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.8 - 2026-12-02
+
+- AUTO Y ranks eligible quest items by confirmed exact-map POI, then valid same-continent distance. Missing data keeps discovery order.
+- Refresh on quest and zone events. Explicit candidate selection follows `kind:id` across reordering and returns to AUTO if that candidate disappears.
+- Keep native extra-action handoff and both targeting steps unchanged.
+
 ## 0.11.7 - 2026-12-02
 
 - Anchor the Y icon and tooltip to the visible ConsolePort Crossbar or Cluster slot, including slots created late.
