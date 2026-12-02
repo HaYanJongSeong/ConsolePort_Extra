@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.11** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
+현재 버전: **0.11.12** — ConsolePort 3.3.20의 Crossbar 갱신 후에도 표시 중인 `CPEQButton`으로 Y(PAD4)를 전달한다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 

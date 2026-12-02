@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.12 - 2026-12-02
+
+- AUTO borrows PAD4 only when there is a payload; an empty extra slot is not a candidate.
+- Clear the old macro when the button loses its last payload.
+- Hide completed quest items only when the native item flag explicitly says not to show them.
+
 ## 0.11.11 - 2026-12-02
 
 - Show the current Y item, spell, or extra action cooldown on its icon. Clear it when the payload changes or timing is unavailable.

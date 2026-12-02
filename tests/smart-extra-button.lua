@@ -641,6 +641,7 @@ local function loadMod(opts)
 				}
 			end,
 		}
+		G.C_QuestLog.IsComplete = qm.isComplete
 		-- 12.1.x verified shape: the item call is a GLOBAL taking a LOG INDEX,
 		-- and C_QuestLog carries no member of that name (never stubbed here).
 		G.GetQuestLogSpecialItemInfo = function(index)
@@ -867,23 +868,79 @@ do
 	check(a.macroSpell1 == nil, 'B: no spell macro in item mode')
 end
 
--- C: no item + ExtraQuestButton absent -> direct action (no /click chaining) --
+
+-- Empty AUTO must not claim Y or advertise a phantom extra action.
+do
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true,
+		extraFrame = true, extraShown = true, extraParentShown = true,
+		hasExtraActionBar = function() return false end })
+	local b = T.button
+	check(not b:IsShown() and next(b.overrides) == nil and not M.IsUseAction(),
+		'0.11.12: empty AUTO does not borrow PAD4 with a phantom action')
+	check(b.attrs.action == nil and M.GetFallback() == 'none' and #M.GetCandidates() == 0,
+		'0.11.12: empty AUTO has no action payload or candidate')
+end
+
+-- An explicitly bound/shown button must not replay a removed quest item.
+do
+	local T = loadMod({ eqbItem = 'item:12345' })
+	G.SlashCmdList.CPSMART('bind off')
+	G.SlashCmdList.CPSMART('extra off')
+	T.button:Click()
+	check(T.button.attrs.macrotext == useSoft('item:12345'), '0.11.12: initial item executed')
+	T.eqb.attrs.item = nil
+	T.fireEvent('QUEST_LOG_UPDATE')
+	T.button:Click()
+	check(T.button:IsShown() and T.button.attrs.macrotext == nil,
+		'0.11.12: empty button never replays stale macrotext')
+end
+
+-- Native quest completion and the fourth return apply to every source.
+do
+	for _, source in ipairs({ 'questlog', 'watch', 'worldwatch' }) do
+		for _, case in ipairs({
+			{ true, false, false }, { true, true, true }, { false, false, true },
+			{ 'missing', false, true }, { 'throw', false, true },
+			{ 'secret', false, true }, { true, nil, true },
+		}) do
+			local questID = 6006
+			local qm = { ids = { questID }, count = source == 'questlog' and 1 or 0,
+				watches = source == 'watch' and { questID } or nil,
+				worldWatches = source == 'worldwatch' and { questID } or nil,
+				items = { [questID] = { '|Hitem:444444:0:0|h[Quest]|h', 123, 0, case[2] } },
+				isComplete = case[1] ~= 'missing' and function(id)
+					if id ~= questID or case[1] == 'throw' then error('unknown completion') end
+					return case[1]
+				end or nil }
+			local _, M = loadMod({ noEqb = true, questModern = qm,
+				isSecret = function(v) return v == 'secret' end })
+			local found = false
+			for _, c in ipairs(M.GetCandidates()) do
+				if c.key == 'item:444444' then found = true end
+			end
+			check(found == case[3], '0.11.12: ' .. source .. ' completion=' .. tostring(case[1])
+				.. ' showWhenComplete=' .. tostring(case[2]))
+		end
+	end
+end
+
+-- C: empty AUTO leaves no action or macro payload ----------------------------
 do
 	local T, M = loadMod({ noEqb = true })
 	local a = T.button.attrs
-	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID,
-		'C: absent EQB fallback sets type=action, action=217')
-	check(a.useAction == true and M.GetFallback() == 'extra-action(217)',
-		'C: fallback state is reported as extra-action(217)')
+	check(a.type == 'macro' and a.action == nil,
+		'C: absent EQB and extra bar leave no action')
+	check(a.useAction == false and M.GetFallback() == 'none',
+		'C: fallback state is none')
 	check(a.macroItem1 == nil and a.macroItem2 == nil and a.macrotext == nil,
-		'C: no /click macro is left in the action fallback state')
+		'C: no macro is left in the empty state')
 	check(a.hasSecondary == false,
 		'C: no secondary fallback when EQB is absent')
 
 	local T2 = loadMod({ eqbItem = '' })
-	check(T2.button.attrs.type == 'action'
-		and T2.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
-		'C: empty item with EQB loaded also uses the direct action')
+	check(T2.button.attrs.type == 'macro'
+		and T2.button.attrs.action == nil,
+		'C: empty item with EQB loaded leaves no action')
 	check(T2.button.attrs.macroItem1 == nil
 		and T2.button.attrs.macroItemSecondary == nil,
 		'C: EQB fallback no longer puts /click in macrotext')
@@ -1031,10 +1088,10 @@ do
 		'K: QUEST_LOG_UPDATE re-stamps [@cursor] macro too')
 	T.eqb.attrs.item = nil
 	T.fireEvent('ZONE_CHANGED')
-	check(T.button.attrs.type == 'action'
-		and T.button.attrs.action == EXTRA_ACTION_DEFAULT_ID
+	check(T.button.attrs.type == 'macro'
+		and T.button.attrs.action == nil
 		and T.button.attrs.macroItem1 == nil,
-		'K: ZONE_CHANGED with no item switches to the action fallback')
+		'K: ZONE_CHANGED with no item clears the payload')
 end
 
 -- L: M.SetInCombat override + test handles ----------------------------------
@@ -1301,8 +1358,8 @@ do
 	check((T3.questCalls.legacyIndexCalls or 0) >= 1,
 		'P2: legacy index function was called')
 
-	-- Completed quest is not suppressed: itemLink (plus showWhenComplete=false)
-	-- is still used; no EQB noCompleteItems/completeItems correction is copied.
+	-- GetInfo.isComplete alone is not the native IsComplete result.
+	-- Keep the item if IsComplete is unavailable.
 	local T4 = loadMod({
 		noEqb = true,
 		questModern = {
@@ -1315,7 +1372,7 @@ do
 		},
 	})
 	check(T4.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:444444'),
-		'P2: completed quest item link still used (showWhenComplete=false)')
+		'P2: no native completion API keeps the quest item')
 
 	-- Index-based path kept when no conversion API exists at all.
 	local T5 = loadMod({
@@ -1422,7 +1479,7 @@ end
 
 -- R: fallback priority with and without the ExtraQuestButton addon -----------
 do
-	local T = loadMod({ noEqb = true })
+	local T = loadMod({ noEqb = true, hasExtraActionBar = function() return true end })
 	local a = T.button.attrs
 	check(a.type == 'action' and a.action == EXTRA_ACTION_DEFAULT_ID,
 		'R: absent EQB -> direct native action')
@@ -1437,7 +1494,7 @@ do
 		and a.macrotext == nil and a.debugClicks == 2,
 		'R: click2 leaves the action state untouched too')
 
-	local T2 = loadMod({ eqbItem = '' })
+	local T2 = loadMod({ eqbItem = '', hasExtraActionBar = function() return true end })
 	check(T2.button.attrs.type == 'action'
 		and T2.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
 		'R: loaded EQB with empty item -> direct native action')
@@ -2084,7 +2141,7 @@ end
 
 -- Y4: ExtraQuestButton is optional; quest log only works without it ---------
 do
-	local T, M = loadMod({ noEqb = true })
+	local T, M = loadMod({ noEqb = true, hasExtraActionBar = function() return true end })
 	check(M.GetItemSource() == 'fallback', 'Y4: absent EQB reports fallback source')
 	check(T.button.attrs.type == 'action'
 		and T.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
@@ -2452,6 +2509,7 @@ end
 do
 	local T, M = loadMod({
 		noEqb = true, extraFrame = true, extraShown = true,
+		hasExtraActionBar = function() return true end,
 		extraTexture = 424242,
 	})
 	local slot, src, tex, slotSource = M.GetIconState()
@@ -3094,8 +3152,7 @@ do
 	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
 	check(b.attrs.type == 'macro' and b.attrs.spell == 4242 and b.overrides.PAD4 == b,
 		'AB13: event restores manual spell without waiting for another event')
-	G.SlashCmdList.CPSMART('next') -- action entry
-	G.SlashCmdList.CPSMART('next') -- wrap to the discovered spell
+	G.SlashCmdList.CPSMART('next') -- select the discovered spell
 	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
 	check(b.attrs.type == 'macro' and b.attrs.spell == 4242 and b.overrides.PAD4 == b,
 		'AB13: selected spell candidate keeps PAD4 with the empty visible native bar')
@@ -3117,7 +3174,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.11', 'AC: version is 0.11.11')
+	check(M.Version == '0.11.12', 'AC: version is 0.11.12')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3494,22 +3551,23 @@ end
 -- AF: 0.9.4 -- direct action fallback, no /click chaining -------------------
 do
 	-- id resolution: ExtraActionButton1.action (GetAttribute, then field) -> CPAPI -> 217
-	local T = loadMod({ noEqb = true, extraFrame = true, extraActionAttr = 42 })
+	local T = loadMod({ noEqb = true, extraFrame = true, extraActionAttr = 42, hasExtraActionBar = function() return true end })
 	check(T.button.attrs.type == 'action' and T.button.attrs.action == 42,
 		'AF: id read read-only from ExtraActionButton1.action attribute')
 	check(T.M.GetActionId() == 42 and T.M.GetFallback() == 'extra-action(42)',
 		'AF: diagnostics reflect the resolved id')
 
-	local T2 = loadMod({ noEqb = true, extraFrame = true, extraActionField = 63 })
+	local T2 = loadMod({ noEqb = true, extraFrame = true, extraActionField = 63, hasExtraActionBar = function() return true end })
 	check(T2.button.attrs.action == 63,
 		'AF: id read from the ExtraActionButton1.action field')
 
-	local T3 = loadMod({ noEqb = true, cpExtraActionId = 99 })
+	local T3 = loadMod({ noEqb = true, cpExtraActionId = 99, hasExtraActionBar = function() return true end })
 	check(T3.button.attrs.action == 99,
 		'AF: id from the read-only CPAPI.ExtraActionButtonID constant')
 
 	local T4 = loadMod({ noEqb = true, extraFrame = true,
-		extraActionAttr = 'secret', extraActionField = -1, cpExtraActionId = 0 })
+		extraActionAttr = 'secret', extraActionField = -1, cpExtraActionId = 0,
+		hasExtraActionBar = function() return true end })
 	check(T4.button.attrs.action == 217, 'AF: invalid ids fall back to 217')
 	check(type(T4.M.ResolveExtraActionId()) == 'number',
 		'AF: id resolver always returns a number')
@@ -3528,7 +3586,7 @@ do
 		'AF: read-only debugClicks handle matches the attribute')
 
 	-- Protected writes are deferred in combat and applied on regen.
-	local T5, M5 = loadMod({ noEqb = true, combat = true })
+	local T5, M5 = loadMod({ noEqb = true, combat = true, hasExtraActionBar = function() return true end })
 	check(M5.GetButton() == nil and M5.IsPending(),
 		'AF: no protected button is written in combat')
 	T5.combat = false
@@ -3644,13 +3702,13 @@ do
 		'AG2: zone spell not on the action bar becomes a candidate')
 	check(hasCandidate(M, 'spell:67890') == nil,
 		'AG2: zone spell already on the action bar is excluded')
-	check(#M.GetCandidates() == 2, 'AG2: spell + extra action candidate only')
+	check(#M.GetCandidates() == 1, 'AG2: only the spell has a payload')
 end
 
 -- AG3: extra action candidate follows db.extra policy (auto/on/off).
 do
 	local T1, M1 = loadMod({ noEqb = true, extraFrame = true,
-		extraActionAttr = 42 })
+		extraActionAttr = 42, hasExtraActionBar = function() return true end })
 	check(hasCandidate(M1, 'action:42') ~= nil,
 		'AG3: auto policy adds the resolved extra action')
 	G.SlashCmdList.CPSMART('extra off')
@@ -3859,7 +3917,8 @@ end
 -- AG10: action candidate keeps the existing useAction / debugClicks path.
 do
 	local T, M = loadMod({ noEqb = true, extraFrame = true,
-		extraActionAttr = 42, dbSeed = { mode = 'item' } })
+		extraActionAttr = 42, dbSeed = { mode = 'item' },
+		hasExtraActionBar = function() return true end })
 	G.SlashCmdList.CPSMART('next')
 	check(T.button.attrs.type == 'action' and T.button.attrs.action == 42,
 		'AG10: action candidate uses protected type=action')
@@ -4010,7 +4069,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.11', 'Y: code version is 0.11.11')
+	check(M.Version == '0.11.12', 'Y: code version is 0.11.12')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4040,8 +4099,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.11',
-		'AI1: file scope completed despite a rejected event (version 0.11.11)')
+	check(M ~= nil and M.Version == '0.11.12',
+		'AI1: file scope completed despite a rejected event (version 0.11.12)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4059,7 +4118,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.11',
+	check(M2 ~= nil and M2.Version == '0.11.12',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4207,7 +4266,8 @@ end
 -- AL: Live icon diagnostics describe observations, not guesses.
 do
 	local T, M = loadMod({ noEqb = true, extraFrame = true, extraShown = true,
-		extraTexture = 424242, pad4Action = 'EXTRAACTIONBUTTON1' })
+		extraTexture = 424242, pad4Action = 'EXTRAACTIONBUTTON1',
+		hasExtraActionBar = function() return true end })
 	local get = M.GetIconSnapshot
 	check(type(get) == 'function', 'AL: public icon snapshot exists')
 	if get then

@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.11**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.12**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -135,8 +135,8 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   `/script print(CPEQButton:GetAttribute("debugClicks"))` and in
   status/Diag. It must never affect behaviour.
 - Item mode resolves: own quest log scan, then `ExtraQuestButton`'s `item`
-  attribute only when that addon is loaded. With no item/spell the button uses
-  the direct action fallback (`extra=off` -> `fallback=none`). The third-party
+  attribute only when that addon is loaded. When AUTO has no item, spell, or active extra
+  action, it clears the macro and leaves Y unclaimed (`fallback=none`). The third-party
   addon is optional; no `/click ExtraQuestButton` / `/click ExtraActionButton1`
   is ever stamped.
 - **0.9.3:** global macros whose body is EXACTLY a pre-`#showtooltip` legacy

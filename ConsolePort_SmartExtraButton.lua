@@ -40,7 +40,7 @@
 --   Protected attributes are written OUT OF COMBAT only; in combat we defer
 --   via `pending` and apply on PLAYER_REGEN_ENABLED. PRE never touches
 --   type/action/macrotext in the action fallback state.
---   db.extra: 'auto' (default -- extra bar up, or no item/spell cast, wins),
+--   db.extra: 'auto' (default -- active native extra action wins),
 --   'on' (always the action), 'off' (no action branch; item/spell only).
 --   PRE also increments a READ-ONLY `debugClicks` counter on every click, so
 --   /script print(CPEQButton:GetAttribute('debugClicks')) proves in-game that
@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.11'
+M.Version = '0.11.12'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -789,9 +789,17 @@ local function parseQuestItem(first, ...)
 	return isPositiveInt(first)
 end
 
-local function itemIdFromQuestInfo(index)
+local function itemIdFromQuestInfo(index, questID, questLog)
 	if not index then return nil end
-	return parseQuestItem(questSpecialItem(index))
+	local link, texture, charges, showWhenComplete, r5, r6 = questSpecialItem(index)
+	local id = parseQuestItem(link, texture, charges, showWhenComplete, r5, r6)
+	-- Unknown completion or visibility is not evidence that the item should disappear.
+	if id and questID and readable(showWhenComplete) and showWhenComplete == false
+		and type(questLog.IsComplete) == 'function' then
+		local ok, complete = pcall(questLog.IsComplete, questID)
+		if ok and readable(complete) and complete == true then return nil end
+	end
+	return id
 end
 
 -- 표시 여부와 실제 추가 액션 유무는 별개다. 키 양도는 [extrabar]가 맡는다.
@@ -965,7 +973,7 @@ local function collectCandidates()
 				-- GetInfo.questLogIndex wins outright.
 				local index = info and isPositiveInt(info.questLogIndex)
 				if questID and not index then index = questLogIndex(questID, i) end
-				local itemID = itemIdFromQuestInfo(index or i)
+				local itemID = itemIdFromQuestInfo(index or i, questID, C_QuestLog)
 				addQuestItem(itemID, questID, 'questlog')
 			end
 		end
@@ -979,7 +987,7 @@ local function collectCandidates()
 			for i = 1, num do
 				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForQuestWatchIndex, i))
 				if questID then
-					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil))
+					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil), questID, C_QuestLog)
 					addQuestItem(itemID, questID, 'watch')
 				end
 			end
@@ -997,7 +1005,7 @@ local function collectCandidates()
 			for i = 1, num do
 				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForWorldQuestWatchIndex, i))
 				if questID then
-					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil))
+					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil), questID, C_QuestLog)
 					addQuestItem(itemID, questID, 'worldwatch')
 				end
 			end
@@ -1033,7 +1041,8 @@ local function collectCandidates()
 	end
 
 	-- 4. Native extra action, following the db.extra policy ('off' = no action).
-	if db.extra ~= 'off' and #list - questCount < MAX_NONQUEST_CANDIDATES then
+	if #list - questCount < MAX_NONQUEST_CANDIDATES
+		and (db.extra == 'on' or (db.extra == 'auto' and hasNativeExtraAction())) then
 		addCandidate(list, seen, 'action', resolveExtraActionId(), { source = 'extra' })
 	end
 
@@ -1156,7 +1165,7 @@ end
 --   * macro state: type='macro' with the item/spell step macros; PRE stamps
 --     macrotext. PRE never overwrites the action state.
 -- db.extra: 'on' always action; 'off' never action; 'auto' action when the
--- native extra action is present or there is no item/spell cast, otherwise the macro.
+-- native extra action is present, otherwise the item/spell macro or no payload.
 -- Never writes a setting or another addon's state.
 local appliedCandidate
 local function applyFallbackState()
@@ -1173,7 +1182,7 @@ local function applyFallbackState()
 	elseif db.extra == 'on' then
 		wantAction = true
 	else
-		wantAction = hasNativeExtraAction() or not (hasItem or hasSpell)
+		wantAction = hasNativeExtraAction()
 	end
 	if wantAction then
 		-- Same protected type=action path a selected 'action' candidate uses.
@@ -1205,6 +1214,7 @@ local function applyFallbackState()
 	elseif hasItem then
 		fallback = 'item'
 	else
+		button:SetAttribute('macrotext', nil)
 		fallback = 'none'
 	end
 end
