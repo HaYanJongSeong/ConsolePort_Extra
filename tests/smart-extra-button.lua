@@ -211,6 +211,10 @@ local function loadMod(opts)
 	end
 	G.C_Timer = {
 		After = function(_, fn) T.timers[#T.timers + 1] = fn end,
+		NewTicker = function(_, fn)
+			T.iconTick = fn
+			return { Cancel = function() T.iconTick = nil end }
+		end,
 	}
 	G.GetBindingAction = function(key)
 		if opts.bindingAction ~= nil then return opts.bindingAction end
@@ -377,6 +381,7 @@ local function loadMod(opts)
 		end
 		-- Geometry / visibility stubs (crosshair placement).
 		function fr:SetPoint(...) self.points[#self.points + 1] = { ... }; self.point = self.points[#self.points] end
+		function fr:ClearAllPoints() self.points = {}; self.point = nil end
 		function fr:SetSize(w, h) self.size = { w, h } end
 		function fr:SetAlpha(a) self.alpha = a end
 		function fr:SetScale(s) self.scale = s end
@@ -392,6 +397,7 @@ local function loadMod(opts)
 		function fr:Disable() self._enabled = false end
 		function fr:IsEnabled() return self._enabled ~= false end
 		function fr:IsShown() return self._shown ~= false end
+		function fr:IsVisible() return self:IsShown() end
 		function fr:CreateFontString(layer, subtype)
 			local fs = { layer = layer, subtype = subtype, text = nil, points = {}, _shown = true }
 			function fs:SetPoint(...) self.points[#self.points + 1] = { ... } end
@@ -2313,6 +2319,52 @@ do
 	check(src == 'extra' and tex == 424242, 'Z10: extra icon follows the slot')
 end
 
+-- Z10a: Retail ConsolePort layout widgets take precedence and can arrive late.
+do
+	local group, cluster = 'ConsolePortGroupCrossbar_PAD4', 'CPB_PAD4'
+	local T, M = loadMod({
+		noEqb = true, extraFrame = true, extraShown = true, extraTexture = 424242,
+		pad4Action = 'EXTRAACTIONBUTTON1', tooltip = true,
+		iconFrames = { cluster, group },
+	})
+	local crossbar, clusterButton = G[group], G[cluster]
+	crossbar.IsVisible = function() return true end
+	clusterButton.IsVisible = function() return false end
+	M.RefreshIcon()
+	local overlay = T.iconOverlay
+	check(M.GetIconState() == group and overlay.point[2] == crossbar,
+		'Z10a: visible Crossbar Y beats hidden Cluster and native extra action')
+	G[group], G[cluster] = nil, nil
+	M.RefreshIcon()
+	check(overlay.point[2] == G.ExtraActionButton1, 'Z10a: native fallback while layout is absent')
+
+	G[cluster] = clusterButton
+	clusterButton.IsVisible = function() return true end
+	T.combat = true
+	if T.iconTick then T.iconTick() end
+	check(overlay.point[2] == G.ExtraActionButton1, 'Z10a: late Cluster cannot move the overlay in combat')
+	T.combat = false
+	if T.iconTick then T.iconTick() end
+	check(M.GetIconState() == cluster and overlay.point[2] == clusterButton and #overlay.points == 1,
+		'Z10a: late Cluster replaces native anchor on the same overlay')
+
+	G[group] = crossbar
+	local tip = G.GameTooltip
+	function tip:IsOwned(owner) return self.owner == owner end
+	tip:SetOwner(overlay, 'ANCHOR_RIGHT')
+	local hidden = tip.hidden
+	if T.iconTick then T.iconTick() end
+	check(M.GetIconState() == group and overlay.point[2] == crossbar and #overlay.points == 1,
+		'Z10a: late Crossbar replaces Cluster even when both are visible')
+	check(tip.hidden == hidden + 1, 'Z10a: reanchor dismisses the overlay-owned tooltip')
+	tip:SetOwner(clusterButton, 'ANCHOR_RIGHT')
+	crossbar.IsVisible = function() return false end
+	if T.iconTick then T.iconTick() end
+	check(M.GetIconState() == cluster and overlay.point[2] == clusterButton,
+		'Z10a: hidden Crossbar yields to visible Cluster')
+	check(tip.hidden == hidden + 1, 'Z10a: reanchor leaves another owner’s tooltip alone')
+end
+
 -- Z11: 0.11.2 P6 -- GetActionInfo scan finds the extra action on a real bar --
 do
 	local T, M = loadMod({
@@ -2862,7 +2914,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.6', 'AC: version is 0.11.6')
+	check(M.Version == '0.11.7', 'AC: version is 0.11.7')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3754,7 +3806,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.6', 'Y: code version is 0.11.6')
+	check(M.Version == '0.11.7', 'Y: code version is 0.11.7')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3784,8 +3836,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.6',
-		'AI1: file scope completed despite a rejected event (version 0.11.6)')
+	check(M ~= nil and M.Version == '0.11.7',
+		'AI1: file scope completed despite a rejected event (version 0.11.7)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -3803,7 +3855,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.6',
+	check(M2 ~= nil and M2.Version == '0.11.7',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')

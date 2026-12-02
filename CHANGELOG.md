@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.7 - 2026-12-02
+
+- Anchor the Y icon and tooltip to the visible ConsolePort Crossbar or Cluster slot, including slots created late.
+
 ## 0.11.6 - 2026-12-02
 
 - Show the active item, spell, or extra-action tooltip on Y slot hover without stealing mouse clicks where supported.

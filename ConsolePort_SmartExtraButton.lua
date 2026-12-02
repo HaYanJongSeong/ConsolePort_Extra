@@ -151,7 +151,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.6'
+M.Version = '0.11.7'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -1268,9 +1268,10 @@ end
 -- CROSSBAR Y-SLOT ICON OVERLAY                                                 --
 --------------------------------------------------------------------------------
 -- Shows what the Y (PAD4) press will actually run, anchored to the frame that
--- owns that action. Slot discovery (0.11.2, P6) walks the sources that REALLY
--- exist on this client, in order, and records which one answered:
---   1. consoleport -- Camelot (Forever) only. Controller/GamepadActions.lua
+-- owns that action. Retail ConsolePort_Bar's visible PAD4 Group (Crossbar)
+-- or unmodified Cluster button takes precedence over the sources below.
+-- The overlay only anchors to frames that actually exist:
+--   1. consoleport -- Legacy Camelot (Forever). Controller/GamepadActions.lua
 --      opens with the Camelot-only guard (CPAPI's IsCamelotVersion early
 --      return), and
 --      Model/Game/Actionbar.lua fills Gamepad = { Format =
@@ -1299,6 +1300,7 @@ end
 -- This is intended and does not duplicate the SoftTip tooltip.
 local iconOverlay, iconTexture, iconKeyText
 local iconSlotName, iconSlotSource, iconSource, iconTextureID
+local iconAnchor, iconAnchorTicker
 local iconItemID, iconSpellID
 
 -- Forward: the binding readers are defined with the binding helpers below
@@ -1382,6 +1384,23 @@ local function slotNameFromConsolePort()
 	return nil
 end
 
+-- ConsolePort_Bar 3.3.20: Group.lua uses ConsolePortGroup<group>_<key>;
+-- Cluster.lua uses CPB_<key>_<modifier>, with the empty suffix stripped.
+-- Released layout widgets remain in _G, so check ancestor visibility too.
+local RETAIL_CROSSBAR_Y, RETAIL_CLUSTER_Y = 'ConsolePortGroupCrossbar_PAD4', 'CPB_PAD4'
+
+local function isRetailConsolePortY(name)
+	return name == RETAIL_CROSSBAR_Y or name == RETAIL_CLUSTER_Y
+end
+
+local function slotFromRetailConsolePort()
+	if db.bindParent == 'ALT-PAD4' then return nil end
+	local slot = rawget(_G, RETAIL_CROSSBAR_Y)
+	if slot and slot:IsVisible() then return RETAIL_CROSSBAR_Y, slot end
+	slot = rawget(_G, RETAIL_CLUSTER_Y)
+	if slot and slot:IsVisible() then return RETAIL_CLUSTER_Y, slot end
+end
+
 -- Retail source 2: the key the player presses -> the command it runs -> frame.
 -- Our own button and the overlay itself are never anchors for themselves.
 local function slotFromPad4()
@@ -1400,9 +1419,11 @@ local function slotFromPad4()
 	if direct then actions[#actions + 1] = direct end
 	for _, action in ipairs(actions) do
 		local name = widgetForAction(action)
-		if name and name ~= BUTTON_NAME and name ~= 'CPEQIconOverlay'
-			and rawget(_G, name) then
-			return name, rawget(_G, name)
+		if name and name ~= BUTTON_NAME and name ~= 'CPEQIconOverlay' then
+			local slot = rawget(_G, name)
+			if slot and (not isRetailConsolePortY(name) or slot:IsVisible()) then
+				return name, slot
+			end
 		end
 	end
 	return nil
@@ -1432,6 +1453,8 @@ end
 
 -- Returns frame name, frame, source tag (the tag is printed as slotSource=).
 local function findIconSlot()
+	local retail, widget = slotFromRetailConsolePort()
+	if retail then return retail, widget, 'consoleport' end
 	local name = slotNameFromConsolePort()
 	if name and rawget(_G, name) then
 		return name, rawget(_G, name), 'consoleport'
@@ -1518,16 +1541,15 @@ local function ensureIconOverlay()
 		if iconOverlay then iconOverlay:Hide() end
 		return false
 	end
+	local name, slot, source = findIconSlot()
+	iconSlotName, iconSlotSource = name, source
+	if not slot then
+		if iconOverlay then iconOverlay:Hide() end
+		return false
+	end
 	if not iconOverlay then
-		local name, slot, source = findIconSlot()
-		if not slot then
-			iconSlotName, iconSlotSource = nil, nil
-			return false
-		end
-		iconSlotName, iconSlotSource = name, source
 		if not CreateFrame then return false end
 		iconOverlay = CreateFrame('Frame', 'CPEQIconOverlay', UIParent)
-		iconOverlay:SetPoint('CENTER', slot, 'CENTER')
 		iconOverlay:SetSize(32, 32)
 		if iconOverlay.SetFrameStrata then iconOverlay:SetFrameStrata('MEDIUM') end
 		-- Mouse hover (including ConsolePort's free cursor) must not steal clicks.
@@ -1551,7 +1573,12 @@ local function ensureIconOverlay()
 		iconOverlay:SetScript('OnEnter', showIconTooltip)
 		iconOverlay:SetScript('OnLeave', hideIconTooltip)
 		iconOverlay:SetScript('OnHide', hideIconTooltip)
-		iconOverlay:Show()
+	end
+	if iconAnchor ~= slot then
+		hideIconTooltip(iconOverlay)
+		iconOverlay:ClearAllPoints()
+		iconOverlay:SetPoint('CENTER', slot, 'CENTER')
+		iconAnchor = slot
 	end
 	return true
 end
@@ -1561,6 +1588,25 @@ end
 -- in combat. Icons therefore update after combat ends.
 local function refreshIcon()
 	if inCombat() then pending = true; return false end
+	-- The bar can create or release layout widgets without a Blizzard event.
+	-- Poll only the two Retail candidates; do a full refresh on anchor changes.
+	if db.icon then
+		local timer = rawget(_G, 'C_Timer')
+		if not iconAnchorTicker and timer and timer.NewTicker then
+			iconAnchorTicker = timer.NewTicker(0.5, function()
+				if inCombat() then return end
+				local _, slot = slotFromRetailConsolePort()
+				if slot ~= nil then
+					if slot ~= iconAnchor then refreshIcon() end
+				elseif db.bindParent ~= 'ALT-PAD4' and isRetailConsolePortY(iconSlotName) then
+					refreshIcon()
+				end
+			end)
+		end
+	elseif iconAnchorTicker then
+		iconAnchorTicker:Cancel()
+		iconAnchorTicker = nil
+	end
 	if not ensureIconOverlay() then
 		iconSource, iconTextureID, iconItemID, iconSpellID = 'none', nil, nil, nil
 		return false
@@ -2685,7 +2731,7 @@ local function ensureEvents()
 				eqbLoaded = true
 				refreshItemMacro()
 				refreshIcon()
-			elseif arg1 == 'ConsolePort' then
+			elseif arg1 == 'ConsolePort' or arg1 == 'ConsolePort_Bar' then
 				-- Slot frames may only exist after ConsolePort finishes loading.
 				refreshIcon()
 			end
