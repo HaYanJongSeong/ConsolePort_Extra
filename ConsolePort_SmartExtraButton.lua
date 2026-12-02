@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.14'
+M.Version = '0.11.15'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -719,7 +719,7 @@ local function readable(v)
 	return true
 end
 
--- Fixed arity: only 0/1 argument calls are needed, avoids unpack() portability.
+-- Fixed arity for the 0–2 argument client readers.
 local function safeCall(fn, a, b)
 	if type(fn) ~= 'function' then return nil end
 	local ok, r1, r2, r3, r4, r5, r6 = pcall(fn, a, b)
@@ -844,7 +844,7 @@ local function usableItem(id)
 	if not (C_Item and type(C_Item.IsUsableItem) == 'function') then return true end
 	local ok, usable = pcall(C_Item.IsUsableItem, id)
 	if not ok then return true end
-	return usable ~= false
+	return not readable(usable) or usable ~= false
 end
 
 -- Borean Tundra: this quest can require the item without a native special link.
@@ -854,6 +854,49 @@ local function ownedQuest11617Item(questLog)
 	local items = rawget(_G, 'C_Item')
 	-- Default count excludes bank and charge counts.
 	if isPositiveInt(safeCall(items and items.GetItemCount, 34772)) then return 34772 end
+end
+
+-- Retail 12.1.5: a bag quest marker alone cannot identify an active quest.
+-- Read only carried bags (including the reagent bag), not bank/account slots.
+local bagQuestItems
+local function scanBagQuestItems(questLog)
+	local list, seen = {}, {}
+	local container = rawget(_G, 'C_Container')
+	if not (container and questLog and type(questLog.IsOnQuest) == 'function'
+		and type(container.GetContainerNumSlots) == 'function'
+		and type(container.GetContainerItemID) == 'function'
+		and type(container.GetContainerItemQuestInfo) == 'function') then return list end
+	local lastBag = isPositiveInt(rawget(_G, 'NUM_TOTAL_EQUIPPED_BAG_SLOTS')) or 5
+	local active = {}
+	for bag = 0, lastBag do
+		for slot = 1, isPositiveInt(safeCall(container.GetContainerNumSlots, bag)) or 0 do
+			local itemID = isPositiveInt(safeCall(container.GetContainerItemID, bag, slot))
+			local info = itemID and safeCall(container.GetContainerItemQuestInfo, bag, slot)
+			if readable(info) and type(info) == 'table' and readable(info.isQuestItem)
+				and info.isQuestItem == true and readable(info.isActive) and info.isActive == true then
+				local questID = isPositiveInt(info.questID)
+				if questID then
+					if active[questID] == nil then
+						local onQuest = safeCall(questLog.IsOnQuest, questID)
+						local complete = safeCall(questLog.IsComplete, questID)
+						active[questID] = readable(onQuest) and onQuest == true
+							and not (readable(complete) and complete == true)
+					end
+					if active[questID] then
+						local row = seen[itemID]
+						if not row then
+							row = { itemID = itemID, questID = questID }
+							seen[itemID], list[#list + 1] = row, row
+						elseif row.questID ~= questID then
+							-- A macro uses the item ID, not an individual stack.
+							row.ambiguous = true
+						end
+					end
+				end
+			end
+		end
+	end
+	return list
 end
 
 local function addCandidate(list, seen, kind, id, meta)
@@ -931,7 +974,11 @@ local function questDistanceSq(questLog, questID)
 	end
 end
 
+-- ExtraQuestButton uses 1000 yards as its nearby cutoff. Same continent
+-- alone is not evidence of proximity; exact-map objective POIs also qualify.
+local NEARBY_QUEST_DISTANCE_SQ = 1000 * 1000
 local function rankBefore(a, b)
+	if a.autoEligible ~= b.autoEligible then return a.autoEligible end
 	if a.localPOI ~= b.localPOI then return a.localPOI end
 	if a.distance ~= b.distance then return (a.distance or math.huge) < (b.distance or math.huge) end
 	return a.order < b.order
@@ -945,7 +992,9 @@ local function collectCandidates()
 	local ranks, distances = {}, {}
 	local localIDs
 	local function addQuestItem(itemID, questID, source, ownedQuestItem)
-		if not itemID or (not ownedQuestItem and not usableItem(itemID)) then return end
+		if not itemID then return end
+		local usable = ownedQuestItem or usableItem(itemID)
+		if not usable and source ~= 'bag' then return end
 		localIDs = localIDs or localQuestIDs(C_QuestLog)
 		if questID and distances[questID] == nil then
 			distances[questID] = questDistanceSq(C_QuestLog, questID) or false
@@ -954,7 +1003,9 @@ local function collectCandidates()
 		local prior = ranks[key]
 		local rank = { localPOI = localIDs[questID] == true, distance = distances[questID] or nil,
 			order = prior and prior.order or #list + 1 }
-		local meta = { questID = questID, source = source }
+		rank.autoEligible = questID ~= nil and not not usable and (rank.localPOI
+			or (rank.distance ~= nil and rank.distance <= NEARBY_QUEST_DISTANCE_SQ))
+		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible }
 		if not prior then
 			addCandidate(list, seen, 'item', itemID, meta)
 			ranks[key] = rank
@@ -1026,6 +1077,11 @@ local function collectCandidates()
 				end
 			end
 		end
+	end
+
+	bagQuestItems = bagQuestItems or scanBagQuestItems(C_QuestLog)
+	for _, row in ipairs(bagQuestItems) do
+		if not row.ambiguous then addQuestItem(row.itemID, row.questID, 'bag') end
 	end
 
 	table.sort(list, function(a, b) return rankBefore(ranks[a.key], ranks[b.key]) end)
@@ -1235,38 +1291,24 @@ local function applyFallbackState()
 	end
 end
 
--- Resolve the highest-ranked eligible quest candidate, then
--- ExtraQuestButton's 'item' attribute only when that addon is loaded. OUT OF
--- COMBAT only. Never writes a setting or another addon's state.
+local function bestAutoItem()
+	local best = db.candidates[1]
+	if best and best.kind == 'item' and best.meta.autoEligible then return best end
+end
+
+-- AUTO borrows Y only for a discovered quest item with locality evidence.
+-- ExtraQuestButton's item attribute does not prove association or locality.
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
-	-- A selected candidate owns the secure state. Cycling never writes db.mode
-	-- or db.spell, so the legacy resolution must not overwrite its stamp here.
 	if candidateActive then
 		local c = selectedCandidate()
 		if c then stampCandidate(c); return end
 	end
-	-- ADDON_LOADED for ExtraQuestButton is authoritative; an addon that has
-	-- loaded once stays loaded, so never flip this back to false here.
 	if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
 
-	local resolved, source
-	local best = db.candidates[1]
-	if best and best.kind == 'item' then
-		resolved = best.key
-		source = best.meta.source
-	end
-	if not resolved and eqbLoaded then
-		local eqb = rawget(_G, 'ExtraQuestButton')
-		if eqb and type(eqb.GetAttribute) == 'function' then
-			local ok, attr = pcall(eqb.GetAttribute, eqb, 'item')
-			if ok and readable(attr) and type(attr) == 'string' and attr ~= '' then
-				resolved = attr
-				source = 'eqb'
-			end
-		end
-	end
+	local best = bestAutoItem()
+	local resolved, source = best and best.key, best and best.meta.source
 	if resolved ~= currentItem and db.mode == 'item' then button:SetAttribute('step', 1) end
 	currentItem = resolved
 	currentSource = resolved and source or 'fallback'
@@ -2532,12 +2574,13 @@ local function slash(msg)
 		nextCandidate()
 	elseif cmd == 'candidates' then
 		local previous = selectedCandidate()
-		local previousBest = db.candidates[1]
+		local previousBest = bestAutoItem()
 		collectCandidates()
-		local current, best = selectedCandidate(), db.candidates[1]
+		local current, best = selectedCandidate(), bestAutoItem()
 		if previous and (not current or previous.key ~= current.key) then
 			applyRefreshedCandidate(previous)
-		elseif not current and (previousBest and previousBest.key) ~= (best and best.key) then
+		elseif not current and ((previousBest and previousBest.key) ~= (best and best.key)
+				or (previousBest and previousBest.meta.source) ~= (best and best.meta.source)) then
 			if inCombat() then pending = true else stampCurrent(); refreshIcon() end
 		end
 		local n = #db.candidates
@@ -2699,6 +2742,28 @@ local function slash(msg)
 	end
 end
 
+-- Movement can cross the radius without firing a zone event. Poll only
+-- while there are associated items, and reuse the event-driven bag snapshot.
+local function startProximityTicker()
+	local timer = rawget(_G, 'C_Timer')
+	if not (timer and type(timer.NewTicker) == 'function') then return end
+	timer.NewTicker(2, function()
+		if inCombat() or candidateActive or db.mode ~= 'item' then return end
+		for _, c in ipairs(db.candidates) do
+			if c.kind ~= 'item' then break end
+			if c.meta.questID then
+				collectCandidates()
+				local best = bestAutoItem()
+				if currentItem ~= (best and best.key) or (best and currentSource ~= best.meta.source) then
+					stampCurrent()
+					refreshIcon()
+				end
+				break
+			end
+		end
+	end)
+end
+
 -- Everything that reads db runs here, ONCE, from our own ADDON_LOADED -- i.e.
 -- only after adoptSaved() has merged the SavedVariables (the client loads them
 -- after this file's scope ran). The file scope itself only registers events.
@@ -2708,6 +2773,7 @@ local function initOnce()
 	initialized = true
 	adoptSaved()
 	collectCandidates()
+	startProximityTicker()
 	ensureButton()
 	applyTargetingCVars()
 	-- Global helper macros (create only when absent; no bindings are written).
@@ -2805,7 +2871,14 @@ local function ensureEvents()
 	RegisterEventSafe(events, 'BAG_UPDATE_COOLDOWN')
 	RegisterEventSafe(events, 'SPELL_UPDATE_COOLDOWN')
 	RegisterEventSafe(events, 'ACTIONBAR_UPDATE_COOLDOWN')
+	local bagRefreshEvents = {
+		BAG_UPDATE_DELAYED = true, PLAYER_LOGIN = true, PLAYER_ENTERING_WORLD = true,
+		PLAYER_REGEN_ENABLED = true, QUEST_LOG_UPDATE = true, QUEST_ACCEPTED = true,
+		QUEST_TURNED_IN = true, QUEST_WATCH_LIST_CHANGED = true, QUEST_WATCH_UPDATE = true,
+		QUEST_DATA_LOAD_RESULT = true, UNIT_QUEST_LOG_CHANGED = true,
+	}
 	local function handleEvent(_, event, arg1)
+		if bagRefreshEvents[event] then bagQuestItems = nil end
 		if event == 'BAG_UPDATE_COOLDOWN' or event == 'SPELL_UPDATE_COOLDOWN'
 			or event == 'ACTIONBAR_UPDATE_COOLDOWN' then
 			refreshIconCooldown()
@@ -2836,12 +2909,9 @@ local function ensureEvents()
 				adoptShared()
 				if db.xhair == false then setCrosshairEnabled(false) end
 			end
-			-- ExtraQuestButton is optional. Only re-read it when it actually
-			-- loads; never Enable/Load it ourselves.
+			-- Keep optional addon presence diagnostic-only.
 			if arg1 == 'ExtraQuestButton' then
 				eqbLoaded = true
-				refreshItemMacro()
-				refreshIcon()
 			elseif arg1 == 'ConsolePort' or arg1 == 'ConsolePort_Bar' then
 				-- Slot frames may only exist after ConsolePort finishes loading.
 				refreshIcon()
@@ -2851,11 +2921,12 @@ local function ensureEvents()
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
 			or event == 'PLAYER_ENTERING_WORLD' or event == 'ACTIONBAR_SLOT_CHANGED'
 			or event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'UPDATE_BINDINGS' then
-			local previousBest = db.candidates[1]
+			local previousBest = bestAutoItem()
 			local applied = refreshCandidates()
-			local best = db.candidates[1]
+			local best = bestAutoItem()
 			if not applied and (event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'PLAYER_ENTERING_WORLD'
-				or (previousBest and previousBest.key) ~= (best and best.key)) then
+				or (previousBest and previousBest.key) ~= (best and best.key)
+				or (previousBest and previousBest.meta.source) ~= (best and best.meta.source)) then
 				if inCombat() then pending = true
 				else stampCurrent() end
 			end

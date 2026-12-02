@@ -51,7 +51,7 @@ local GLOBALS_TO_CLEAR = {
 	'hooksecurefunc', 'C_Timer', 'GetBindingAction', 'GetBindingKey', 'GetTime',
 	-- 0.11.0 secure state driver (ExtraQuestButton pattern).
 	'RegisterStateDriver', 'UnregisterStateDriver',
-	'C_QuestLog', 'C_Map', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
+	'C_QuestLog', 'C_Map', 'C_Container', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
 	-- 0.10.0 auto-candidate read-only host APIs.
 	'C_ZoneAbility', 'C_ActionBar',
 	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
@@ -211,7 +211,8 @@ local function loadMod(opts)
 	end
 	G.C_Timer = {
 		After = function(_, fn) T.timers[#T.timers + 1] = fn end,
-		NewTicker = function(_, fn)
+		NewTicker = function(interval, fn)
+			if interval == 2 then T.proximityTick = fn; return {} end
 			T.iconTick = fn
 			return { Cancel = function() T.iconTick = nil end }
 		end,
@@ -642,6 +643,9 @@ local function loadMod(opts)
 			end,
 		}
 		G.C_QuestLog.IsComplete = qm.isComplete
+		if not qm.unknownDistance then
+			G.C_QuestLog.GetDistanceSqToQuest = function(id) return indexById[id] or 1, true end
+		end
 		-- 12.1.x verified shape: the item call is a GLOBAL taking a LOG INDEX,
 		-- and C_QuestLog carries no member of that name (never stubbed here).
 		G.GetQuestLogSpecialItemInfo = function(index)
@@ -697,6 +701,8 @@ local function loadMod(opts)
 		-- 12.1.x: the count lives under C_QuestLog (the global was removed in
 		-- 9.0.1) while the item call stays the global one, keyed by log index.
 		G.C_QuestLog = {
+			GetQuestIDForLogIndex = function(index) return index + 1000 end,
+			GetDistanceSqToQuest = function(id) return id - 1000, true end,
 			GetNumQuestLogEntries = function()
 				T.questCalls.classicNum = (T.questCalls.classicNum or 0) + 1
 				return qc.count or #(qc.entries or {})
@@ -775,6 +781,18 @@ local function loadMod(opts)
 		G.ConsolePortSettings = opts.consolePortSettings
 	end
 
+	-- Binding, macro and icon tests need an actual nearby quest payload, not
+	-- the now diagnostic-only EQB attribute. Keep EQB independently stubbed.
+	if not (opts.questModern or opts.questClassic or opts.noEqb) then
+		T.questItem = opts.questItem or 'item:12345'
+		G.C_QuestLog = {
+			GetNumQuestLogEntries = function() return 1 end,
+			GetQuestIDForLogIndex = function() return 101 end,
+			GetDistanceSqToQuest = function() return 100, true end,
+		}
+		G.GetQuestLogSpecialItemInfo = function() return T.questItem end
+	end
+	if opts.setup then opts.setup(T) end
 	local chunk, err = loadchunk(opts.source or SOURCE, ADDON_FILE)
 	if not chunk then error('addon load error: ' .. tostring(err)) end
 	local M = chunk('ConsolePort_SmartExtraButton')
@@ -857,9 +875,9 @@ do
 		'A: /cpeq primary + /cpsmart + /cpsb aliases registered')
 end
 
--- B: item macros stamped from ExtraQuestButton's item attribute ----------------
+-- B: item macros stamped from a nearby native quest item ----------------
 do
-	local T = loadMod({ eqbItem = 'item:987654' , dbSeed = { anchor = 'cursor' } })
+	local T = loadMod({ questItem = 'item:987654' , dbSeed = { anchor = 'cursor' } })
 	local a = T.button.attrs
 	check(a.macroItem1 == EXTRA_AUTO .. useSoft('item:987654'),
 		'B: macroItem1 =  branch + /use item:987654')
@@ -883,12 +901,12 @@ end
 
 -- An explicitly bound/shown button must not replay a removed quest item.
 do
-	local T = loadMod({ eqbItem = 'item:12345' })
+	local T = loadMod({ questItem = 'item:12345' })
 	G.SlashCmdList.CPSMART('bind off')
 	G.SlashCmdList.CPSMART('extra off')
 	T.button:Click()
 	check(T.button.attrs.macrotext == useSoft('item:12345'), '0.11.12: initial item executed')
-	T.eqb.attrs.item = nil
+	T.questItem = nil
 	T.fireEvent('QUEST_LOG_UPDATE')
 	T.button:Click()
 	check(T.button:IsShown() and T.button.attrs.macrotext == nil,
@@ -937,7 +955,7 @@ do
 	check(a.hasSecondary == false,
 		'C: no secondary fallback when EQB is absent')
 
-	local T2 = loadMod({ eqbItem = '' })
+	local T2 = loadMod({ questItem = '' })
 	check(T2.button.attrs.type == 'macro'
 		and T2.button.attrs.action == nil,
 		'C: empty item with EQB loaded leaves no action')
@@ -973,7 +991,7 @@ end
 
 -- F: PRE click sequence in ITEM mode: 1 -> 2 -> 1 -> 2 ------------------------
 do
-	local T = loadMod({ eqbItem = 'item:111' , dbSeed = { anchor = 'cursor' } })
+	local T = loadMod({ questItem = 'item:111' , dbSeed = { anchor = 'cursor' } })
 	local b = T.button
 	b:Click()
 	check(b.attrs.macrotext == EXTRA_AUTO .. useSoft('item:111'), 'F: click1 applies macroItem1')
@@ -1013,7 +1031,7 @@ end
 
 -- H: mode switch spell -> item, and item -> spell ----------------------------
 do
-	local T, M = loadMod({ eqbItem = 'item:222' })
+	local T, M = loadMod({ questItem = 'item:222' })
 	G.SlashCmdList.CPSMART('spell 12345')
 	local b = T.button
 	b:Click()
@@ -1078,15 +1096,15 @@ end
 
 -- K: setting change events re-stamp item macros ------------------------------
 do
-	local T = loadMod({ eqbItem = 'item:AAA' , dbSeed = { anchor = 'cursor' } })
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:AAA'), 'K: initial item = item:AAA')
-	T.eqb.attrs.item = 'item:BBB'
+	local T = loadMod({ questItem = 'item:801' , dbSeed = { anchor = 'cursor' } })
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:801'), 'K: initial item = item:801')
+	T.questItem = 'item:802'
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:BBB'),
-		'K: QUEST_LOG_UPDATE re-stamps from changed ExtraQuestButton item')
-	check(T.button.attrs.macroItem2 == '/stopspelltarget\n/use [@cursor] item:BBB',
+	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:802'),
+		'K: QUEST_LOG_UPDATE re-stamps from changed native quest item')
+	check(T.button.attrs.macroItem2 == '/stopspelltarget\n/use [@cursor] item:802',
 		'K: QUEST_LOG_UPDATE re-stamps [@cursor] macro too')
-	T.eqb.attrs.item = nil
+	T.questItem = nil
 	T.fireEvent('ZONE_CHANGED')
 	check(T.button.attrs.type == 'macro'
 		and T.button.attrs.action == nil
@@ -1113,7 +1131,7 @@ end
 
 -- M: /cpsmart status prints mode / spell / item / step / binding -------------
 do
-	local T, M = loadMod({ eqbItem = 'item:333' })
+	local T, M = loadMod({ questItem = 'item:333' })
 	G.SlashCmdList.CPSMART('spell 12345')
 	G.SlashCmdList.CPSMART('status')
 	local s = T.prints[#T.prints] or ''
@@ -1136,7 +1154,7 @@ do
 	check(s:find('macro conditional=none', 1, true) ~= nil,
 		'M: status prints macro conditional=none')
 	check(s:find('extraQuestButton=loaded', 1, true) ~= nil
-		and s:find('itemSource=eqb', 1, true) ~= nil,
+		and s:find('itemSource=questlog', 1, true) ~= nil,
 		'M: status prints extraQuestButton/itemSource')
 	check(s:find('iconSlot=', 1, true) ~= nil
 		and s:find('iconSource=', 1, true) ~= nil
@@ -1146,7 +1164,7 @@ end
 
 -- N: HARD RULE -- only the TWO approved CVars may be written; no CP writes ---
 do
-	local T = loadMod({ eqbItem = 'item:444' })
+	local T = loadMod({ questItem = 'item:444' })
 	local writesAtLoad = T.setCVar
 	G.SlashCmdList.CPSMART('spell 12345')
 	G.SlashCmdList.CPSMART('item')
@@ -1240,16 +1258,16 @@ do
 		'P: status exposes resolved currentItem')
 end
 
--- P-auto: discovery order is only a fallback; zone/quest events re-rank AUTO.
+-- P-auto: discovery order is only a manual fallback; zone/quest events re-rank AUTO.
 do
 	local T, M = loadMod({ noEqb = true, questModern = {
-		ids = { 1001, 1002, 1003, 1004 },
+		ids = { 1001, 1002, 1003, 1004 }, unknownDistance = true,
 		items = { [1001] = 'item:101', [1002] = 'item:102',
 			[1003] = 'item:103', [1004] = 'item:104' },
 	} })
 	local attrs = T.button.attrs
 	local function auto(id) return attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:' .. id) end
-	check(auto(101), 'P-auto: missing APIs keep discovery-order fallback')
+	check(attrs.item == nil and #M.GetCandidates() == 4, 'P-auto: missing APIs keep manual candidates only')
 	local mapID, distances = 77, { [1001] = 10000, [1002] = 20, [1003] = 200, [1004] = 1 }
 	G.C_Map = { GetBestMapForUnit = function(unit) if unit == 'player' then return mapID end end }
 	G.C_QuestLog.GetQuestsOnMap = function(map)
@@ -1276,9 +1294,9 @@ do
 	check(not M.IsCandidateActive() and auto(102), 'P-auto: removed selection returns to AUTO')
 	distances[1001], distances[1002] = math.huge, -1
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(auto(101) and M.GetCandidates()[2].key == 'item:102'
+	check(attrs.item == nil and M.GetCandidates()[2].key == 'item:102'
 		and M.GetCandidates()[3].key == 'item:104',
-		'P-auto: rejected distances fall back without dropping items')
+		'P-auto: rejected distances clear AUTO without dropping items')
 	distances[1002] = 0
 	G.SlashCmdList.CPSMART('candidates')
 	check(auto(102), 'P-auto: listing candidates refreshes the Y payload when the top item changes')
@@ -1494,7 +1512,7 @@ do
 		and a.macrotext == nil and a.debugClicks == 2,
 		'R: click2 leaves the action state untouched too')
 
-	local T2 = loadMod({ eqbItem = '', hasExtraActionBar = function() return true end })
+	local T2 = loadMod({ questItem = '', hasExtraActionBar = function() return true end })
 	check(T2.button.attrs.type == 'action'
 		and T2.button.attrs.action == EXTRA_ACTION_DEFAULT_ID,
 		'R: loaded EQB with empty item -> direct native action')
@@ -1531,22 +1549,21 @@ do
 	check((T.prints[#T.prints] or ''):find('extraQuestButton=loaded', 1, true) ~= nil,
 		'S: status reports ExtraQuestButton loaded')
 
-	-- Empty quest log now: fall through to ExtraQuestButton's item attribute.
+	-- EQB's item has no verified active association or locality.
 	G.C_QuestLog.GetNumQuestLogEntries = function() return 0 end
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:60606')
-		and M.GetItemSource() == 'eqb',
-		'S: EQB item used when the quest log has none')
+	check(T.button.attrs.macroItem1 == nil and M.GetItemSource() == 'fallback',
+		'S: loaded EQB cannot bypass AUTO eligibility')
 
 	T.combat = true
 	eqb.attrs.item = 'item:70707'
 	T.fireEvent('ADDON_LOADED', 'ExtraQuestButton')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:60606') and M.IsPending(),
-		'S: in-combat addon load defers and sets pending')
+	check(T.button.attrs.macroItem1 == nil and not M.IsPending(),
+		'S: loading EQB does not schedule an item refresh')
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:70707') and not M.IsPending(),
-		'S: deferred refresh applies on PLAYER_REGEN_ENABLED')
+	check(T.button.attrs.macroItem1 == nil and not M.IsPending(),
+		'S: regen still does not use an unassociated EQB item')
 end
 
 -- T: read-only diag / cursor commands ---------------------------------------
@@ -1699,14 +1716,14 @@ do
 
 	-- A persisted invalid value is normalized to cursor at load.
 	local T2, M2 = loadMod({ dbSeed = { mode = 'item', anchor = 'bogus' },
-		eqbItem = 'item:12345' })
+		questItem = 'item:12345' })
 	check(M2.GetDB().anchor == 'cursor', 'V: invalid persisted anchor -> cursor')
 	check(T2.button.attrs.macroItem2 == ITEM2_CURSOR,
 		'V: invalid persisted anchor keeps cursor macro')
 
 	-- One-time migration: a stored 'target' becomes 'cursor' and is reported.
 	local T3, M3 = loadMod({ dbSeed = { mode = 'item', anchor = 'target' },
-		eqbItem = 'item:12345' })
+		questItem = 'item:12345' })
 	check(M3.GetDB().anchor == 'cursor' and M3.GetDB().anchorMigrated == true,
 		'V: stored target migrated to cursor once')
 	check(T3.button.attrs.macroItem2 == ITEM2_CURSOR,
@@ -1717,7 +1734,7 @@ do
 
 	-- After migration is recorded, an explicit target is NOT migrated again.
 	local T4, M4 = loadMod({ dbSeed = { mode = 'item', anchor = 'target',
-		anchorMigrated = true }, eqbItem = 'item:12345' })
+		anchorMigrated = true }, questItem = 'item:12345' })
 	check(M4.GetDB().anchor == 'target', 'V: explicit target after migration kept')
 	check(T4.button.attrs.macroItem2 == ITEM2_TARGET,
 		'V: explicit target stamps [@target]')
@@ -2033,7 +2050,7 @@ end
 
 -- Y1: extra auto/on/off selects the secure action state (no /click chaining) -
 do
-	local T, M = loadMod({ eqbItem = 'item:12345' })
+	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	local a = T.button.attrs
 	check(db.extra == 'auto', 'Y1: default extra mode is auto')
@@ -2172,7 +2189,7 @@ end
 do
 	local legacy = { mode = 'spell', anchor = 'cursor',
 		spell = { id = 12345, name = 'Fake AoE Spell' } }
-	local T, M = loadMod({ legacyDB = legacy, eqbItem = 'item:900' })
+	local T, M = loadMod({ legacyDB = legacy, questItem = 'item:900' })
 	-- The legacy table is never adopted by identity (that would orphan the
 	-- addon's own table): its values are merged in, and OUR table stays the
 	-- one the client saves.
@@ -2191,7 +2208,7 @@ do
 	local T, M = loadMod({
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
-		eqbItem = 'item:98765',
+		questItem = 'item:98765',
 	})
 	local slot, src, tex = M.GetIconState()
 	check(slot == 'ConsolePortGamepadBar1Slot4',
@@ -2267,7 +2284,7 @@ do
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
 		extraFrame = true, extraShown = true, extraTexture = 555666,
 		hasExtraActionBar = function() return true end,
-		eqbItem = 'item:444',
+		questItem = 'item:444',
 	})
 	local slot, src, tex = M.GetIconState()
 	check(src == 'extra' and tex == 555666,
@@ -2283,7 +2300,7 @@ do
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
 		extraFrame = true, extraShown = false, extraTexture = 555666,
-		eqbItem = 'item:444',
+		questItem = 'item:444',
 	})
 	G.SlashCmdList.CPEQ('extra auto')
 	local _, src4 = M2.GetIconState()
@@ -2295,7 +2312,7 @@ do
 	local T, M = loadMod({
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
-		eqbItem = 'item:98765',
+		questItem = 'item:98765',
 		modernMouse = true,
 	})
 	local function tooltip()
@@ -2363,7 +2380,7 @@ end
 
 -- Z5a: missing texture cannot substitute a different executable payload.
 do
-	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', eqbItem = 'item:123' })
+	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', questItem = 'item:123' })
 	local o, tip, cd = T.iconOverlay, G.GameTooltip, T.iconCooldown
 	function tip:IsOwned(owner) return self.owner == owner end
 	function tip:Show() self.shown = true end
@@ -2424,7 +2441,7 @@ do
 	local T, M = loadMod({
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
-		eqbItem = 'item:321',
+		questItem = 'item:321',
 	})
 	G.SlashCmdList.CPEQ('icon off')
 	check(M.GetDB().icon == false, 'Z6: icon off persists false')
@@ -2469,7 +2486,7 @@ do
 	local T, M = loadMod({
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
-		eqbItem = 'item:123',
+		questItem = 'item:123',
 	})
 	check(T.iconOverlay ~= nil, 'Z8: overlay exists before combat')
 	local pathBefore = T.iconOverlay.textures[1].path
@@ -2486,7 +2503,7 @@ end
 
 -- Z8a: cooldown follows the displayed payload; invalid data clears it.
 do
-	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', eqbItem = 'item:123' })
+	local T, M = loadMod({ iconSlot = 'ConsolePortGamepadBar1Slot4', questItem = 'item:123' })
 	local cd = T.iconCooldown or {}
 	local requested
 	G.C_Item = { GetItemCooldown = function(id) requested = id; return 12, 8, true end }
@@ -2556,7 +2573,7 @@ do
 	local T, M = loadMod({
 		iconFrames = { 'RetailActionBarSlot7' },
 		pad4Action = 'CLICK RetailActionBarSlot7:LeftButton',
-		eqbItem = 'item:555',
+		questItem = 'item:555',
 	})
 	local slot, _, _, slotSource = M.GetIconState()
 	check(slot == 'RetailActionBarSlot7', 'Z9: CLICK command resolves to its frame')
@@ -2880,7 +2897,7 @@ end
 -- AB7: 0.11.0 secure snippet + state driver + direct item/spell attributes ----
 -- (ExtraQuestButton pattern: addon.lua:23-58 / :97-130 / :234-246)
 do
-	local T, M = loadMod({ eqbItem = 'item:987654' })
+	local T, M = loadMod({ questItem = 'item:987654' })
 	local b = T.button
 
 	-- (a) the template combination MUST carry the secure attribute handler,
@@ -2942,7 +2959,7 @@ end
 
 -- AB8: the snippet actually runs -- shown binds, hidden releases -------------
 do
-	local T, M = loadMod({ eqbItem = 'item:987654' })
+	local T, M = loadMod({ questItem = 'item:987654' })
 	local handler = T.button.attrs._onattributechanged
 	check(type(handler) == 'string', 'AB8: formatted snippet available')
 
@@ -3028,7 +3045,7 @@ if layersFile then
 		return binding and (binding.target .. ':' .. binding.mouse)
 	end
 	crossbar()
-	local T, M = loadMod({ eqbItem = 'item:34669', cpLayers = layers, modelOwnerBindings = true })
+	local T, M = loadMod({ questItem = 'item:34669', cpLayers = layers, modelOwnerBindings = true })
 	local button = T.button
 	local function show(state) button:SetAttribute('state-visible', state) end
 	show('show')
@@ -3054,7 +3071,7 @@ end
 
 -- AB9: item vs spell attributes follow the resolved target -------------------
 do
-	local T, M = loadMod({ eqbItem = 'item:12345' })
+	local T, M = loadMod({ questItem = 'item:12345' })
 	check(T.button.attrs.item == 'item:12345' and T.button.attrs.spell == nil,
 		'AB9: quest item mode -> item set, spell nil')
 	check(T.button.attrs.macroItem1 == useSoft('item:12345'),
@@ -3071,7 +3088,7 @@ end
 
 -- AB10: /cpsmart bind pad4|alt|off only picks the borrowed key --------------
 do
-	local T, M = loadMod({ eqbItem = 'item:987654' })
+	local T, M = loadMod({ questItem = 'item:987654' })
 	G.GetBindingKey = function(cmd)
 		if cmd == 'EXTRAACTIONBUTTON1' then return 'PAD4', 'ALT-PAD4' end
 	end
@@ -3113,7 +3130,7 @@ end
 
 -- AB11: dropping the handler must first release its frame-owned override.
 for _, transition in ipairs({ 'off', 'unresolvable', 'combat off' }) do
-	local T, M = loadMod({ eqbItem = 'item:987654', modelOwnerBindings = true })
+	local T, M = loadMod({ questItem = 'item:987654', modelOwnerBindings = true })
 	local b = T.button
 	check(b.overrides.PAD4 == b, 'AB11: visible owner borrows PAD4 before ' .. transition)
 	if transition == 'unresolvable' then
@@ -3136,7 +3153,7 @@ end
 
 -- Simulate the custom visibility driver hiding the button before bind off.
 for _, combat in ipairs({ false, true }) do
-	local T, M = loadMod({ eqbItem = 'item:987654', modelOwnerBindings = true })
+	local T, M = loadMod({ questItem = 'item:987654', modelOwnerBindings = true })
 	local b = T.button
 	b:SetAttribute('state-visible', 'hide')
 	check(not b:IsShown(), 'AB11: driver hide before bind off')
@@ -3158,7 +3175,7 @@ end
 
 -- AB12: a command shared by both keys may only lend the selected key.
 do
-	local T, M = loadMod({ eqbItem = 'item:987654', modelOwnerBindings = true,
+	local T, M = loadMod({ questItem = 'item:987654', modelOwnerBindings = true,
 		bindingAction = 'EXTRAACTIONBUTTON1' })
 	local b = T.button
 	G.GetBindingKey = function(command)
@@ -3218,7 +3235,7 @@ end
 
 -- AB14: an unavailable presence API never makes shown frames authoritative.
 do
-	local T = loadMod({ eqbItem = 'item:12345', extraParentShown = true,
+	local T = loadMod({ questItem = 'item:12345', extraParentShown = true,
 		extraFrame = true, extraShown = true })
 	check(T.button.attrs.type == 'macro', 'AB14: no presence API does not trust shown frames')
 	G.C_ActionBar = { HasExtraActionBar = function() error('unavailable') end }
@@ -3229,10 +3246,10 @@ end
 
 -- AC: press-1 castmode soft (default) / aim --------------------------------
 do
-	local T, M = loadMod({ eqbItem = 'item:12345' })
+	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.14', 'AC: version is 0.11.14')
+	check(M.Version == '0.11.15', 'AC: version is 0.11.15')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3313,7 +3330,7 @@ do
 
 	-- an invalid persisted value normalizes to soft
 	local T3, M3 = loadMod({ dbSeed = { mode = 'item', castmode = 'bogus' },
-		eqbItem = 'item:12345' })
+		questItem = 'item:12345' })
 	check(M3.GetDB().castmode == 'soft', 'AC: invalid persisted castmode -> soft')
 	check(T3.button.attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:12345'),
 		'AC: normalized soft stamps the four-line item macro')
@@ -3333,7 +3350,7 @@ end
 -- AD: status reports the live target / soft-target probes -------------------
 do
 	local T, M = loadMod({
-		eqbItem = 'item:1',
+		questItem = 'item:1',
 		units = { target = { exists = true, hostile = true },
 			softenemy = { exists = true } },
 	})
@@ -3656,7 +3673,7 @@ do
 		'AF: deferred fallback state is reported')
 
 	-- auto honors a live extra bar even with an item; off/on override it.
-	local T6, M6 = loadMod({ eqbItem = 'item:1', extraFrame = true,
+	local T6, M6 = loadMod({ questItem = 'item:1', extraFrame = true,
 		extraShown = true, hasExtraActionBar = function() return true end })
 	check(T6.button.attrs.type == 'action'
 		and M6.GetFallback() == 'extra-action(217)',
@@ -3694,7 +3711,7 @@ do
 		'AF: Diag shows fallback / actionId / debugClicks')
 
 	-- No stamped macro may contain /click any more.
-	local T8 = loadMod({ eqbItem = 'item:88' })
+	local T8 = loadMod({ questItem = 'item:88' })
 	G.SlashCmdList.CPSMART('spell 12345')
 	local all = table.concat({
 		tostring(T8.button.attrs.macroItem1 or ''),
@@ -4173,7 +4190,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.14', 'Y: code version is 0.11.14')
+	check(M.Version == '0.11.15', 'Y: code version is 0.11.15')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4203,8 +4220,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.14',
-		'AI1: file scope completed despite a rejected event (version 0.11.14)')
+	check(M ~= nil and M.Version == '0.11.15',
+		'AI1: file scope completed despite a rejected event (version 0.11.15)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4222,7 +4239,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.14',
+	check(M2 ~= nil and M2.Version == '0.11.15',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4304,7 +4321,7 @@ end
 -- mouseover-first targeting resolves LT/RT against a unit the crosshair is not
 -- on. We put our two values back, defer in combat, and report the drift.
 do
-	local T, M = loadMod({ eqbItem = 'item:444' })
+	local T, M = loadMod({ questItem = 'item:444' })
 
 	-- AK1: ConsolePort turns centered emulation off -> re-assert + drift line.
 	T.cvarValues.GamePadCursorCenteredEmulation = '0'
@@ -4336,7 +4353,7 @@ do
 		'AK3: an unmanaged CVar is not even read')
 
 	-- AK4: in combat the re-assert is deferred to PLAYER_REGEN_ENABLED.
-	local T4, M4 = loadMod({ eqbItem = 'item:444' })
+	local T4, M4 = loadMod({ questItem = 'item:444' })
 	-- Only the Y position drifts in this scenario: the emulation CVar already
 	-- holds our value, so every later pass writes at most one key.
 	T4.cvarValues.GamePadCursorCenteredEmulation = '1'
@@ -4447,6 +4464,79 @@ do
 	d = get()
 	check(d.appliedItem == 'item:43' and d.appliedCandidate == 'item:43' and not d.refreshPending,
 		'AM: the post-combat sample reports the newly stamped candidate')
+end
+
+-- AN: Bag quest metadata is not equivalent to an active association.
+do
+	local slots = {
+		{ 501, true, 701, true }, { 502, true, 702, true }, { 503, true, 703, true },
+		{ 504, true, nil, true }, { 505, false, 701, false }, { 506, true, 704, true },
+		{ 507, true, 701, true }, { 507, true, 702, true }, { 509, false, 701, true },
+	}
+	local distance = { [701] = 1000000, [702] = 1000001 }
+	local complete, onQuest, extra = {}, { [701] = true, [702] = true, [703] = true }, false
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true,
+		hasExtraActionBar = function() return extra end,
+		setup = function(T)
+			G.C_Container = {
+				GetContainerNumSlots = function(bag) return bag == 0 and #slots or 0 end,
+				GetContainerItemID = function(_, slot)
+					T.bagReads = (T.bagReads or 0) + 1
+					return slots[slot][1]
+				end,
+				GetContainerItemQuestInfo = function(_, slot)
+					local data = slots[slot]
+					return { isQuestItem = data[2], questID = data[3], isActive = data[4] }
+				end,
+			}
+			G.C_QuestLog = {
+				IsOnQuest = function(id) return onQuest[id] == true end,
+				IsComplete = function(id) return complete[id] == true end,
+				GetDistanceSqToQuest = function(id) return distance[id], true end,
+			}
+		end,
+	})
+	local a = T.button.attrs
+	check(#M.GetCandidates() == 3 and hasCandidate(M, 'item:503')
+		and a.item == 'item:501' and T.button.overrides.PAD4 == T.button, 'AN: startup finds only unambiguous owned active quest items; 1000yd qualifies')
+	slots[#slots + 1] = { 508, true, 701, true }
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(hasCandidate(M, 'item:508') ~= nil, 'AN: bag update discovers an acquired item')
+	local reads = T.bagReads
+	distance[701] = 1000001
+	T.combat = true
+	if T.proximityTick then T.proximityTick() end
+	check(a.item == 'item:501' and T.bagReads == reads, 'AN: no movement refresh in combat')
+	T.combat = false
+	if T.proximityTick then T.proximityTick() end
+	check(a.item == nil and T.bagReads == reads and next(T.button.overrides) == nil,
+		'AN: movement releases AUTO without rescanning bags')
+	distance[701] = 100
+	if T.proximityTick then T.proximityTick() end
+	check(a.item == 'item:501' and T.bagReads == reads, 'AN: movement can reclaim Y without a zone event')
+	distance[701] = 1000001
+	if T.proximityTick then T.proximityTick() end
+	M.NextCandidate()
+	check(a.item ~= nil and M.IsCandidateActive(), 'AN: far and unknown candidates remain manually selectable')
+	G.SlashCmdList.CPSMART('item')
+	G.C_Map = { GetBestMapForUnit = function() return 88 end }
+	G.C_QuestLog.GetQuestsOnMap = function() return { { questID = 703, mapID = 88, isQuestStart = false } } end
+	T.fireEvent('ZONE_CHANGED_NEW_AREA')
+	check(a.item == 'item:503', 'AN: exact current-map objective qualifies without a distance')
+	complete[703] = true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(a.item == nil and not hasCandidate(M, 'item:503'), 'AN: completed bag-only quest clears')
+	onQuest[701] = false
+	T.fireEvent('QUEST_TURNED_IN')
+	check(not hasCandidate(M, 'item:501'), 'AN: no longer active quest clears even with stale bag metadata')
+	distance[702] = 150
+	if T.proximityTick then T.proximityTick() end
+	check(a.item == 'item:502', 'AN: remaining active bag item can own Y')
+	extra = true
+	T.button:SetAttribute('state-visible', 'hide') -- simulate [extrabar]
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(a.type == 'action' and a.action == 217 and next(T.button.overrides) == nil,
+		'AN: native extra action still takes over and gets PAD4 back')
 end
 
 local totalForbidden = 0

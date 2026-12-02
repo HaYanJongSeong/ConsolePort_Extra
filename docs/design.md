@@ -152,20 +152,28 @@ this fallback out of combat or schedules it for after combat. The secure
 
 ## Auto candidates and command-only cycling (0.10.0)
 
-Since 0.11.8, AUTO uses the same eligible quest items as cycling, not a separate
-first-log-item scan. Retail generated API contracts (`MapDocumentation.lua`,
-`QuestLogDocumentation.lua`, `QuestInfoSharedDocumentation.lua`):
-`C_Map.GetBestMapForUnit('player')` yields a UI map ID or nil;
-`C_QuestLog.GetQuestsOnMap(uiMapID)` yields `QuestPOIMapInfo` rows. A row
-confirms locality only if its `mapID` matches and `isQuestStart == false`.
-`C_QuestLog.GetDistanceSqToQuest(questID)` yields `distanceSq, onContinent`
-or no result. Only finite, nonnegative distances with `onContinent == true`
-are ranked. Exact local POIs win first, then smaller distance; ties and
-unknowns keep discovery order. Duplicate item IDs retain the best quest
-association. Quest/zone events refresh the ranking. A manual `kind:id`
-survives reordering; losing it returns to AUTO. EQB is optional, not the
-ranking authority; its existing read-only fallback remains when no eligible
-quest item is found.
+AUTO and explicit cycling share quest discovery, but AUTO requires locality.
+An exact current-map non-start POI (`C_Map.GetBestMapForUnit('player')`,
+`C_QuestLog.GetQuestsOnMap`) or `C_QuestLog.GetDistanceSqToQuest` at most
+`1000 * 1000` with `onContinent == true` qualifies. The 1,000-yard limit
+matches ExtraQuestButton's default. Exact POIs rank first, then distance;
+ties preserve discovery order and duplicates retain the best association.
+Far or unknown locations are manual-only. An explicit `kind:id` survives
+reordering; losing it returns to AUTO. A two-second out-of-combat timer
+rechecks proximity while associated AUTO candidates exist, reusing the bag
+snapshot. No per-frame discovery runs.
+
+Bag discovery follows [Retail 12.1.5 (70961) ContainerDocumentation](https://github.com/Gethe/wow-ui-source/blob/ab5cb850a3f65e742959e379c4689353a2f4549f/Interface/AddOns/Blizzard_APIDocumentationGenerated/ContainerDocumentation.lua).
+`GetContainerItemID(bag, slot)` identifies the owned item.
+`GetContainerItemQuestInfo(bag, slot)` returns `isQuestItem`, nullable
+`questID`, and `isActive`; it does not promise an association for every item.
+Pinned Blizzard `ContainerFrameItemButtonMixin:UpdateQuestItem` uses a
+quest ID with `isActive == false` to display the quest-start marker.
+Require both flags and a quest ID confirmed by `C_QuestLog.IsOnQuest`, omit
+completed bag-only quests, and reject conflicting bag-only IDs for a single
+item. A marker without an ID cannot be mapped reliably. Do not infer it from
+a different quest or from EQB's item attribute. Bag/quest events invalidate
+the snapshot. Only carried bags, including the reagent bag, are scanned.
 
 ConsolePort's `Rings/Controller/Auto.lua` discovers usable things from the quest
 log/watch list, zone abilities and the extra action. Y should reach any of them
@@ -183,8 +191,8 @@ it does today. The two needs are separated:
   abilities are dropped when `C_ActionBar.FindSpellActionButtons` shows they
   are already on the bar. The extra action follows `db.extra`. Dedupe is by
   `kind:id`; only non-quest candidates are capped at 8. `C_Item.IsUsableItem` is pcall-guarded: missing API or
-  an error means unknown (keep), an explicit `false` drops the item. The sole
-  exception is owned item `34772` for incomplete quest `11617` in the full log:
+  an error means unknown (keep); an explicit `false` drops native candidates
+  and keeps bag candidates manual-only. The target-dependent exception is owned item `34772` for incomplete quest `11617` in the full log:
   it shares quest ranking and dedupe even without a native link or a valid target.
 - **Storage is ours only:** `CPEQDB.candidates` (array) and
   `CPEQDB.candidateIndex` (1-based integer). No ConsolePort DB, binding or CVar
@@ -209,13 +217,12 @@ with `target` are migrated to `cursor` exactly once (`db.anchorMigrated`), then
 
 ## Item mode resolution
 
-1. Direct quest log scan through `C_QuestLog` and global API.
-2. `ExtraQuestButton` `item` attribute, only when that addon is loaded.
-3. With no resolved cast the button switches to the direct action fallback
-   (`extra=off` -> `fallback=none`).
+1. Use the best eligible discovered quest item, unless the player explicitly
+   selected a candidate. EQB load state is diagnostic only.
+2. With no cast, follow the existing extra-action policy (`extra=auto` with
+   no native extra action, or `extra=off`, leaves the key unclaimed).
 
-The third-party addon is optional. No `/click ExtraQuestButton` or
-`/click ExtraActionButton1` line is ever stamped -- 11.0.2 blocks that chaining.
+No `/click ExtraQuestButton` or `/click ExtraActionButton1` line is stamped.
 
 ## Crossbar icon overlay
 

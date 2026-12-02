@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.15 - 2026-12-02
+
+- Discover carried quest items when Retail provides an unambiguous active quest association. Keep native log/watch discovery and the `34772` fallback.
+- AUTO uses quest items only for exact current-map non-start POIs or confirmed distances of at most 1,000 yards. Far or unknown candidates remain selectable via `/cpsmart next`. ExtraQuestButton cannot bypass this check.
+- Refresh bag associations on bag/quest events and recheck proximity every two seconds outside combat, without rescanning bags. Native extra-action handoff is unchanged.
+
 ## 0.11.14 - 2026-12-02
 
 - Offer item `34772` for active, incomplete quest `11617` when the player has it, even without a native quest-item link or a valid target yet.

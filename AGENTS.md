@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.14**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.15**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -134,11 +134,13 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
 - PRE increments read-only `debugClicks` on every click; report via
   `/script print(CPEQButton:GetAttribute("debugClicks"))` and in
   status/Diag. It must never affect behaviour.
-- Item mode resolves: own quest log scan, then `ExtraQuestButton`'s `item`
-  attribute only when that addon is loaded. When AUTO has no item, spell, or active extra
-  action, it clears the macro and leaves Y unclaimed (`fallback=none`). The third-party
-  addon is optional; no `/click ExtraQuestButton` / `/click ExtraActionButton1`
-  is ever stamped.
+- **0.11.15:** Scan carried bags on bag/quest events. Require a reliable
+  active quest ID from container metadata; never infer missing IDs or use an
+  EQB item attribute as a fallback. Preserve the known `34772` → `11617`
+  mapping. AUTO requires an exact current-map non-start POI or same-continent
+  distance ≤1,000 yards. A 2-second out-of-combat timer reuses cached bags.
+  Far/unknown candidates are manual-only. With no eligible item, spell or
+  active extra action, AUTO leaves Y unclaimed. No `/click` chain is stamped.
 - **0.9.3:** global macros whose body is EXACTLY a pre-`#showtooltip` legacy
   body (`/click CPEQButton` or `/cleartarget`) are upgraded in place with
   `EditMacro(index, name, icon, body, 1, 1)` out of combat only. Any other
@@ -149,9 +151,8 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   questID: prefer `C_QuestLog.GetInfo(i).questLogIndex`, otherwise
   `C_QuestLog.GetLogIndexForQuestID(questID)` with the
   `GetQuestLogIndexForQuestID` fallback, then the iteration index. The global
-  `GetQuestLogSpecialItemInfo(i)` fallback stays index-based. Do not copy
-  EQB's `noCompleteItems`/`completeItems` correction: a completed quest's
-  item link is used whenever the API returns one.
+  `GetQuestLogSpecialItemInfo(i)` fallback stays index-based. Use the native
+  `showWhenComplete` flag; do not copy EQB's completion correction tables.
 - Crosshair: **shares `ConsolePort_SoftTip`'s crosshair when that addon is
   present**; otherwise draws its own `CPEQCrosshairFrame` with reaction colors.
 - Draws a Y-slot icon overlay `CPEQIconOverlay` on the ConsolePort gamepad bar,
