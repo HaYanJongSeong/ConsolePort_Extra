@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.5** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
+현재 버전: **0.11.6** — **ExtraQuestButton(verified pattern) 차용**: 보안 스니펫이 표시 중인 동안 프레임 메소드 `SetBindingClick`로 Y(PAD4)를 대여하고, 기타행동 바/펫배틀 때는 state driver가 버튼을 숨겨 `ClearBindings()`로 키를 되돌려 준다. **저장된 바인딩은 여전히 쓰지 않는다.** (0.10.2까지: 읽기 전용 자동 후보 감지 + `/cpsmart next`(별칭 `cycle`) 명령 순환, 0.9.4부터 11.0.2 매크로 `/click` 체이닝 금지 → `CPEQButton`이 보호 속성 `type='action'`으로 기타행동을 직접 실행; https://warcraft.wiki.gg/wiki/MACRO_click). **매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서 슬롯에 지정**한다(아래 "매크로 / 바인딩" 참고).
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -32,6 +32,14 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 - `/cpsmart bind`는 **저장 바인딩 진단**이다. `GetBindingAction('PAD4')`, `GetBindingAction('ALT-PAD4')`, `bindMode`, 버튼 이름, `bindParent`, 번역된 `bindingCommand`, 활성 `driver`를 출력한다. 인자 `pad4|alt|off`는 **`db.bindParent`만 바꾼다**(스니펫이 대여할 키를 고르는 것) — 저장된 바인딩은 어떤 인자에도 변경되지 않는다. 인자 없이 부르면 진단만 출력한다.
 - 이전 폴더 `AddOns/ConsolePort_ExtraQuestButton/`이 남아 있으면 두 벌이 동시에 로드된다. 배포 스크립트는 이 폴더를 **삭제하지 않고 경고만** 출력한다. 정리는 사용자 승인 후 수동으로 한다.
 
+### 채팅 입력 없이 다음 후보 선택
+
+1. WoW에서 **Esc → 설정(Options) → 단축키(Keybindings) → 애드온(AddOns)**을 연다.
+2. **ConsolePort SmartExtraButton → 다음 후보 선택(Select Next Candidate)**에 사용하지 않는 키를 지정한다. 기본 키는 없으며, 애드온이 기존 키를 덮어쓰지 않는다. ConsolePort 자체 설정 화면에 이 항목이 표시되는지는 확인되지 않았다.
+3. 지정한 키를 눌렀다 놓으면 다음 후보를 선택한다. 원하는 퀘스트 아이템이 선택되면 기존 SmartExtraButton 버튼으로 사용한다. 이 키 자체는 아이템을 사용하지 않는다.
+
+키로 선택하면 `/cpsmart next`와 동일한 상태 메시지가 채팅에 표시되지만 명령을 입력할 필요는 없다. 전투 중 선택은 전투가 끝난 뒤 버튼에 반영된다.
+
 ### 버튼과 클릭 대상
 
 - 버튼은 `RegisterForClicks('LeftButtonUp')`만 등록한다(다운/업 중복 클릭 방지).
@@ -46,7 +54,7 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 ```
 /cpsmart spell <이름|ID>  사용할 AoE 주문 지정 (예: /cpsmart spell 12345)
 /cpsmart item             퀘스트 아이템 모드로 전환
-/cpsmart next             자동 후보 다음으로 순환 (별칭 /cpsmart cycle, 명령 전용)
+/cpsmart next             자동 후보 다음으로 순환 (별칭 /cpsmart cycle, 단축키 지정 가능)
 /cpsmart candidates       감지된 후보 목록 출력 (읽기 전용)
 /cpsmart reset            두 단계 시퀀스를 1단계로 되돌림
 /cpsmart status           모드/캐스트모드/주문/아이템/바인딩/앵커/타겟 + fallback/actionId/debugClicks + candidates/candidate + 매크로 생성 상태 출력
@@ -226,7 +234,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 **0.11.3(P7): 외부가 바꿔도 되돌린다.** `ConsolePort/Controller/Mouse.lua:396-400` 의 `Mouse:SetEnabled(true)` 는 `GamePadCursorCenteredEmulation` 을 **0으로 강제**하고, ConsolePort 도 `CursorCenteredYPos` 로 자기 크로스헤어/리티클을 배치한다(`View/Cursors/Crosshair.lua:28`, `SwingTimer.lua:133`). 중앙 고정이 꺼지면 **커서는 자유롭게 움직이는데 크로스헤어는 0.675 에 고정**돼 둘이 다른 유닛을 가리키고, `ConsolePort_SoftTip` 의 `TooltipToken()` 은 `mouseover` 를 최우선으로 쓰기 때문에 LT/RT 타게팅이 크로스헤어와 다른 유닛을 잡는다. **`mouseover` 최우선은 중앙 고정이 켜져 있을 때만 성립**하며, 꺼져 있는 동안에는 soft token 폴백으로 강등된다(그 판단은 SoftTip 소유 — 이 애드온은 그 파일을 수정하지 않는다).
 - `CVAR_UPDATE` 를 등록하고 **승인된 2개 CVar 외부의 변경만** 감시한다. 값이 다르면 `cvarDrift=<이름>:<현재>-><목표>` 를 남기고 우리 목표값으로 되돌린다(전투 중이면 `pending` → `PLAYER_REGEN_ENABLED`에서 적용). 같은 값이면 스킵하고, 다른 CVar 는 읽지도 쓰지도 않는다. `cvarDrift=` 한 줄은 `/cpsmart status` 와 `/cpsmart cvars` 에서 확인할 수 있다.
 
-**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort 읽기는 아이콘 슬롯 조회(`GetCurrentBindings`)뿐이다. 이 애드온이 만드는 것은 **자기 프레임 / 자기 `CPEQDB` / 위 두 CVar** 뿐이며, 키 바인딩은 만들지도 쓰지도 않는다.
+**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort 읽기는 아이콘 슬롯 조회(`GetCurrentBindings`)뿐이다. 다음 후보 단축키에는 기본 키가 없으며, 애드온은 저장된 키 바인딩을 쓰지 않는다.
 
 ## 제한
 

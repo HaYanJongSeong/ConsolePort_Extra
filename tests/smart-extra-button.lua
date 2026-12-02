@@ -384,6 +384,10 @@ local function loadMod(opts)
 		function fr:Show() self._shown = true end
 		function fr:Hide() self._shown = false end
 		function fr:EnableMouse(v) self.mouseEnabled = v end
+		if opts.modernMouse and name == 'CPEQIconOverlay' then
+			function fr:SetMouseMotionEnabled(v) self.mouseMotionEnabled = v end
+			function fr:SetMouseClickEnabled(v) self.mouseClickEnabled = v end
+		end
 		function fr:Enable() self._enabled = true end
 		function fr:Disable() self._enabled = false end
 		function fr:IsEnabled() return self._enabled ~= false end
@@ -2154,17 +2158,41 @@ do
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
 		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
 		eqbItem = 'item:98765',
+		modernMouse = true,
 	})
+	local function tooltip()
+		local tip = G.GameTooltip
+		function tip:IsOwned(owner) return self.owner == owner end
+		function tip:Show() self.shown = (self.shown or 0) + 1 end
+		return tip
+	end
 	local o = T.iconOverlay
+	local tip = tooltip()
 	check(o and type(o._scripts.OnEnter) == 'function'
 		and type(o._scripts.OnLeave) == 'function',
 		'Z5: OnEnter/OnLeave installed')
+	check(o.mouseMotionEnabled == true and o.mouseClickEnabled == false,
+		'Z5: modern overlay receives hover without taking clicks')
 	o._scripts.OnEnter(o)
-	check(G.GameTooltip.owner == o and G.GameTooltip.anchor == 'ANCHOR_RIGHT',
+	check(tip.owner == o and tip.anchor == 'ANCHOR_RIGHT',
 		'Z5: tooltip owner is the overlay, ANCHOR_RIGHT')
-	check(G.GameTooltip.itemID == 98765, 'Z5: item tooltip via SetItemByID')
-	o._scripts.OnLeave()
-	check(G.GameTooltip.hidden == 1, 'Z5: OnLeave hides the shared tooltip')
+	check(tip.itemID == 98765 and tip.shown == 1, 'Z5: item payload explicitly shown')
+	o._scripts.OnLeave(o)
+	check(tip.hidden == 1, 'Z5: OnLeave hides only its owned tooltip')
+	tip:SetOwner({}, 'ANCHOR_LEFT')
+	o._scripts.OnLeave(o)
+	if o._scripts.OnHide then o._scripts.OnHide(o) end
+	check(tip.hidden == 1, 'Z5: leave/hide do not close another owner tooltip')
+	o._scripts.OnEnter(o)
+	if o._scripts.OnHide then o._scripts.OnHide(o) end
+	check(tip.hidden == 2, 'Z5: OnHide closes the overlay tooltip')
+	tip:SetOwner({}, 'ANCHOR_LEFT')
+	tip.SetItemByID = nil
+	o._scripts.OnEnter(o)
+	check(tip.owner ~= o and tip.shown == 2, 'Z5: missing item setter leaves tooltip untouched')
+	function tip:SetItemByID() error('payload failed') end
+	o._scripts.OnEnter(o)
+	check(tip.shown == 2 and tip.hidden == 3, 'Z5: failed setter never shows and clears its own tooltip')
 
 	local T2, M2 = loadMod({
 		iconSlot = 'ConsolePortGamepadBar1Slot4',
@@ -2173,8 +2201,26 @@ do
 			spell = { id = 12345, name = 'Fake AoE Spell' } },
 	})
 	local o2 = T2.iconOverlay
+	local tip2 = tooltip()
 	o2._scripts.OnEnter(o2)
-	check(G.GameTooltip.spellID == 12345, 'Z5: spell tooltip via SetSpellByID')
+	check(tip2.spellID == 12345 and tip2.shown == 1, 'Z5: spell payload explicitly shown')
+	check(o2.mouseEnabled == true, 'Z5: legacy overlay still receives hover')
+
+	local T3 = loadMod({
+		iconSlot = 'ConsolePortGamepadBar1Slot4',
+		cpBindings = { PAD4 = { [''] = 'CLICK ConsolePortGamepadBar1Slot4:LeftButton' } },
+		extraFrame = true, extraShown = true, extraActionAttr = 219,
+		hasExtraActionBar = function() return true end,
+	})
+	local o3, tip3 = T3.iconOverlay, tooltip()
+	function tip3:SetAction(id) self.actionID = id; return true end
+	o3._scripts.OnEnter(o3)
+	check(tip3.actionID == 219 and tip3.text == nil and tip3.shown == 1,
+		'Z5: native extra action tooltip uses the resolved action slot')
+	function tip3:SetAction() return false end
+	o3._scripts.OnEnter(o3)
+	check(tip3.text == 'Extra Action' and tip3.shown == 2,
+		'Z5: native action without tooltip data uses the text fallback')
 end
 
 -- Z6: /cpeq icon on|off toggles and persists --------------------------------
@@ -2816,7 +2862,7 @@ do
 	local T, M = loadMod({ eqbItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.5', 'AC: version is 0.11.5')
+	check(M.Version == '0.11.6', 'AC: version is 0.11.6')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3389,15 +3435,68 @@ do
 		'AG4: first source (quest log) wins the meta')
 end
 
--- AG5: hard cap of eight candidates.
+-- AG5: cap zone candidates without counting quest items against the cap.
 do
 	local spells = {}
 	for i = 1, 10 do spells[#spells + 1] = { spellID = 30000 + i } end
 	local T, M = loadMod({ noEqb = true, zoneAbilities = spells,
 		dbSeed = { extra = 'off' } })
-	check(#M.GetCandidates() == 8, 'AG5: candidate list capped at 8')
+	check(#M.GetCandidates() == 8, 'AG5: nonquest candidates capped at 8')
 	check(hasCandidate(M, 'spell:30009') == nil,
 		'AG5: ninth spell is dropped')
+end
+
+-- AG5b: reach a ninth quest item, keep it by identity after a reorder, and
+-- fall back to the first remaining item when it is removed.
+do
+	local entries = {}
+	for i = 1, 10 do entries[i] = 'item:' .. (40000 + i) end
+	local T, M = loadMod({ noEqb = true, questClassic = { entries = entries },
+		zoneAbilities = { { spellID = 12345 } }, dbSeed = { extra = 'off' } })
+	check(#M.GetCandidates() == 11 and hasCandidate(M, 'item:40010')
+		and hasCandidate(M, 'spell:12345'), 'AG5b: ten quest items plus the zone spell')
+	for _ = 1, 8 do G.SlashCmdList.CPSMART('next') end
+	local b = T.button
+	check(M.GetCandidate().key == 'item:40009' and b.attrs.macroItem1 == useSoft('item:40009'),
+		'AG5b: next selects the ninth quest item')
+	check((b.attrs.debugClicks or 0) == 0 and b.attrs.macrotext == nil and b.attrs.step == 1,
+		'AG5b: next selects without clicking or casting')
+	b:Click()
+	check(b.attrs.macrotext == EXTRA_AUTO .. useSoft('item:40009'),
+		'AG5b: first Y press uses the selected item')
+	entries[2], entries[9] = entries[9], entries[2]
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(M.GetCandidateIndex() == 2 and M.GetCandidate().key == 'item:40009',
+		'AG5b: refresh remaps selection to its new index')
+	b:Click()
+	check(b.attrs.macrotext == '/stopspelltarget\n/use [@cursor] item:40009',
+		'AG5b: second Y press uses the same item after reorder')
+	table.remove(entries, 2)
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(M.GetCandidateIndex() == 1 and M.GetCandidate().key == 'item:40001'
+		and b.attrs.macroItem1 == useSoft('item:40001') and b.attrs.step == 1,
+		'AG5b: removal selects the first remaining candidate and resets Y')
+	for i = #entries, 1, -1 do entries[i] = nil end
+	G.C_ZoneAbility.GetActiveAbilities = function() return {} end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 0 and not M.IsCandidateActive() and b.attrs.macroItem1 == nil,
+		'AG5b: empty list clears the removed candidate macro')
+end
+
+-- AG5c: native texture/charges with no link are not item IDs, but the
+-- explicit first-slot legacy ID remains supported by both discovery paths.
+do
+	local T, M = loadMod({ noEqb = true, questClassic = { count = 1 },
+		dbSeed = { extra = 'off' } })
+	G.GetQuestLogSpecialItemInfo = function() return nil, 466001, 2, true end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(#M.GetCandidates() == 0 and T.button.attrs.macroItem1 == nil,
+		'AG5c: neither path uses native texture or charges as an item')
+	G.GetQuestLogSpecialItemInfo = function() return 40011, 466001, 2, true end
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(hasCandidate(M, 'item:40011') and #M.GetCandidates() == 1
+		and T.button.attrs.macroItem1 == useSoft('item:40011'),
+		'AG5c: both paths accept the first-slot legacy ID')
 end
 
 -- AG6: the new read-only refresh events are registered and actually refresh.
@@ -3655,7 +3754,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.5', 'Y: code version is 0.11.5')
+	check(M.Version == '0.11.6', 'Y: code version is 0.11.6')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -3685,8 +3784,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.5',
-		'AI1: file scope completed despite a rejected event (version 0.11.5)')
+	check(M ~= nil and M.Version == '0.11.6',
+		'AI1: file scope completed despite a rejected event (version 0.11.6)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -3704,7 +3803,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.5',
+	check(M2 ~= nil and M2.Version == '0.11.6',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')

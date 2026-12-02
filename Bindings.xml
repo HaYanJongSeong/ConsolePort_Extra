@@ -1,0 +1,7 @@
+<Bindings>
+	<Binding name="CPEQ_NEXT_CANDIDATE" header="CPEQ_SMART_EXTRA_BUTTON" category="ADDONS" runOnUp="true">
+		if keystate == "up" and SlashCmdList and SlashCmdList.CPSMART then
+			SlashCmdList.CPSMART("next")
+		end
+	</Binding>
+</Bindings>

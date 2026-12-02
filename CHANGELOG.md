@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.6 - 2026-12-02
+
+- Show the active item, spell, or extra-action tooltip on Y slot hover without stealing mouse clicks where supported.
+- Keep all discovered quest candidates and preserve the selection across list reorder.
+- Add an unassigned Next Candidate binding. Y still uses only the selected candidate.
+
 ## 0.11.5 - 2026-11-30 (보안 스니펫에서 function 키워드 제거)
 
 - 블리자드 `RestrictedExecution.lua:120–131`은 스니펫 본문에 `function`이 있으면 컴파일을 거부한다. `local function active()` 정의를 인라인 조건으로 바꾼다. 실기 `Logs/General.log`에서 `The function keyword is not permitted` 오류가 반복되어 Y 핸들러가 실행되지 않던 문제다.

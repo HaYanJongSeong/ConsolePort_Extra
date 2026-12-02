@@ -8,7 +8,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="ConsolePort_SmartExtraButton"
 ADDONS="${WOW_ADDONS:-/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns}"
 DEST="$ADDONS/$NAME"
-FILES=(ConsolePort_SmartExtraButton.lua ConsolePort_SmartExtraButton.toc)
+FILES=(ConsolePort_SmartExtraButton.lua ConsolePort_SmartExtraButton.toc Bindings.xml)
 ASSETS=(crosshairDefault.blp crosshairDefault-hit.blp)
 
 FORCE=0
