@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.16**.
+(https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.17**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -134,6 +134,10 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
 - PRE increments read-only `debugClicks` on every click; report via
   `/script print(CPEQButton:GetAttribute("debugClicks"))` and in
   status/Diag. It must never affect behaviour.
+- **0.11.17:** Successful `ITEM_DATA_LOAD_RESULT` for a carried item invalidates
+  the bag cache. A positive active quest ID does not require `isQuestItem`;
+  bag-only discovery still requires an incomplete quest and bag-only AUTO
+  requires positive usability and an item-use spell in addition to locality.
 - **0.11.16:** Explicit `candidates` and `next`/`cycle` commands rescan
   carried bags even without a new inventory or quest event. The proximity
   timer still reuses the cached snapshot.

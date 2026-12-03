@@ -797,10 +797,10 @@ local function loadMod(opts)
 	if not chunk then error('addon load error: ' .. tostring(err)) end
 	local M = chunk('ConsolePort_SmartExtraButton')
 	T.M = M
-	T.fireEvent = function(event, arg1)
+	T.fireEvent = function(event, arg1, arg2)
 		local ef = T.eventsFrame
 		if not ef or not ef._scripts.OnEvent then return 0 end
-		ef._scripts.OnEvent(ef, event, arg1)
+		ef._scripts.OnEvent(ef, event, arg1, arg2)
 		return 1
 	end
 	-- Run one stored hook chain (simulates another addon calling the API).
@@ -3249,7 +3249,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.16', 'AC: version is 0.11.16')
+	check(M.Version == '0.11.17', 'AC: version is 0.11.17')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4190,7 +4190,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.16', 'Y: code version is 0.11.16')
+	check(M.Version == '0.11.17', 'Y: code version is 0.11.17')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4220,14 +4220,14 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.16',
-		'AI1: file scope completed despite a rejected event (version 0.11.16)')
+	check(M ~= nil and M.Version == '0.11.17',
+		'AI1: file scope completed despite a rejected event (version 0.11.17)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
 	for _ in pairs(T.events) do registered = registered + 1 end
-	check(registered == 25,
-		'AI1: the other 25 events are registered (got ' .. tostring(registered) .. ')')
+	check(registered == 26,
+		'AI1: the other 26 events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
 		and T.events.PLAYER_SOFT_INTERACT_CHANGED == true,
 		'AI1: ADDON_LOADED, first and last events still registered')
@@ -4239,14 +4239,14 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.16',
+	check(M2 ~= nil and M2.Version == '0.11.17',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
 	local registered2 = 0
 	for _ in pairs(T2.events) do registered2 = registered2 + 1 end
-	check(registered2 == 25,
-		'AI2: the other 25 events are registered (got ' .. tostring(registered2) .. ')')
+	check(registered2 == 26,
+		'AI2: the other 26 events are registered (got ' .. tostring(registered2) .. ')')
 	check(T2.events.ADDON_LOADED == true and M2.GetButton() ~= nil,
 		'AI2: initOnce() still ran from ADDON_LOADED')
 	G.SlashCmdList.CPSMART('status')
@@ -4494,11 +4494,18 @@ do
 				IsComplete = function(id) return complete[id] == true end,
 				GetDistanceSqToQuest = function(id) return distance[id], true end,
 			}
+			G.C_Item = {
+				IsUsableItem = function() return true end,
+				GetItemSpell = function(id) if id ~= 509 then return 'Use', 1 end end,
+			}
 		end,
 	})
 	local a = T.button.attrs
-	check(#M.GetCandidates() == 3 and hasCandidate(M, 'item:503')
+	check(#M.GetCandidates() == 4 and hasCandidate(M, 'item:503') and hasCandidate(M, 'item:509')
 		and a.item == 'item:501' and T.button.overrides.PAD4 == T.button, 'AN: startup finds only unambiguous owned active quest items; 1000yd qualifies')
+	local collection = hasCandidate(M, 'item:509')
+	check(collection and collection.meta.autoReason == 'no-use-spell' and not collection.meta.autoEligible,
+		'AN: local collection item never owns Y')
 	slots[#slots + 1] = { 508, true, 701, true }
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	check(hasCandidate(M, 'item:508') ~= nil, 'AN: bag update discovers an acquired item')
@@ -4558,7 +4565,7 @@ do
 			IsOnQuest = function(id) return id == 751 end,
 			GetDistanceSqToQuest = function() return 1, true end,
 		}
-		G.C_Item = { IsUsableItem = function() return usable end }
+		G.C_Item = { IsUsableItem = function() return usable end, GetItemSpell = function() return 'Use', 1 end }
 	end })
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	check(#M.GetCandidates() == 0, 'AO: incomplete metadata and quest starters are excluded')
@@ -4573,6 +4580,47 @@ do
 	G.SlashCmdList.CPSMART('next')
 	check(M.IsCandidateActive() and T.button.attrs.item == 'item:521',
 		'AO: explicit cycling finds and applies a newly readable bag item')
+end
+
+-- AP: a matching item-data event retries the cached carried-bag scan.
+do
+	local ready, near, usable = false, false, true
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function(T)
+		G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
+			GetContainerItemID = function()
+				T.bagReads = (T.bagReads or 0) + 1
+				return 531
+			end,
+			GetContainerItemQuestInfo = function()
+				return { isQuestItem = false, questID = ready and 761 or nil, isActive = ready }
+			end,
+		}
+		G.C_QuestLog = {
+			IsOnQuest = function(id) return id == 761 end,
+			GetDistanceSqToQuest = function() if near then return 1, true end end,
+		}
+		G.C_Item = { IsUsableItem = function() return usable end, GetItemSpell = function() return 'Use', 1 end }
+	end })
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	local reads = T.bagReads
+	ready = true
+	T.fireEvent('ITEM_DATA_LOAD_RESULT', 532, true)
+	T.fireEvent('ITEM_DATA_LOAD_RESULT', 531, false)
+	check(T.bagReads == reads and #M.GetCandidates() == 0, 'AP: unrelated/failed item loads do not rescan')
+	T.fireEvent('ITEM_DATA_LOAD_RESULT', 531, true)
+	local candidate = hasCandidate(M, 'item:531')
+	check(candidate and candidate.meta.autoReason == 'no-locality' and T.button.attrs.item == nil,
+		'AP: matching load discovers active ID without marker, but not without locality')
+	near, usable = true, nil
+	if T.proximityTick then T.proximityTick() end
+	candidate = hasCandidate(M, 'item:531')
+	check(candidate and candidate.meta.autoReason == 'usability-unknown' and T.button.attrs.item == nil,
+		'AP: a local bag item with unknown usability cannot own Y')
+	usable = true
+	if T.proximityTick then T.proximityTick() end
+	check(T.button.attrs.item == 'item:531' and T.button.overrides.PAD4 == T.button,
+		'AP: discovered item owns Y once local and positively usable')
 end
 
 local totalForbidden = 0

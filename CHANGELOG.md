@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.17 - 2026-12-03
+
+- 성공한 `ITEM_DATA_LOAD_RESULT`가 가방에서 확인한 아이템 ID와 일치하면 가방 후보를 다시 읽는다. 퀘스트 ID와 활성 상태가 확인되면 별도 가방 표식은 요구하지 않는다.
+- 가방에서만 찾은 아이템은 사용 가능 여부, 아이템 사용 주문, 지역 근거가 모두 확인될 때만 AUTO로 배정한다. `/cpsmart candidates`와 읽기 전용 아이콘 스냅샷에 AUTO 판정 근거를 표시한다.
+
 ## 0.11.16 - 2026-12-03
 
 - Rescan carried bags on `/cpsmart candidates` and `/cpsmart next` (`cycle`) to pick up late quest metadata without waiting for another event. Proximity checks still reuse the bag snapshot.

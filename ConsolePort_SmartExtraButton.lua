@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.16'
+M.Version = '0.11.17'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -860,7 +860,7 @@ end
 -- Read only carried bags (including the reagent bag), not bank/account slots.
 local bagQuestItems
 local function scanBagQuestItems(questLog)
-	local list, seen = {}, {}
+	local list, seen = { carried = {} }, {}
 	local container = rawget(_G, 'C_Container')
 	if not (container and questLog and type(questLog.IsOnQuest) == 'function'
 		and type(container.GetContainerNumSlots) == 'function'
@@ -871,9 +871,11 @@ local function scanBagQuestItems(questLog)
 	for bag = 0, lastBag do
 		for slot = 1, isPositiveInt(safeCall(container.GetContainerNumSlots, bag)) or 0 do
 			local itemID = isPositiveInt(safeCall(container.GetContainerItemID, bag, slot))
+			if itemID then list.carried[itemID] = true end
 			local info = itemID and safeCall(container.GetContainerItemQuestInfo, bag, slot)
-			if readable(info) and type(info) == 'table' and readable(info.isQuestItem)
-				and info.isQuestItem == true and readable(info.isActive) and info.isActive == true then
+			-- Blizzard's bag UI treats questID and isQuestItem as independent
+			-- markers. A readable active association is stronger than either.
+			if readable(info) and type(info) == 'table' and readable(info.isActive) and info.isActive == true then
 				local questID = isPositiveInt(info.questID)
 				if questID then
 					if active[questID] == nil then
@@ -993,7 +995,21 @@ local function collectCandidates()
 	local localIDs
 	local function addQuestItem(itemID, questID, source, ownedQuestItem)
 		if not itemID then return end
-		local usable = ownedQuestItem or usableItem(itemID)
+		local usable, hasUseSpell = nil, true
+		if source == 'bag' then
+			local items = rawget(_G, 'C_Item')
+			usable = safeCall(items and items.IsUsableItem, itemID)
+			if not readable(usable) or type(usable) ~= 'boolean' then usable = nil end
+			local getSpell = items and items.GetItemSpell or rawget(_G, 'GetItemSpell')
+			if type(getSpell) == 'function' then
+				local ok, _, spellID = pcall(getSpell, itemID)
+				hasUseSpell = ok and isPositiveInt(spellID) ~= nil
+			else
+				hasUseSpell = false
+			end
+		else
+			usable = ownedQuestItem or usableItem(itemID)
+		end
 		if not usable and source ~= 'bag' then return end
 		localIDs = localIDs or localQuestIDs(C_QuestLog)
 		if questID and distances[questID] == nil then
@@ -1003,9 +1019,14 @@ local function collectCandidates()
 		local prior = ranks[key]
 		local rank = { localPOI = localIDs[questID] == true, distance = distances[questID] or nil,
 			order = prior and prior.order or #list + 1 }
-		rank.autoEligible = questID ~= nil and not not usable and (rank.localPOI
+		rank.autoEligible = questID ~= nil and not not usable and hasUseSpell and (rank.localPOI
 			or (rank.distance ~= nil and rank.distance <= NEARBY_QUEST_DISTANCE_SQ))
-		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible }
+		local reason = not questID and 'no-quest-id'
+			or usable == false and 'not-usable' or usable == nil and 'usability-unknown'
+			or not hasUseSpell and 'no-use-spell'
+			or rank.localPOI and 'local-poi' or rank.autoEligible and 'nearby'
+			or rank.distance and 'too-far' or 'no-locality'
+		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible, autoReason = reason }
 		if not prior then
 			addCandidate(list, seen, 'item', itemID, meta)
 			ranks[key] = rank
@@ -2589,7 +2610,8 @@ local function slash(msg)
 		say(('CPEQ: candidates=%d index=%d'):format(n, db.candidateIndex or 1))
 		say(('CPEQ: worldWatches=%d'):format(worldWatchCount() or 0))
 		for i, c in ipairs(db.candidates) do
-			say(('CPEQ candidate[%d] %s%s'):format(i, candidateLabel(c),
+			say(('CPEQ candidate[%d] %s%s%s'):format(i, candidateLabel(c),
+				c.meta.autoReason and (' auto=' .. c.meta.autoReason) or '',
 				(i == db.candidateIndex and candidateActive) and ' <= selected' or ''))
 		end
 	elseif cmd == 'reset' then
@@ -2861,6 +2883,7 @@ local function ensureEvents()
 	RegisterEventSafe(events, 'UNIT_QUEST_LOG_CHANGED')
 	RegisterEventSafe(events, 'ACTIONBAR_SLOT_CHANGED')
 	RegisterEventSafe(events, 'BAG_UPDATE_DELAYED')
+	RegisterEventSafe(events, 'ITEM_DATA_LOAD_RESULT')
 	RegisterEventSafe(events, 'UPDATE_BINDINGS')
 	RegisterEventSafe(events, 'UPDATE_EXTRA_ACTIONBAR')
 	-- Soft-target events for the merged crosshair. Reused on OUR event frame;
@@ -2879,7 +2902,13 @@ local function ensureEvents()
 		QUEST_TURNED_IN = true, QUEST_WATCH_LIST_CHANGED = true, QUEST_WATCH_UPDATE = true,
 		QUEST_DATA_LOAD_RESULT = true, UNIT_QUEST_LOG_CHANGED = true,
 	}
-	local function handleEvent(_, event, arg1)
+	local function handleEvent(_, event, arg1, arg2)
+		if event == 'ITEM_DATA_LOAD_RESULT' then
+			local itemID = isPositiveInt(arg1)
+			if not (itemID and bagQuestItems and bagQuestItems.carried[itemID]
+				and readable(arg2) and arg2 == true) then return end
+			bagQuestItems = nil
+		end
 		if bagRefreshEvents[event] then bagQuestItems = nil end
 		if event == 'BAG_UPDATE_COOLDOWN' or event == 'SPELL_UPDATE_COOLDOWN'
 			or event == 'ACTIONBAR_UPDATE_COOLDOWN' then
@@ -2983,8 +3012,8 @@ local function ensureEvents()
 	-- Existing event dispatch is pcall-guarded (no global error handler is
 	-- replaced): a failure is posted to chat so it is visible without a taint
 	-- trace.
-	events:SetScript('OnEvent', function(frame, event, arg1)
-		local ok, err = pcall(handleEvent, frame, event, arg1)
+	events:SetScript('OnEvent', function(frame, event, arg1, arg2)
+		local ok, err = pcall(handleEvent, frame, event, arg1, arg2)
 		if not ok then
 			say('CPEQ: event ' .. tostring(event) .. ' failed: ' .. tostring(err))
 		end
@@ -3106,6 +3135,8 @@ do
 			overlayLevel = scalar(method(iconOverlay, 'GetFrameLevel')),
 			overlayEffectiveAlpha = scalar(method(iconOverlay, 'GetEffectiveAlpha')),
 			candidate = candidate and candidate.key, candidateActive = candidateActive,
+			candidateAutoEligible = candidate and candidate.meta and scalar(candidate.meta.autoEligible),
+			candidateAutoReason = candidate and candidate.meta and scalar(candidate.meta.autoReason),
 			appliedCandidate = appliedCandidate,
 			appliedItem = scalar(method(button, 'GetAttribute', 'item')),
 			appliedSpell = scalar(method(button, 'GetAttribute', 'spell')),
