@@ -792,6 +792,8 @@ local function loadMod(opts)
 		}
 		G.GetQuestLogSpecialItemInfo = function() return T.questItem end
 	end
+	G.C_Item = G.C_Item or {}
+	G.C_Item.IsUsableItem = G.C_Item.IsUsableItem or function() return true end
 	if opts.setup then opts.setup(T) end
 	local chunk, err = loadchunk(opts.source or SOURCE, ADDON_FILE)
 	if not chunk then error('addon load error: ' .. tostring(err)) end
@@ -1267,7 +1269,7 @@ do
 	} })
 	local attrs = T.button.attrs
 	local function auto(id) return attrs.macroItem1 == EXTRA_AUTO .. useSoft('item:' .. id) end
-	check(attrs.item == nil and #M.GetCandidates() == 4, 'P-auto: missing APIs keep manual candidates only')
+	check(auto(101) and #M.GetCandidates() == 4, 'P-auto: unknown locations retain discovery order')
 	local mapID, distances = 77, { [1001] = 10000, [1002] = 20, [1003] = 200, [1004] = 1 }
 	G.C_Map = { GetBestMapForUnit = function(unit) if unit == 'player' then return mapID end end }
 	G.C_QuestLog.GetQuestsOnMap = function(map)
@@ -1294,9 +1296,9 @@ do
 	check(not M.IsCandidateActive() and auto(102), 'P-auto: removed selection returns to AUTO')
 	distances[1001], distances[1002] = math.huge, -1
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(attrs.item == nil and M.GetCandidates()[2].key == 'item:102'
+	check(auto(101) and M.GetCandidates()[2].key == 'item:102'
 		and M.GetCandidates()[3].key == 'item:104',
-		'P-auto: rejected distances clear AUTO without dropping items')
+		'P-auto: rejected distances fall back to discovery order')
 	distances[1002] = 0
 	G.SlashCmdList.CPSMART('candidates')
 	check(auto(102), 'P-auto: listing candidates refreshes the Y payload when the top item changes')
@@ -2595,7 +2597,7 @@ do
 end
 
 -- Z10a: Retail ConsolePort layout widgets take precedence and can arrive late.
-do
+if not SOURCE:find('local function refreshSmartCrossbar()', 1, true) then
 	local group, cluster = 'ConsolePortGroupCrossbar_PAD4', 'CPB_PAD4'
 	local T, M = loadMod({
 		noEqb = true, extraFrame = true, extraShown = true, extraTexture = 424242,
@@ -2638,6 +2640,33 @@ do
 	check(M.GetIconState() == cluster and overlay.point[2] == clusterButton,
 		'Z10a: hidden Crossbar yields to visible Cluster')
 	check(tip.hidden == hidden + 1, 'Z10a: reanchor leaves another owner’s tooltip alone')
+else
+	-- The installed Crossbar integration replaces, rather than reanchors,
+	-- the floating Smart overlay over the real Retail Y widgets.
+	local group, cluster = 'ConsolePortGroupCrossbar_PAD4', 'CPB_PAD4'
+	local widget, provider
+	local T, M = loadMod({
+		modelOwnerBindings = true, iconFrames = { cluster, group },
+		setup = function()
+			G[group].IsVisible = function() return true end
+			G[cluster].IsVisible = function() return false end
+			G.ConsolePortBarManager = {
+				SetSmartCrossbarPresentation = function(_, w, read) widget, provider = w, read end,
+				RefreshCrossbarPresentation = function() end,
+			}
+		end,
+	})
+	M.RefreshIcon()
+	local kind, id = provider()
+	check(widget == G[group] and not T.iconOverlay and kind == 'item' and id == 12345,
+		'Z10a: Crossbar owns the rendered slot; Smart publishes the applied item')
+	G[group].IsVisible = function() return false end
+	G[cluster].IsVisible = function() return true end
+	M.RefreshIcon()
+	check(widget == G[cluster] and not T.iconOverlay, 'Z10a: hidden Crossbar yields to visible Cluster')
+	T.button:SetAttribute('state-visible', 'hide')
+	check(provider() == nil, 'Z10a: native handoff stops Smart presentation')
+	G.ConsolePortBarManager = nil
 end
 
 -- Z11: 0.11.2 P6 -- GetActionInfo scan finds the extra action on a real bar --
@@ -3249,7 +3278,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.17', 'AC: version is 0.11.17')
+	check(M.Version == '0.11.18', 'AC: version is 0.11.18')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -3745,6 +3774,7 @@ do
 			items = { [700] = { '|Hitem:700700:0:0|h[Watch Item]|h' } },
 			watches = { 700 },
 		},
+		setup = function() G.C_QuestLog.IsOnQuest = function(id) return id == 700 end end,
 	})
 	local c = hasCandidate(M, 'item:700700')
 	check((T.questCalls.watchNum or 0) >= 1, 'AG1: GetNumQuestWatches was read')
@@ -4190,7 +4220,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.17', 'Y: code version is 0.11.17')
+	check(M.Version == '0.11.18', 'Y: code version is 0.11.18')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4220,14 +4250,15 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.17',
-		'AI1: file scope completed despite a rejected event (version 0.11.17)')
+	check(M ~= nil and M.Version == '0.11.18',
+		'AI1: file scope completed despite a rejected event (version 0.11.18)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
 	for _ in pairs(T.events) do registered = registered + 1 end
-	check(registered == 26,
-		'AI1: the other 26 events are registered (got ' .. tostring(registered) .. ')')
+	local expected = SOURCE:find("RegisterEventSafe(events, 'ACTIONBAR_UPDATE_USABLE')", 1, true) and 27 or 26
+	check(registered == expected,
+		'AI1: the other events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
 		and T.events.PLAYER_SOFT_INTERACT_CHANGED == true,
 		'AI1: ADDON_LOADED, first and last events still registered')
@@ -4239,14 +4270,14 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.17',
+	check(M2 ~= nil and M2.Version == '0.11.18',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
 	local registered2 = 0
 	for _ in pairs(T2.events) do registered2 = registered2 + 1 end
-	check(registered2 == 26,
-		'AI2: the other 26 events are registered (got ' .. tostring(registered2) .. ')')
+	check(registered2 == expected,
+		'AI2: the other events are registered (got ' .. tostring(registered2) .. ')')
 	check(T2.events.ADDON_LOADED == true and M2.GetButton() ~= nil,
 		'AI2: initOnce() still ran from ADDON_LOADED')
 	G.SlashCmdList.CPSMART('status')
@@ -4509,15 +4540,17 @@ do
 	slots[#slots + 1] = { 508, true, 701, true }
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	check(hasCandidate(M, 'item:508') ~= nil, 'AN: bag update discovers an acquired item')
+	check(not hasCandidate(M, 'item:504') and not hasCandidate(M, 'item:505'),
+		'AN: neither a quest marker without ID nor a quest starter is eligible')
 	local reads = T.bagReads
-	distance[701] = 1000001
+	distance[701] = 1000002
 	T.combat = true
 	if T.proximityTick then T.proximityTick() end
 	check(a.item == 'item:501' and T.bagReads == reads, 'AN: no movement refresh in combat')
 	T.combat = false
 	if T.proximityTick then T.proximityTick() end
-	check(a.item == nil and T.bagReads == reads and next(T.button.overrides) == nil,
-		'AN: movement releases AUTO without rescanning bags')
+	check(a.item == 'item:502' and T.bagReads == reads and T.button.overrides.PAD4 == T.button,
+		'AN: movement ranks the nearer distant item without rescanning bags')
 	distance[701] = 100
 	if T.proximityTick then T.proximityTick() end
 	check(a.item == 'item:501' and T.bagReads == reads, 'AN: movement can reclaim Y without a zone event')
@@ -4532,7 +4565,7 @@ do
 	check(a.item == 'item:503', 'AN: exact current-map objective qualifies without a distance')
 	complete[703] = true
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(a.item == nil and not hasCandidate(M, 'item:503'), 'AN: completed bag-only quest clears')
+	check(a.item == 'item:501' and not hasCandidate(M, 'item:503'), 'AN: completed bag-only quest clears')
 	onQuest[701] = false
 	T.fireEvent('QUEST_TURNED_IN')
 	check(not hasCandidate(M, 'item:501'), 'AN: no longer active quest clears even with stale bag metadata')
@@ -4610,8 +4643,8 @@ do
 	check(T.bagReads == reads and #M.GetCandidates() == 0, 'AP: unrelated/failed item loads do not rescan')
 	T.fireEvent('ITEM_DATA_LOAD_RESULT', 531, true)
 	local candidate = hasCandidate(M, 'item:531')
-	check(candidate and candidate.meta.autoReason == 'no-locality' and T.button.attrs.item == nil,
-		'AP: matching load discovers active ID without marker, but not without locality')
+	check(candidate and candidate.meta.autoReason == 'unknown-locality-fallback' and T.button.attrs.item == 'item:531',
+		'AP: matching load discovers usable active ID without marker or locality')
 	near, usable = true, nil
 	if T.proximityTick then T.proximityTick() end
 	candidate = hasCandidate(M, 'item:531')
@@ -4621,6 +4654,86 @@ do
 	if T.proximityTick then T.proximityTick() end
 	check(T.button.attrs.item == 'item:531' and T.button.overrides.PAD4 == T.button,
 		'AP: discovered item owns Y once local and positively usable')
+end
+
+-- AQ: native quest 12053 provides 36738 even when the map APIs know nothing.
+do
+	local distance, continent, competitor, poi, complete, usable, active = nil, nil, false, false, false, true, true
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function()
+		G.GetQuestLogSpecialItemInfo = function(index)
+			return index == 1 and 'item:36738' or 'item:36739', nil, nil, true
+		end
+		G.C_QuestLog = {
+			GetNumQuestLogEntries = function() return competitor and 2 or 1 end,
+			GetInfo = function(index) return { questID = 12052 + index, questLogIndex = index } end,
+			IsOnQuest = function() return active end,
+			IsComplete = function() return complete end,
+			GetQuestsOnMap = function() return poi and { { questID = 12053, mapID = 88, isQuestStart = false } } or {} end,
+			GetDistanceSqToQuest = function(id)
+				if id == 12053 then return distance, continent end
+				if competitor == 'near' then return 100, true end
+			end,
+		}
+		G.C_Map = { GetBestMapForUnit = function() return 88 end }
+		G.C_Item = { IsUsableItem = function() return usable end }
+	end })
+	local function checkAuto(item, reason, label)
+		local candidate = hasCandidate(M, 'item:36738')
+		check(T.button.attrs.item == item and candidate and candidate.meta.autoReason == reason,
+			'AQ: ' .. label)
+	end
+	checkAuto('item:36738', 'unknown-locality-fallback', 'usable native item claims Y without POI/distance')
+	check(T.button.overrides.PAD4 == T.button, 'AQ: fallback borrows PAD4')
+	distance, continent = 1000001, true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto('item:36738', 'distant-fallback', 'confirmed far remains eligible')
+	distance, continent = nil, false
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto('item:36738', 'off-continent-fallback', 'off-continent is distinct from unknown')
+	continent, competitor = nil, true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto('item:36738', 'unknown-locality-fallback', 'multiple unknown candidates fall back in discovery order')
+	distance, continent = 1000001, true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto('item:36738', 'distant-fallback', 'valid distance wins over unknown')
+	competitor = 'near'
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto('item:36739', 'distant-fallback', 'known nearby candidate wins')
+	competitor, usable, distance, continent = false, nil, nil, nil
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto(nil, 'usability-unknown', 'unknown usability blocks fallback')
+	usable, complete = true, true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto(nil, 'quest-complete', 'completed quest blocks fallback despite showWhenComplete')
+	complete, active = false, false
+	T.fireEvent('QUEST_LOG_UPDATE')
+	checkAuto(nil, 'quest-not-active', 'inactive quest blocks fallback')
+end
+
+-- Incoming loot with no native quest item link or locality.
+do
+	local slot, questID
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function()
+		G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
+			GetContainerItemID = function() return slot end,
+			GetContainerItemQuestInfo = function() return { isQuestItem = true, isActive = true, questID = questID } end,
+		}
+		G.C_QuestLog = {
+			IsOnQuest = function(id) return id == 12053 end,
+			IsComplete = function() return false end,
+		}
+		G.C_Item = { IsUsableItem = function() return true end, GetItemSpell = function() return 'Use', 1 end }
+	end })
+	slot, questID = 36738, 12053
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(T.button.attrs.item == 'item:36738' and T.button.overrides.PAD4 == T.button
+		and hasCandidate(M, 'item:36738').meta.source == 'bag',
+		'AR: newly looted usable quest item claims Y without native special link or locality')
+	questID = nil
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(T.button.attrs.item == nil and not hasCandidate(M, 'item:36738'),
+		'AR: an active quest marker with no ID does not establish an association')
 end
 
 local totalForbidden = 0

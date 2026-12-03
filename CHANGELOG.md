@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.18 - 2026-12-03
+
+- AUTO ranks usable active quest items by current-map objective, confirmed nearby distance, then other valid distances. Items with no usable distance remain eligible in discovery order, including native item `36738` for quest `12053`. Candidate diagnostics distinguish distant, off-continent and unknown locality.
+- Newly looted carried items can claim Y without a quest-log special link once the bag APIs identify an active quest and confirm a usable item-use spell. Missing quest IDs, quest starters and collection-only items do not qualify. Native extra action, manual selection and combat deferral are unchanged.
+
 ## 0.11.17 - 2026-12-03
 
 - 성공한 `ITEM_DATA_LOAD_RESULT`가 가방에서 확인한 아이템 ID와 일치하면 가방 후보를 다시 읽는다. 퀘스트 ID와 활성 상태가 확인되면 별도 가방 표식은 요구하지 않는다.

@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.17'
+M.Version = '0.11.18'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -837,14 +837,10 @@ local MAX_NONQUEST_CANDIDATES = 8
 local candidateActive = false -- session only; manual item/spell/extra take over
 local stampCandidate         -- forward: defined right after refreshIcon
 
--- Best-effort read-only item check. Missing API or any error means "unknown",
--- which keeps the candidate; an explicit false drops it. Never throws.
 local function usableItem(id)
 	local C_Item = rawget(_G, 'C_Item')
-	if not (C_Item and type(C_Item.IsUsableItem) == 'function') then return true end
-	local ok, usable = pcall(C_Item.IsUsableItem, id)
-	if not ok then return true end
-	return not readable(usable) or usable ~= false
+	local usable = safeCall(C_Item and C_Item.IsUsableItem, id)
+	if readable(usable) and type(usable) == 'boolean' then return usable end
 end
 
 -- Borean Tundra: this quest can require the item without a native special link.
@@ -970,18 +966,19 @@ end
 local function questDistanceSq(questLog, questID)
 	if not questID or type(questLog.GetDistanceSqToQuest) ~= 'function' then return nil end
 	local ok, distance, onContinent = pcall(questLog.GetDistanceSqToQuest, questID)
+	if ok and readable(onContinent) and onContinent == false then return nil, true end
 	if ok and readable(onContinent) and onContinent == true and readable(distance)
 		and type(distance) == 'number' and distance >= 0 and distance < math.huge then
 		return distance
 	end
 end
 
--- ExtraQuestButton uses 1000 yards as its nearby cutoff. Same continent
--- alone is not evidence of proximity; exact-map objective POIs also qualify.
+-- Proximity ranks eligible items; it does not decide eligibility.
 local NEARBY_QUEST_DISTANCE_SQ = 1000 * 1000
 local function rankBefore(a, b)
 	if a.autoEligible ~= b.autoEligible then return a.autoEligible end
 	if a.localPOI ~= b.localPOI then return a.localPOI end
+	if a.nearby ~= b.nearby then return a.nearby end
 	if a.distance ~= b.distance then return (a.distance or math.huge) < (b.distance or math.huge) end
 	return a.order < b.order
 end
@@ -995,11 +992,9 @@ local function collectCandidates()
 	local localIDs
 	local function addQuestItem(itemID, questID, source, ownedQuestItem)
 		if not itemID then return end
-		local usable, hasUseSpell = nil, true
+		local usable, hasUseSpell = usableItem(itemID), true
 		if source == 'bag' then
 			local items = rawget(_G, 'C_Item')
-			usable = safeCall(items and items.IsUsableItem, itemID)
-			if not readable(usable) or type(usable) ~= 'boolean' then usable = nil end
 			local getSpell = items and items.GetItemSpell or rawget(_G, 'GetItemSpell')
 			if type(getSpell) == 'function' then
 				local ok, _, spellID = pcall(getSpell, itemID)
@@ -1007,25 +1002,36 @@ local function collectCandidates()
 			else
 				hasUseSpell = false
 			end
-		else
-			usable = ownedQuestItem or usableItem(itemID)
 		end
-		if not usable and source ~= 'bag' then return end
+		if ownedQuestItem then usable = true end -- existing target-dependent exception
+		if usable == false and source ~= 'bag' then return end
+		local onQuest = questID and safeCall(C_QuestLog.IsOnQuest, questID)
+		local complete = questID and safeCall(C_QuestLog.IsComplete, questID)
+		local active = questID ~= nil and (readable(onQuest) and onQuest == true
+			or ((source == 'questlog' or ownedQuestItem ~= nil)
+				and not (readable(onQuest) and onQuest == false)))
+		local completed = readable(complete) and complete == true
 		localIDs = localIDs or localQuestIDs(C_QuestLog)
 		if questID and distances[questID] == nil then
-			distances[questID] = questDistanceSq(C_QuestLog, questID) or false
+			local distance, offContinent = questDistanceSq(C_QuestLog, questID)
+			distances[questID] = { distance = distance, offContinent = offContinent }
 		end
 		local key = 'item:' .. itemID
 		local prior = ranks[key]
-		local rank = { localPOI = localIDs[questID] == true, distance = distances[questID] or nil,
+		local location = distances[questID]
+		local distance = location and location.distance
+		local offContinent = location and location.offContinent
+		local rank = { localPOI = not offContinent and localIDs[questID] == true, distance = distance,
+			nearby = distance ~= nil and distance <= NEARBY_QUEST_DISTANCE_SQ,
 			order = prior and prior.order or #list + 1 }
-		rank.autoEligible = questID ~= nil and not not usable and hasUseSpell and (rank.localPOI
-			or (rank.distance ~= nil and rank.distance <= NEARBY_QUEST_DISTANCE_SQ))
+		rank.autoEligible = active and not completed and usable == true and hasUseSpell
 		local reason = not questID and 'no-quest-id'
+			or not active and 'quest-not-active' or completed and 'quest-complete'
 			or usable == false and 'not-usable' or usable == nil and 'usability-unknown'
 			or not hasUseSpell and 'no-use-spell'
-			or rank.localPOI and 'local-poi' or rank.autoEligible and 'nearby'
-			or rank.distance and 'too-far' or 'no-locality'
+			or rank.localPOI and 'local-poi' or rank.nearby and 'nearby'
+			or distance and 'distant-fallback' or offContinent and 'off-continent-fallback'
+			or 'unknown-locality-fallback'
 		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible, autoReason = reason }
 		if not prior then
 			addCandidate(list, seen, 'item', itemID, meta)
@@ -1317,8 +1323,8 @@ local function bestAutoItem()
 	if best and best.kind == 'item' and best.meta.autoEligible then return best end
 end
 
--- AUTO borrows Y only for a discovered quest item with locality evidence.
--- ExtraQuestButton's item attribute does not prove association or locality.
+-- AUTO borrows Y for the highest-ranked eligible quest item.
+-- ExtraQuestButton's item attribute does not prove association.
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
