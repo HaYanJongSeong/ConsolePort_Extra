@@ -3278,7 +3278,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.20', 'AC: version is 0.11.20')
+	check(M.Version == '0.11.21', 'AC: version is 0.11.21')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4219,7 +4219,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.20', 'Y: code version is 0.11.20')
+	check(M.Version == '0.11.21', 'Y: code version is 0.11.21')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4249,8 +4249,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.20',
-		'AI1: file scope completed despite a rejected event (version 0.11.20)')
+	check(M ~= nil and M.Version == '0.11.21',
+		'AI1: file scope completed despite a rejected event (version 0.11.21)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4269,7 +4269,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.20',
+	check(M2 ~= nil and M2.Version == '0.11.21',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4531,7 +4531,7 @@ do
 		end,
 	})
 	local a = T.button.attrs
-	check(#M.GetCandidates() == 4 and hasCandidate(M, 'item:503') and hasCandidate(M, 'item:509')
+	check(#M.GetCandidates() == 5 and hasCandidate(M, 'item:503') and hasCandidate(M, 'item:509')
 		and a.item == 'item:501' and T.button.overrides.PAD4 == T.button, 'AN: startup finds only unambiguous owned active quest items; 1000yd qualifies')
 	local collection = hasCandidate(M, 'item:509')
 	check(collection and collection.meta.autoReason == 'no-use-spell' and not collection.meta.autoEligible,
@@ -4539,8 +4539,8 @@ do
 	slots[#slots + 1] = { 508, true, 701, true }
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	check(hasCandidate(M, 'item:508') ~= nil, 'AN: bag update discovers an acquired item')
-	check(not hasCandidate(M, 'item:504') and not hasCandidate(M, 'item:505'),
-		'AN: neither a quest marker without ID nor a quest starter is eligible')
+	check(hasCandidate(M, 'item:504') and not hasCandidate(M, 'item:505'),
+		'AN: an actionable quest marker without ID is eligible, a quest starter is not')
 	local reads = T.bagReads
 	distance[701] = 1000002
 	T.combat = true
@@ -4600,10 +4600,11 @@ do
 		G.C_Item = { IsUsableItem = function() return usable end, GetItemSpell = function() return 'Use', 1 end }
 	end })
 	T.fireEvent('BAG_UPDATE_DELAYED')
-	check(#M.GetCandidates() == 0, 'AO: incomplete metadata and quest starters are excluded')
+	check(#M.GetCandidates() == 1 and T.button.attrs.item == 'item:521',
+		'AO: warm marker requires no quest ID or transient usability; quest starter excluded')
 	ready = true
 	G.SlashCmdList.CPSMART('candidates')
-	check(#M.GetCandidates() == 1 and hasCandidate(M, 'item:521') and T.button.attrs.item == 'item:521',
+	check(#M.GetCandidates() == 1 and hasCandidate(M, 'item:521').meta.questID == 751 and T.button.attrs.item == 'item:521',
 		'AO: explicit listing finds and auto-assigns the currently unusable bag item')
 	owned = false
 	G.SlashCmdList.CPSMART('candidates')
@@ -4659,6 +4660,11 @@ end
 do
 	local distance, continent, competitor, poi, complete, usable, active = nil, nil, false, false, false, true, true
 	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function()
+		G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == 0 and complete == 'hidden' and 1 or 0 end,
+			GetContainerItemID = function() return 36738 end,
+			GetContainerItemQuestInfo = function() return { isQuestItem = true, isActive = false } end,
+		}
 		G.GetQuestLogSpecialItemInfo = function(index)
 		return index == 1 and 'item:36738' or 'item:36739', nil, nil, complete ~= 'hidden'
 		end
@@ -4674,7 +4680,8 @@ do
 			end,
 		}
 		G.C_Map = { GetBestMapForUnit = function() return 88 end }
-		G.C_Item = { IsUsableItem = function(id) if id == 36738 then return usable end return false end }
+		G.C_Item = { IsUsableItem = function(id) if id == 36738 then return usable end return false end,
+			GetItemSpell = function() return 'Use', 1 end }
 	end })
 	local function checkAuto(item, reason, label)
 		local candidate = hasCandidate(M, 'item:36738')
@@ -4708,7 +4715,7 @@ do
 	complete = 'hidden'
 	T.fireEvent('QUEST_LOG_UPDATE')
 	check(not hasCandidate(M, 'item:36738') and T.button.attrs.item == nil,
-		'AQ: a completed hidden special item stays out of the candidate list and off Y')
+		'AQ: a completed hidden special item stays out of the candidate list even with an actionable bag marker')
 	complete, active = false, false
 	T.fireEvent('QUEST_LOG_UPDATE')
 	checkAuto(nil, 'quest-not-active', 'inactive quest blocks fallback')
@@ -4716,18 +4723,34 @@ end
 
 -- Incoming loot with no native quest item link or locality.
 do
-	local slot, questID
+	local slot, questID, competitors
+	local rows = {
+		{ 36738, true, nil, false }, -- duplicate stack with no linked quest
+		{ 36739, true, 12054, true }, -- nearby
+		{ 36740, true, 12055, false }, -- starter / inactive
+		{ 36741, true, 12056, true }, -- complete
+		{ 36742, true, nil, false }, -- collection, no use spell
+		{ 36743, false, nil, false }, -- ordinary usable item
+		{ 36740, true, nil, false }, -- duplicate cannot revive a starter
+		{ 36741, true, nil, false }, -- duplicate cannot revive a completed quest
+	}
 	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function()
 		G.C_Container = {
-			GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
-			GetContainerItemID = function() return slot end,
-			GetContainerItemQuestInfo = function() return { isQuestItem = true, isActive = true, questID = questID } end,
+			GetContainerNumSlots = function(bag) return bag == 0 and (competitors and #rows + 1 or 1) or 0 end,
+			GetContainerItemID = function(_, i) if i == 1 then return slot end return rows[i - 1][1] end,
+			GetContainerItemQuestInfo = function(_, i)
+				if i == 1 then return { isQuestItem = true, isActive = true, questID = questID } end
+				local row = rows[i - 1]
+				return { isQuestItem = row[2], questID = row[3], isActive = row[4] }
+			end,
 		}
 		G.C_QuestLog = {
-			IsOnQuest = function(id) return id == 12053 end,
-			IsComplete = function() return false end,
+			IsOnQuest = function(id) return id ~= 12055 end,
+			IsComplete = function(id) return id == 12056 end,
+			GetDistanceSqToQuest = function(id) if id == 12054 then return 100, true end end,
 		}
-		G.C_Item = { IsUsableItem = function() return true end, GetItemSpell = function() return 'Use', 1 end }
+		G.C_Item = { IsUsableItem = function() return false end,
+			GetItemSpell = function(id) if id ~= 36742 then return 'Use', 1 end end }
 	end })
 	slot, questID = 36738, 12053
 	T.fireEvent('BAG_UPDATE_DELAYED')
@@ -4736,8 +4759,19 @@ do
 		'AR: newly looted usable quest item claims Y without native special link or locality')
 	questID = nil
 	T.fireEvent('BAG_UPDATE_DELAYED')
-	check(T.button.attrs.item == nil and not hasCandidate(M, 'item:36738'),
-		'AR: an active quest marker with no ID does not establish an association')
+	local marker = hasCandidate(M, 'item:36738')
+	check(T.button.attrs.item == 'item:36738' and marker and marker.meta.questID == nil
+		and marker.meta.autoEligible and marker.meta.autoReason == 'unknown-locality-fallback',
+		'AR: an actionable marker without ID owns Y without inventing an association')
+	competitors = true
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(T.button.attrs.item == 'item:36739' and #M.GetCandidates() == 2 and hasCandidate(M, 'item:36738'),
+		'AR: known near wins; duplicate, starter, completed, collection and unmarked rows add nothing')
+	questID = 12053
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	marker = hasCandidate(M, 'item:36738')
+	check(marker and marker.meta.questID == 12053 and marker.meta.source == 'bag' and #M.GetCandidates() == 2,
+		'AR: a verified stack retains its association over the no-ID duplicate')
 end
 
 -- AS: loot proactively loads cold data for verified active bag associations.
@@ -4749,7 +4783,8 @@ do
 				GetContainerNumSlots = function(bag) return bag == 0 and (id and 1 or 0) or 0 end,
 				GetContainerItemID = function() return id end,
 				GetContainerItemQuestInfo = function()
-					return {isActive = true, questID = id ~= 603 and 731 or nil}
+					return {isQuestItem = id == 602, isActive = id ~= 602,
+						questID = (id == 601 or id == 604) and 731 or nil}
 				end,
 			}
 			G.C_QuestLog = {IsOnQuest = function(q) return q == 731 end}
@@ -4793,13 +4828,13 @@ do
 	loaded[id] = true
 	T.fireEvent('ITEM_DATA_LOAD_RESULT', id, true)
 	check(requests[id] == 1 and applied(604) and M.GetIconSnapshot().refreshPending,
-		'AS: combat loads metadata but keeps the previous secure payload')
+		'AS: cold marker without ID requests data in combat but keeps the previous secure payload')
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
 	check(applied(id) and not M.GetIconSnapshot().refreshPending, 'AS: regen stamps deferred loot without a press')
 	id = 603
 	T.fireEvent('BAG_UPDATE_DELAYED')
-	check(not a.item and not requests[id], 'AS: never requests or infers an item with a nullable association')
+	check(not a.item and not requests[id], 'AS: never requests or infers an unmarked item without ID')
 end
 
 local totalForbidden = 0

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.21 - 2026-12-04
+
+- Queue carried, quest-marked items with a confirmed use spell even if the bag supplies no quest ID. They rank after verified quest items.
+- Request cold item data for these markers and refresh on load without pressing Y; secure changes still wait until combat ends.
+
 ## 0.11.20 - 2026-12-03
 
 - Request missing item data for verified active bag quest items. A successful load for a carried item refreshes the normal AUTO payload without a button press; no quest association or use spell is inferred.

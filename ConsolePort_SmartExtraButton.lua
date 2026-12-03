@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.20'
+M.Version = '0.11.21'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -797,7 +797,7 @@ local function itemIdFromQuestInfo(index, questID, questLog)
 	if id and questID and readable(showWhenComplete) and showWhenComplete == false
 		and type(questLog.IsComplete) == 'function' then
 		local ok, complete = pcall(questLog.IsComplete, questID)
-		if ok and readable(complete) and complete == true then return nil end
+		if ok and readable(complete) and complete == true then return nil, id end
 	end
 	return id
 end
@@ -846,13 +846,14 @@ local function ownedQuest11617Item(questLog)
 	if isPositiveInt(safeCall(items and items.GetItemCount, 34772)) then return 34772 end
 end
 
--- Retail 12.1.5: a bag quest marker alone cannot identify an active quest.
+-- A bag quest marker is independent of a quest association and does not
+-- identify a quest. Marker-only rows still need a confirmed use spell.
 -- Read only carried bags (including the reagent bag), not bank/account slots.
 local bagQuestItems
 local lootRefresh = {requested = {}}
 
 -- Cold item data can hide the use spell or icon just after loot. Request it
--- for verified bag rows; the matching item event takes the normal rescan path.
+-- for eligible bag rows; the matching item event takes the normal rescan path.
 function lootRefresh.requestBagItemData(items, itemID)
 	if not items or type(items.IsItemDataCachedByID) ~= 'function'
 		or type(items.RequestLoadItemDataByID) ~= 'function' or lootRefresh.requested[itemID] then return end
@@ -863,9 +864,9 @@ function lootRefresh.requestBagItemData(items, itemID)
 end
 
 local function scanBagQuestItems(questLog)
-	local list, seen = { carried = {} }, {}
+	local list, seen, excluded = { carried = {} }, {}, {}
 	local container = rawget(_G, 'C_Container')
-	if not (container and questLog and type(questLog.IsOnQuest) == 'function'
+	if not (container
 		and type(container.GetContainerNumSlots) == 'function'
 		and type(container.GetContainerItemID) == 'function'
 		and type(container.GetContainerItemQuestInfo) == 'function') then return list end
@@ -878,29 +879,40 @@ local function scanBagQuestItems(questLog)
 			local info = itemID and safeCall(container.GetContainerItemQuestInfo, bag, slot)
 			-- Blizzard's bag UI treats questID and isQuestItem as independent
 			-- markers. A readable active association is stronger than either.
-			if readable(info) and type(info) == 'table' and readable(info.isActive) and info.isActive == true then
+			if readable(info) and type(info) == 'table' then
 				local questID = isPositiveInt(info.questID)
+				local isActive = info.isActive
+				local verified = false
 				if questID then
 					if active[questID] == nil then
-						local onQuest = safeCall(questLog.IsOnQuest, questID)
-						local complete = safeCall(questLog.IsComplete, questID)
-						active[questID] = readable(onQuest) and onQuest == true
-							and not (readable(complete) and complete == true)
+						local onQuest = safeCall(questLog and questLog.IsOnQuest, questID)
+						local complete = safeCall(questLog and questLog.IsComplete, questID)
+						active[questID] = ((readable(complete) and complete == true)
+							or (readable(onQuest) and onQuest == false)) and 'excluded'
+							or (readable(onQuest) and onQuest == true)
 					end
-					if active[questID] then
-						local row = seen[itemID]
-						if not row then
-							row = { itemID = itemID, questID = questID }
-							seen[itemID], list[#list + 1] = row, row
-						elseif row.questID ~= questID then
-							-- A macro uses the item ID, not an individual stack.
-							row.ambiguous = true
-						end
+					if active[questID] == 'excluded' or (readable(isActive) and isActive == false) then
+						excluded[itemID] = true
+					end
+					verified = active[questID] == true and readable(isActive) and isActive == true
+				end
+				-- Blizzard marks starters with a positive quest ID and isActive=false.
+				-- Without an ID, isActive may be false even on quest-marked items.
+				if verified or (not questID and readable(info.isQuestItem) and info.isQuestItem == true) then
+					local row = seen[itemID]
+					if not row then
+						row = { itemID = itemID, questID = questID }
+						seen[itemID], list[#list + 1] = row, row
+					elseif verified then
+						-- A macro uses the item ID, not an individual stack.
+						if row.questID and row.questID ~= questID then row.ambiguous = true end
+						row.questID = row.questID or questID
 					end
 				end
 			end
 		end
 	end
+	list.excluded = excluded
 	for itemID in pairs(lootRefresh.requested) do
 		if not list.carried[itemID] then lootRefresh.requested[itemID] = nil end
 	end
@@ -990,6 +1002,7 @@ local function rankBefore(a, b)
 	if a.localPOI ~= b.localPOI then return a.localPOI end
 	if a.nearby ~= b.nearby then return a.nearby end
 	if a.distance ~= b.distance then return (a.distance or math.huge) < (b.distance or math.huge) end
+	if a.markerOnly ~= b.markerOnly then return not a.markerOnly end
 	return a.order < b.order
 end
 
@@ -998,10 +1011,16 @@ local function collectCandidates()
 	local previousKey = previous and (previous.kind .. ':' .. previous.id)
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
-	local ranks, distances = {}, {}
+	local ranks, distances, excluded = {}, {}, {}
 	local localIDs
+	local function questItem(index, questID)
+		local itemID, hiddenID = itemIdFromQuestInfo(index, questID, C_QuestLog)
+		if hiddenID then excluded[hiddenID] = true end
+		return itemID
+	end
 	local function addQuestItem(itemID, questID, source, ownedQuestItem)
 		if not itemID then return end
+		local markerOnly = source == 'bag' and not questID
 		-- A native special item or the explicit quest fallback is already use
 		-- evidence. Carried bag items additionally need a confirmed use spell.
 		-- Current usability (e.g. target or range) is not eligibility evidence.
@@ -1016,6 +1035,7 @@ local function collectCandidates()
 			else
 				hasUseSpell = false
 			end
+			if markerOnly and not hasUseSpell then return end
 		end
 		local onQuest = questID and safeCall(C_QuestLog.IsOnQuest, questID)
 		local complete = questID and safeCall(C_QuestLog.IsComplete, questID)
@@ -1023,6 +1043,7 @@ local function collectCandidates()
 			or ((source == 'questlog' or ownedQuestItem ~= nil)
 				and not (readable(onQuest) and onQuest == false)))
 		local completed = readable(complete) and complete == true
+		if completed or (readable(onQuest) and onQuest == false) then excluded[itemID] = true end
 		localIDs = localIDs or localQuestIDs(C_QuestLog)
 		if questID and distances[questID] == nil then
 			local distance, offContinent = questDistanceSq(C_QuestLog, questID)
@@ -1035,9 +1056,10 @@ local function collectCandidates()
 		local offContinent = location and location.offContinent
 		local rank = { localPOI = not offContinent and localIDs[questID] == true, distance = distance,
 			nearby = distance ~= nil and distance <= NEARBY_QUEST_DISTANCE_SQ,
+			markerOnly = markerOnly,
 			order = prior and prior.order or #list + 1 }
-		rank.autoEligible = active and not completed and hasUseSpell
-		local reason = not questID and 'no-quest-id'
+		rank.autoEligible = (active or markerOnly) and not completed and hasUseSpell
+		local reason = markerOnly and 'unknown-locality-fallback' or not questID and 'no-quest-id'
 			or not active and 'quest-not-active' or completed and 'quest-complete'
 			or not hasUseSpell and 'no-use-spell'
 			or rank.localPOI and 'local-poi' or rank.nearby and 'nearby'
@@ -1071,7 +1093,7 @@ local function collectCandidates()
 				-- GetInfo.questLogIndex wins outright.
 				local index = info and isPositiveInt(info.questLogIndex)
 				if questID and not index then index = questLogIndex(questID, i) end
-				local itemID = itemIdFromQuestInfo(index or i, questID, C_QuestLog)
+				local itemID = questItem(index or i, questID)
 				local ownedQuestItem
 				if questID == 11617 and (not itemID or itemID == 34772) then
 					ownedQuestItem = ownedQuest11617Item(C_QuestLog)
@@ -1092,7 +1114,7 @@ local function collectCandidates()
 			for i = 1, num do
 				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForQuestWatchIndex, i))
 				if questID then
-					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil), questID, C_QuestLog)
+					local itemID = questItem(questLogIndex(questID, nil), questID)
 					addQuestItem(itemID, questID, 'watch')
 				end
 			end
@@ -1110,7 +1132,7 @@ local function collectCandidates()
 			for i = 1, num do
 				local questID = isPositiveInt(safeCall(C_QuestLog.GetQuestIDForWorldQuestWatchIndex, i))
 				if questID then
-					local itemID = itemIdFromQuestInfo(questLogIndex(questID, nil), questID, C_QuestLog)
+					local itemID = questItem(questLogIndex(questID, nil), questID)
 					addQuestItem(itemID, questID, 'worldwatch')
 				end
 			end
@@ -1119,7 +1141,9 @@ local function collectCandidates()
 
 	bagQuestItems = bagQuestItems or scanBagQuestItems(C_QuestLog)
 	for _, row in ipairs(bagQuestItems) do
-		if not row.ambiguous then addQuestItem(row.itemID, row.questID, 'bag') end
+		if not row.ambiguous and (row.questID or not (excluded[row.itemID] or bagQuestItems.excluded[row.itemID])) then
+			addQuestItem(row.itemID, row.questID, 'bag')
+		end
 	end
 
 	table.sort(list, function(a, b) return rankBefore(ranks[a.key], ranks[b.key]) end)
