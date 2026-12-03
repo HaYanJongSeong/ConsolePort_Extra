@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.18'
+M.Version = '0.11.19'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -837,12 +837,6 @@ local MAX_NONQUEST_CANDIDATES = 8
 local candidateActive = false -- session only; manual item/spell/extra take over
 local stampCandidate         -- forward: defined right after refreshIcon
 
-local function usableItem(id)
-	local C_Item = rawget(_G, 'C_Item')
-	local usable = safeCall(C_Item and C_Item.IsUsableItem, id)
-	if readable(usable) and type(usable) == 'boolean' then return usable end
-end
-
 -- Borean Tundra: this quest can require the item without a native special link.
 local function ownedQuest11617Item(questLog)
 	local complete = safeCall(questLog.IsComplete, 11617)
@@ -992,7 +986,10 @@ local function collectCandidates()
 	local localIDs
 	local function addQuestItem(itemID, questID, source, ownedQuestItem)
 		if not itemID then return end
-		local usable, hasUseSpell = usableItem(itemID), true
+		-- A native special item or the explicit quest fallback is already use
+		-- evidence. Carried bag items additionally need a confirmed use spell.
+		-- Current usability (e.g. target or range) is not eligibility evidence.
+		local hasUseSpell = true
 		if source == 'bag' then
 			local items = rawget(_G, 'C_Item')
 			local getSpell = items and items.GetItemSpell or rawget(_G, 'GetItemSpell')
@@ -1003,8 +1000,6 @@ local function collectCandidates()
 				hasUseSpell = false
 			end
 		end
-		if ownedQuestItem then usable = true end -- existing target-dependent exception
-		if usable == false and source ~= 'bag' then return end
 		local onQuest = questID and safeCall(C_QuestLog.IsOnQuest, questID)
 		local complete = questID and safeCall(C_QuestLog.IsComplete, questID)
 		local active = questID ~= nil and (readable(onQuest) and onQuest == true
@@ -1024,10 +1019,9 @@ local function collectCandidates()
 		local rank = { localPOI = not offContinent and localIDs[questID] == true, distance = distance,
 			nearby = distance ~= nil and distance <= NEARBY_QUEST_DISTANCE_SQ,
 			order = prior and prior.order or #list + 1 }
-		rank.autoEligible = active and not completed and usable == true and hasUseSpell
+		rank.autoEligible = active and not completed and hasUseSpell
 		local reason = not questID and 'no-quest-id'
 			or not active and 'quest-not-active' or completed and 'quest-complete'
-			or usable == false and 'not-usable' or usable == nil and 'usability-unknown'
 			or not hasUseSpell and 'no-use-spell'
 			or rank.localPOI and 'local-poi' or rank.nearby and 'nearby'
 			or distance and 'distant-fallback' or offContinent and 'off-continent-fallback'

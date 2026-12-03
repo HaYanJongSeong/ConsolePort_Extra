@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.18** — Y(PAD4)는 사용 가능한 진행 중 퀘스트 아이템 중 가까운 후보를 우선한다. 가까운 후보가 없으면 멀거나 위치를 모르는 후보도 선택한다. 새로 주운 가방 아이템은 진행 중 퀘스트 ID와 사용 주문이 확인되면 후보에 포함된다. `/cpsmart candidates`에서 자동 배정 사유를 확인할 수 있다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
+현재 버전: **0.11.19** — Y(PAD4)는 진행 중 퀘스트의 사용형 아이템 중 가까운 후보를 우선한다. 멀거나 지금 사용할 수 없어도 후보에서 빠지지 않는다. 가방에서만 찾은 아이템은 진행 중 퀘스트 ID와 사용 주문이 확인되어야 자동 배정된다. `/cpsmart candidates`에서 자동 배정 사유를 확인할 수 있다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -160,13 +160,13 @@ Y 단독은 원래 `EXTRAACTIONBUTTON1` 이므로 기타행동이 떠 있을 때
 1. **퀘스트 로그 전체:** `C_QuestLog.GetNumQuestLogEntries` → `GetInfo` → `questLogIndex` 우선, 없으면 `GetLogIndexForQuestID`(폴백 `GetQuestLogIndexForQuestID`) → `GetQuestLogSpecialItemInfo(로그 인덱스)` → `item:<id>`(메타 `questID`). 전역 인덱스 API 경로도 유지한다.
 2. **감시(watch) 목록:** `GetNumQuestWatches` → `GetQuestIDForQuestWatchIndex` → `GetLogIndexForQuestID` → 같은 아이템 경로.
 3. **월드퀘스트 워치 목록 (0.11.1):** `GetNumWorldQuestWatches` → `GetQuestIDForWorldQuestWatchIndex` → `GetLogIndexForQuestID` → 같은 아이템 경로. 두 API가 모두 `type(...) == 'function'`일 때만 읽고, 없으면 조용히 건너뛴다(ExtraQuestButton `utils.lua:207-208`과 같은 소스). 메타 `source=worldwatch`.
-4. **소지한 가방:** 기본 가방·장착 가방·재료 가방을 읽는다(은행 제외). `C_Container.GetContainerItemQuestInfo`가 퀘스트 아이템 여부, 활성 상태, 퀘스트 ID를 모두 제공하고 `C_QuestLog.IsOnQuest`로 확인된 경우에만 추가한다(`source=bag`). 퀘스트 시작용 아이템, ID가 없는 표시, 서로 충돌하는 가방 연결은 추정하지 않는다. 가방에서만 찾은 아이템은 퀘스트 완료 시 제거한다.
+4. **소지한 가방:** 기본 가방·장착 가방·재료 가방을 읽는다(은행 제외). `C_Container.GetContainerItemQuestInfo`가 활성 상태와 퀘스트 ID를 제공하고 `C_QuestLog.IsOnQuest`로 확인된 경우에만 추가한다(`source=bag`). 퀘스트 시작용 아이템, ID가 없는 표시, 서로 충돌하는 가방 연결은 추정하지 않는다. 가방에서만 찾은 아이템은 퀘스트 완료 시 제거한다.
 5. **존 능력:** `C_ZoneAbility.GetActiveAbilities()` → `spell:<id>`. `C_ActionBar.FindSpellActionButtons(spellID)`가 버튼을 반환하면 이미 액션바에 있으므로 제외한다.
 6. **기타행동:** `ExtraActionButton1.action` → `CPAPI.ExtraActionButtonID`(217) → `action:<id>`. `db.extra=off`면 후보에서 제외한다.
 
 퀘스트 `11617`이 로그에 있고 미완료이며 아이템 `34772`를 소지했다면, 기본 아이템 링크가 없어도 같은 퀘스트 후보로 추가한다. 이 경우 아직 사용할 수 있는 대상이 없어도 후보를 유지한다.
 
-`kind:id`로 중복 제거하고 퀘스트 이외 후보는 **최대 8개**다. 위 예외를 제외하고 `C_Item.IsUsableItem`은 pcall로 확인한다. API가 없거나 예외면 유지한다. 명시적 `false`는 일반 로그 후보에서 제외하고, 신뢰할 수 있는 가방 후보는 수동 목록에만 남긴다.
+`kind:id`로 중복 제거하고 퀘스트 이외 후보는 **최대 8개**다. 기본 퀘스트 특수 아이템 링크는 사용 근거로 인정한다. 가방에서만 찾은 아이템은 `GetItemSpell`이 유효한 사용 주문 ID를 반환해야 자동 배정한다. 현재 대상이나 사거리에 따른 사용 가능 여부는 자동 배정 조건이 아니다.
 
 `/cpsmart next`(별칭 `cycle`)는 정렬된 후보를 순환해 즉시 적용한다. 후보가 사라지면 다른 후보를 고정하지 않고 AUTO로 돌아간다. **`db.mode`는 바꾸지 않는다.** 버튼의 보호 `mode` 속성만 후보 종류에 맞춰 PRE가 `/cast` 또는 `/use` 매크로를 고르게 한다. 주문/아이템 후보는 체이닝 없는 일반 `/cast`·`/use` 매크로, 기타행동 후보는 기존 `type='action'` 경로(`debugClicks` 유지)를 쓴다.
 

@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-   (https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.18**.
+   (https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.19**.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -116,7 +116,7 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
   `type(...) == 'function'` so a client without them is skipped silently),
   `C_ZoneAbility.GetActiveAbilities()` minus spells already found by
   `C_ActionBar.FindSpellActionButtons`, and the extra action (respecting
-  `db.extra`). Dedupe on `kind:id`, cap 8, pcall `C_Item.IsUsableItem`. Store
+  `db.extra`). Dedupe on `kind:id`, cap non-quest candidates at 8. Store
   ONLY in our `CPEQDB.candidates` / `CPEQDB.candidateIndex`. `/cpsmart next`
   (alias `cycle`) advances the index and stamps immediately out of combat;
   in combat persist the index + `pending`, apply on `PLAYER_REGEN_ENABLED`.
@@ -134,6 +134,10 @@ slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자�
 - PRE increments read-only `debugClicks` on every click; report via
   `/script print(CPEQButton:GetAttribute("debugClicks"))` and in
   status/Diag. It must never affect behaviour.
+- **0.11.19:** Do not gate candidates or AUTO on `C_Item.IsUsableItem`.
+  Native special items are evidence of a use action; bag-only items need a
+  verified active quest association and a positive use spell ID. Do not infer
+  absent quest IDs or use spells.
 - **0.11.18:** Locality only ranks eligible AUTO quest items: exact current-map
   objective, confirmed nearby, valid distance, then stable discovery order.
   A confirmed off-continent result is not unknown and has no distance rank.

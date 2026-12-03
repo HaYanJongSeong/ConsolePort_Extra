@@ -3278,7 +3278,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.18', 'AC: version is 0.11.18')
+	check(M.Version == '0.11.19', 'AC: version is 0.11.19')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4080,15 +4080,14 @@ do
 		'AG10: debugClicks kept, step untouched in the action state')
 end
 
--- AG11: read-only validation never throws; explicit false drops an item.
+-- AG11: a trusted native item does not depend on the current-use query.
 do
 	local T, M = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
 		itemUsableThrow = true, itemUsable = {},
 		questModern = { ids = { 1002 },
 			indexById = { [1002] = 1 },
 			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } } } })
-	check((T.candidateCalls.usable or {})[556677] == true,
-		'AG11: C_Item.IsUsableItem was pcall-guarded')
+	check(not T.candidateCalls.usable, 'AG11: discovery does not query current usability')
 	check(#M.GetCandidates() == 1,
 		'AG11: an IsUsableItem error keeps (never crashes on) the candidate')
 	local T2, M2 = loadMod({ noEqb = true, dbSeed = { extra = 'off' },
@@ -4096,8 +4095,8 @@ do
 		questModern = { ids = { 1002 },
 			indexById = { [1002] = 1 },
 			items = { [1002] = { '|Hitem:556677:0:0|h[Quest]|h' } } } })
-	check(#M2.GetCandidates() == 0,
-		'AG11: explicit IsUsableItem=false drops the candidate')
+	check(#M2.GetCandidates() == 1,
+		'AG11: explicit IsUsableItem=false keeps the native candidate')
 end
 
 -- AG12: world quest watches (0.11.1) -- C_QuestLog.GetNumWorldQuestWatches ---
@@ -4220,7 +4219,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.18', 'Y: code version is 0.11.18')
+	check(M.Version == '0.11.19', 'Y: code version is 0.11.19')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4250,8 +4249,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.18',
-		'AI1: file scope completed despite a rejected event (version 0.11.18)')
+	check(M ~= nil and M.Version == '0.11.19',
+		'AI1: file scope completed despite a rejected event (version 0.11.19)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4270,7 +4269,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.18',
+	check(M2 ~= nil and M2.Version == '0.11.19',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4604,8 +4603,8 @@ do
 	check(#M.GetCandidates() == 0, 'AO: incomplete metadata and quest starters are excluded')
 	ready = true
 	G.SlashCmdList.CPSMART('candidates')
-	check(#M.GetCandidates() == 1 and hasCandidate(M, 'item:521') and T.button.attrs.item == nil,
-		'AO: explicit listing retries metadata and finds the manual-only item')
+	check(#M.GetCandidates() == 1 and hasCandidate(M, 'item:521') and T.button.attrs.item == 'item:521',
+		'AO: explicit listing finds and auto-assigns the currently unusable bag item')
 	owned = false
 	G.SlashCmdList.CPSMART('candidates')
 	check(#M.GetCandidates() == 0, 'AO: explicit listing drops a stale owned item')
@@ -4617,7 +4616,7 @@ end
 
 -- AP: a matching item-data event retries the cached carried-bag scan.
 do
-	local ready, near, usable = false, false, true
+	local ready, near, spellID = false, false, 1
 	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function(T)
 		G.C_Container = {
 			GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
@@ -4633,7 +4632,7 @@ do
 			IsOnQuest = function(id) return id == 761 end,
 			GetDistanceSqToQuest = function() if near then return 1, true end end,
 		}
-		G.C_Item = { IsUsableItem = function() return usable end, GetItemSpell = function() return 'Use', 1 end }
+		G.C_Item = { IsUsableItem = function() return true end, GetItemSpell = function() return 'Use', spellID end }
 	end })
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	local reads = T.bagReads
@@ -4645,15 +4644,15 @@ do
 	local candidate = hasCandidate(M, 'item:531')
 	check(candidate and candidate.meta.autoReason == 'unknown-locality-fallback' and T.button.attrs.item == 'item:531',
 		'AP: matching load discovers usable active ID without marker or locality')
-	near, usable = true, nil
+	near, spellID = true, nil
 	if T.proximityTick then T.proximityTick() end
 	candidate = hasCandidate(M, 'item:531')
-	check(candidate and candidate.meta.autoReason == 'usability-unknown' and T.button.attrs.item == nil,
-		'AP: a local bag item with unknown usability cannot own Y')
-	usable = true
+	check(candidate and candidate.meta.autoReason == 'no-use-spell' and T.button.attrs.item == nil,
+		'AP: a local bag item without confirmed use evidence cannot own Y')
+	spellID = 1
 	if T.proximityTick then T.proximityTick() end
 	check(T.button.attrs.item == 'item:531' and T.button.overrides.PAD4 == T.button,
-		'AP: discovered item owns Y once local and positively usable')
+		'AP: discovered item owns Y once its use spell is known')
 end
 
 -- AQ: native quest 12053 provides 36738 even when the map APIs know nothing.
@@ -4661,13 +4660,13 @@ do
 	local distance, continent, competitor, poi, complete, usable, active = nil, nil, false, false, false, true, true
 	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function()
 		G.GetQuestLogSpecialItemInfo = function(index)
-			return index == 1 and 'item:36738' or 'item:36739', nil, nil, true
+		return index == 1 and 'item:36738' or 'item:36739', nil, nil, complete ~= 'hidden'
 		end
 		G.C_QuestLog = {
 			GetNumQuestLogEntries = function() return competitor and 2 or 1 end,
 			GetInfo = function(index) return { questID = 12052 + index, questLogIndex = index } end,
 			IsOnQuest = function() return active end,
-			IsComplete = function() return complete end,
+			IsComplete = function() return not not complete end,
 			GetQuestsOnMap = function() return poi and { { questID = 12053, mapID = 88, isQuestStart = false } } or {} end,
 			GetDistanceSqToQuest = function(id)
 				if id == 12053 then return distance, continent end
@@ -4675,7 +4674,7 @@ do
 			end,
 		}
 		G.C_Map = { GetBestMapForUnit = function() return 88 end }
-		G.C_Item = { IsUsableItem = function() return usable end }
+		G.C_Item = { IsUsableItem = function(id) if id == 36738 then return usable end return false end }
 	end })
 	local function checkAuto(item, reason, label)
 		local candidate = hasCandidate(M, 'item:36738')
@@ -4684,9 +4683,10 @@ do
 	end
 	checkAuto('item:36738', 'unknown-locality-fallback', 'usable native item claims Y without POI/distance')
 	check(T.button.overrides.PAD4 == T.button, 'AQ: fallback borrows PAD4')
-	distance, continent = 1000001, true
+	distance, continent, usable = 1000001, true, false
 	T.fireEvent('QUEST_LOG_UPDATE')
-	checkAuto('item:36738', 'distant-fallback', 'confirmed far remains eligible')
+	checkAuto('item:36738', 'distant-fallback', 'only far and currently unusable native item still claims Y')
+	check(T.button.overrides.PAD4 == T.button, 'AQ: far unusable fallback borrows PAD4')
 	distance, continent = nil, false
 	T.fireEvent('QUEST_LOG_UPDATE')
 	checkAuto('item:36738', 'off-continent-fallback', 'off-continent is distinct from unknown')
@@ -4698,13 +4698,17 @@ do
 	checkAuto('item:36738', 'distant-fallback', 'valid distance wins over unknown')
 	competitor = 'near'
 	T.fireEvent('QUEST_LOG_UPDATE')
-	checkAuto('item:36739', 'distant-fallback', 'known nearby candidate wins')
+	checkAuto('item:36739', 'distant-fallback', 'nearby unusable candidate wins over the far candidate')
 	competitor, usable, distance, continent = false, nil, nil, nil
 	T.fireEvent('QUEST_LOG_UPDATE')
-	checkAuto(nil, 'usability-unknown', 'unknown usability blocks fallback')
+	checkAuto('item:36738', 'unknown-locality-fallback', 'unknown readiness does not invalidate a trusted native item')
 	usable, complete = true, true
 	T.fireEvent('QUEST_LOG_UPDATE')
 	checkAuto(nil, 'quest-complete', 'completed quest blocks fallback despite showWhenComplete')
+	complete = 'hidden'
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(not hasCandidate(M, 'item:36738') and T.button.attrs.item == nil,
+		'AQ: a completed hidden special item stays out of the candidate list and off Y')
 	complete, active = false, false
 	T.fireEvent('QUEST_LOG_UPDATE')
 	checkAuto(nil, 'quest-not-active', 'inactive quest blocks fallback')

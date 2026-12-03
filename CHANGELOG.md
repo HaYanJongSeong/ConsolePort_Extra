@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.19 - 2026-12-03
+
+- AUTO keeps native quest special items and confirmed active bag quest items with a use spell eligible even when they cannot be used right now. Nearby items still rank first; a far item can own Y if it is the best available candidate.
+- Missing bag use evidence does not qualify. Quest starters, passive collection items and completed hidden items still do not claim Y. Native extra action, manual selection and combat deferral are unchanged.
+
 ## 0.11.18 - 2026-12-03
 
 - AUTO ranks usable active quest items by current-map objective, confirmed nearby distance, then other valid distances. Items with no usable distance remain eligible in discovery order, including native item `36738` for quest `12053`. Candidate diagnostics distinguish distant, off-continent and unknown locality.
