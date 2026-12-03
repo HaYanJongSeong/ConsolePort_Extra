@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.15'
+M.Version = '0.11.16'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -1854,6 +1854,7 @@ end
 -- stamps the new candidate immediately; combat defers via `pending`.
 local function nextCandidate()
 	local previous = selectedCandidate()
+	bagQuestItems = nil
 	local list = collectCandidates()
 	local n = #list
 	if n == 0 then
@@ -2575,6 +2576,7 @@ local function slash(msg)
 	elseif cmd == 'candidates' then
 		local previous = selectedCandidate()
 		local previousBest = bestAutoItem()
+		bagQuestItems = nil
 		collectCandidates()
 		local current, best = selectedCandidate(), bestAutoItem()
 		if previous and (not current or previous.key ~= current.key) then

@@ -173,7 +173,9 @@ Require both flags and a quest ID confirmed by `C_QuestLog.IsOnQuest`, omit
 completed bag-only quests, and reject conflicting bag-only IDs for a single
 item. A marker without an ID cannot be mapped reliably. Do not infer it from
 a different quest or from EQB's item attribute. Bag/quest events invalidate
-the snapshot. Only carried bags, including the reagent bag, are scanned.
+the snapshot. Explicit `candidates` and `next` (`cycle`) also invalidate it,
+so late metadata can be retried without waiting for an event.
+Only carried bags, including the reagent bag, are scanned.
 
 ConsolePort's `Rings/Controller/Auto.lua` discovers usable things from the quest
 log/watch list, zone abilities and the extra action. Y should reach any of them

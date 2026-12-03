@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.16 - 2026-12-03
+
+- Rescan carried bags on `/cpsmart candidates` and `/cpsmart next` (`cycle`) to pick up late quest metadata without waiting for another event. Proximity checks still reuse the bag snapshot.
+
 ## 0.11.15 - 2026-12-02
 
 - Discover carried quest items when Retail provides an unambiguous active quest association. Keep native log/watch discovery and the `34772` fallback.
