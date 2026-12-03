@@ -3278,7 +3278,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.19', 'AC: version is 0.11.19')
+	check(M.Version == '0.11.20', 'AC: version is 0.11.20')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4219,7 +4219,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.19', 'Y: code version is 0.11.19')
+	check(M.Version == '0.11.20', 'Y: code version is 0.11.20')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4249,8 +4249,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.19',
-		'AI1: file scope completed despite a rejected event (version 0.11.19)')
+	check(M ~= nil and M.Version == '0.11.20',
+		'AI1: file scope completed despite a rejected event (version 0.11.20)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4269,7 +4269,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.19',
+	check(M2 ~= nil and M2.Version == '0.11.20',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4738,6 +4738,68 @@ do
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	check(T.button.attrs.item == nil and not hasCandidate(M, 'item:36738'),
 		'AR: an active quest marker with no ID does not establish an association')
+end
+
+-- AS: loot proactively loads cold data for verified active bag associations.
+do
+	local id, loaded, requests, extra = nil, {}, {}, false
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true,
+		hasExtraActionBar = function() return extra end, setup = function()
+			G.C_Container = {
+				GetContainerNumSlots = function(bag) return bag == 0 and (id and 1 or 0) or 0 end,
+				GetContainerItemID = function() return id end,
+				GetContainerItemQuestInfo = function()
+					return {isActive = true, questID = id ~= 603 and 731 or nil}
+				end,
+			}
+			G.C_QuestLog = {IsOnQuest = function(q) return q == 731 end}
+			G.C_Item = {
+				IsItemDataCachedByID = function(item) return loaded[item] == true end,
+				RequestLoadItemDataByID = function(item) requests[item] = (requests[item] or 0) + 1 end,
+				GetItemSpell = function(item) if loaded[item] then return 'Use', 555 end end,
+				IsUsableItem = function() return false end,
+			}
+		end,
+	})
+	local a = T.button.attrs
+	local function applied(item)
+		return a.item == 'item:' .. item and T.button.overrides.PAD4 == T.button and not a.debugClicks
+	end
+	id = 601
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(requests[id] == 1 and not a.item, 'AS: requests cold verified bag data without speculative payload')
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(requests[id] == 1, 'AS: does not duplicate an outstanding item data request')
+	T.fireEvent('ITEM_DATA_LOAD_RESULT', id, false)
+	check(requests[id] == 1 and not a.item, 'AS: failed item load does not trigger immediate retry or claim')
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(requests[id] == 2, 'AS: a later bag event retries a failed request')
+	loaded[id] = true
+	T.fireEvent('ITEM_DATA_LOAD_RESULT', id, true)
+	check(applied(id), 'AS: successful load claims Y without pressing it')
+	extra = true
+	T.button:SetAttribute('state-visible', 'hide')
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(a.type == 'action' and a.action == 217 and not T.button.overrides.PAD4, 'AS: native handoff is unchanged')
+	extra = false
+	T.button:SetAttribute('state-visible', 'show')
+	T.fireEvent('UPDATE_EXTRA_ACTIONBAR')
+	check(applied(id), 'AS: native handoff returns Y to the verified applied item')
+	id = 604; loaded[id] = true
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(applied(id) and not requests[id], 'AS: cached bag loot immediately claims Y without a request')
+	id = 602; T.combat = true
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	loaded[id] = true
+	T.fireEvent('ITEM_DATA_LOAD_RESULT', id, true)
+	check(requests[id] == 1 and applied(604) and M.GetIconSnapshot().refreshPending,
+		'AS: combat loads metadata but keeps the previous secure payload')
+	T.combat = false
+	T.fireEvent('PLAYER_REGEN_ENABLED')
+	check(applied(id) and not M.GetIconSnapshot().refreshPending, 'AS: regen stamps deferred loot without a press')
+	id = 603
+	T.fireEvent('BAG_UPDATE_DELAYED')
+	check(not a.item and not requests[id], 'AS: never requests or infers an item with a nullable association')
 end
 
 local totalForbidden = 0

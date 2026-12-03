@@ -150,7 +150,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.19'
+M.Version = '0.11.20'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
@@ -849,6 +849,19 @@ end
 -- Retail 12.1.5: a bag quest marker alone cannot identify an active quest.
 -- Read only carried bags (including the reagent bag), not bank/account slots.
 local bagQuestItems
+local lootRefresh = {requested = {}}
+
+-- Cold item data can hide the use spell or icon just after loot. Request it
+-- for verified bag rows; the matching item event takes the normal rescan path.
+function lootRefresh.requestBagItemData(items, itemID)
+	if not items or type(items.IsItemDataCachedByID) ~= 'function'
+		or type(items.RequestLoadItemDataByID) ~= 'function' or lootRefresh.requested[itemID] then return end
+	local cached = safeCall(items.IsItemDataCachedByID, itemID)
+	if not readable(cached) or cached ~= false then return end
+	lootRefresh.requested[itemID] = true
+	if not pcall(items.RequestLoadItemDataByID, itemID) then lootRefresh.requested[itemID] = nil end
+end
+
 local function scanBagQuestItems(questLog)
 	local list, seen = { carried = {} }, {}
 	local container = rawget(_G, 'C_Container')
@@ -887,6 +900,9 @@ local function scanBagQuestItems(questLog)
 				end
 			end
 		end
+	end
+	for itemID in pairs(lootRefresh.requested) do
+		if not list.carried[itemID] then lootRefresh.requested[itemID] = nil end
 	end
 	return list
 end
@@ -992,6 +1008,7 @@ local function collectCandidates()
 		local hasUseSpell = true
 		if source == 'bag' then
 			local items = rawget(_G, 'C_Item')
+			lootRefresh.requestBagItemData(items, itemID)
 			local getSpell = items and items.GetItemSpell or rawget(_G, 'GetItemSpell')
 			if type(getSpell) == 'function' then
 				local ok, _, spellID = pcall(getSpell, itemID)
@@ -2905,6 +2922,7 @@ local function ensureEvents()
 	local function handleEvent(_, event, arg1, arg2)
 		if event == 'ITEM_DATA_LOAD_RESULT' then
 			local itemID = isPositiveInt(arg1)
+			if itemID then lootRefresh.requested[itemID] = nil end
 			if not (itemID and bagQuestItems and bagQuestItems.carried[itemID]
 				and readable(arg2) and arg2 == true) then return end
 			bagQuestItems = nil

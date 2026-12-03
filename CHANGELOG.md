@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.20 - 2026-12-03
+
+- Request missing item data for verified active bag quest items. A successful load for a carried item refreshes the normal AUTO payload without a button press; no quest association or use spell is inferred.
+- The existing native-extra handoff and post-combat application are unchanged.
+
 ## 0.11.19 - 2026-12-03
 
 - AUTO keeps native quest special items and confirmed active bag quest items with a use spell eligible even when they cannot be used right now. Nearby items still rank first; a far item can own Y if it is the best available candidate.
