@@ -2,7 +2,7 @@
 
 ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템과 사용자가 지정한 광역(AoE) 주문을 처리하고, 실행할 item/spell이 없거나 기타행동이 떠 있으면 그 행동을 **직접** 실행한다. 두 번 누르면 십자선(crosshair) 위치에 즉시 시전한다.
 
-현재 버전: **0.11.21** — Y(PAD4)는 진행 중 퀘스트의 사용형 아이템 중 가까운 후보를 우선한다. 멀거나 지금 사용할 수 없어도 후보에서 빠지지 않는다. 가방에 퀘스트 표시가 있고 사용 주문이 확인된 아이템은 퀘스트 ID가 없어도 후순위 후보에 들어간다. 아이템 데이터를 요청한 뒤에는 Y를 누르지 않아도 로드가 끝나면 반영한다. 전투 중 변경은 전투 종료 후 반영한다. `/cpsmart candidates`에서 자동 배정 사유를 확인할 수 있다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
+현재 버전: **0.11.22** — 설정이 ConsolePort 네이티브 설정(Smart 그룹)에 등록된다. 기존 `CPEQDB` 값은 한 번만 레지스트리로 넘어가고 이후에는 ConsolePort 레지스트리(계정 공용, CP 캐릭터 설정을 켠 경우 캐릭터별)가 원본이며 슬래시 명령도 같은 경로로 쓴다. ConsolePort가 없으면 예전처럼 `CPEQDB`에서 그대로 동작한다. Y(PAD4)는 진행 중 퀘스트의 사용형 아이템 중 가까운 후보를 우선한다. 멀거나 지금 사용할 수 없어도 후보에서 빠지지 않는다. 가방에 퀘스트 표시가 있고 사용 주문이 확인된 아이템은 퀘스트 ID가 없어도 후순위 후보에 들어간다. 아이템 데이터를 요청한 뒤에는 Y를 누르지 않아도 로드가 끝나면 반영한다. 전투 중 변경은 전투 종료 후 반영한다. `/cpsmart candidates`에서 자동 배정 사유를 확인할 수 있다. 기타행동 바와 펫배틀에서는 키를 돌려주며, **저장된 바인딩은 쓰지 않는다.**
 
 **이름 규칙:** 폴더·파일·toc `Title`은 정확히 `ConsolePort_SmartExtraButton`이다. 내부 설명자는 데이터 연속성을 위해 `CPEQ`를 그대로 쓴다(`CPEQButton`, `CPEQEvents`, `CPEQDB`, `/cpeq`). 폴더/파일명이 애드온 정체성이고, `CPEQ`는 내부 접두사일 뿐이다. 이전 이름 `ConsolePort_ExtraQuestButton`은 `git mv`로 이름만 바꿨다(이력 유지).
 
@@ -75,6 +75,8 @@ ConsolePort 자식 애드온. **Y(PAD4)** 한 버튼으로 퀘스트 아이템�
 ```
 
 `/cpsb`, `/cpeq` 도 같은 명령의 대표 별칭이다(대표 명령은 `/cpsmart`). 설정은 `CPEQDB`(캐릭터별 SavedVariables)에 저장된다. 이전 이름 `CPSEBDB` 는 최초 로드 시 한 번 승계되고 이후 사용하지 않는다.
+
+**0.11.22 설정 범위 변경:** ConsolePort가 있으면 위 설정(castmode/anchor/extra/bindParent/xhair/icon/spell/mode)이 ConsolePort 네이티브 설정의 **Smart 그룹**에 등록되고, 기존 `CPEQDB`에 실제로 있던 값만 한 번 레지스트리로 이전(seed)된 뒤에는 **레지스트리가 원본**이다(기본은 계정 공용 `ConsolePortSettings`라 캐릭터를 바꿔도 같은 값; CP의 캐릭터별 설정을 켠 경우 그 설정이 원본). `CPEQDB` 필드는 애드온 안의 캐시로 남는다. 슬래시 명령은 기존 적용 경로를 거친 뒤 레지스트리에도 쓰므로 설정 화면과 슬래시가 같은 값을 본다. 패널에서 바꾼 값도 기존 `set*` 적용 경로(전투 중이면 `pending` 보류, 바인딩 키는 기존 `updateBinding`의 전투 보류)를 그대로 거친다. 제외 항목: `bindMode`/`bind`/`prevPad4`(설계상 항상 끔), 후보 목록(동적), `anchorMigrated`(내부), 십자선 Y CVar(설정이 아니므로 `/cpeq y` 슬래시만). 지정 주문(String)은 빈 값이면 아무것도 바꾸지 않으며 `/cpeq spell`이 계속 원본 명령이다.
 
 ## 두 애드온 동시 사용 권장 구성
 
@@ -237,7 +239,7 @@ ConsolePort 게임패드 바의 Y(PAD4) 슬롯 위에 현재 Y가 실행할 대�
 **0.11.3(P7): 외부가 바꿔도 되돌린다.** `ConsolePort/Controller/Mouse.lua:396-400` 의 `Mouse:SetEnabled(true)` 는 `GamePadCursorCenteredEmulation` 을 **0으로 강제**하고, ConsolePort 도 `CursorCenteredYPos` 로 자기 크로스헤어/리티클을 배치한다(`View/Cursors/Crosshair.lua:28`, `SwingTimer.lua:133`). 중앙 고정이 꺼지면 **커서는 자유롭게 움직이는데 크로스헤어는 0.675 에 고정**돼 둘이 다른 유닛을 가리키고, `ConsolePort_SoftTip` 의 `TooltipToken()` 은 `mouseover` 를 최우선으로 쓰기 때문에 LT/RT 타게팅이 크로스헤어와 다른 유닛을 잡는다. **`mouseover` 최우선은 중앙 고정이 켜져 있을 때만 성립**하며, 꺼져 있는 동안에는 soft token 폴백으로 강등된다(그 판단은 SoftTip 소유 — 이 애드온은 그 파일을 수정하지 않는다).
 - `CVAR_UPDATE` 를 등록하고 **승인된 2개 CVar 외부의 변경만** 감시한다. 값이 다르면 `cvarDrift=<이름>:<현재>-><목표>` 를 남기고 우리 목표값으로 되돌린다(전투 중이면 `pending` → `PLAYER_REGEN_ENABLED`에서 적용). 같은 값이면 스킵하고, 다른 CVar 는 읽지도 쓰지도 않는다. `cvarDrift=` 한 줄은 `/cpsmart status` 와 `/cpsmart cvars` 에서 확인할 수 있다.
 
-**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다. ConsolePort 읽기는 아이콘 슬롯 조회(`GetCurrentBindings`)뿐이다. 다음 후보 단축키에는 기본 키가 없으며, 애드온은 저장된 키 바인딩을 쓰지 않는다.
+**그 밖의 설정은 절대 건드리지 않는다.** `GamePadCursorCentering`, `mouseAlwaysCentered`, Smart 그룹이 아닌 그 어떤 `ConsolePortSettings` / ConsolePort SavedVariables 값도 쓰지 않는다(0.11.22부터 자기 Smart* 등록 키만 레지스트리에 쓴다). 다음 후보 단축키에는 기본 키가 없으며, 애드온은 저장된 키 바인딩을 쓰지 않는다.
 
 ## 제한
 

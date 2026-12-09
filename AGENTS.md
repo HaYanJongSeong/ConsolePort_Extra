@@ -4,7 +4,7 @@ ConsolePort child addon. One gamepad button (Y = `PAD4`) runs a two step
 sequence: quest item use, or a user chosen ground/AoE spell. Since 0.9.4 it
 runs the native extra action DIRECTLY as a protected `type='action'` on
 `CPEQButton` -- macro `/click` chaining is blocked in WoW 11.0.2+
-   (https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.21**.
+   (https://warcraft.wiki.gg/wiki/MACRO_click). 0.10.0 adds read-only auto candidate discovery with command-only cycling (`/cpsmart next` / `cycle`). 0.11.0 borrows ExtraQuestButton's verified secure-snippet pattern to fix Y (PAD4) (see below). Current version: **0.11.22**. 0.11.22 registers the Smart settings natively in ConsolePort (Smart group; FishAssist pilot pattern): legacy CPEQDB keys actually present seed the registry once (raw `ConsolePortSettings` presence check, `db.cpSettingsSeeded`), after which the CP registry (account-wide `ConsolePortSettings` unless the user enabled CP character settings) is the source of truth and the CPEQDB fields are the cache. CP callbacks and slash write-through both go through the existing `set*` apply functions (combat `pending`/`pendingBind` semantics unchanged); callbacks never stamp secure attributes directly. Excluded: `bindMode`/`bind`/`prevPad4` (forced off), candidates (dynamic), `anchorMigrated` (internal), crosshair Y CVar (slash `/cpeq y` only). The `SmartSpell` String datapoint is a core Field with a plain EditBox Config widget (verified in the installed CP/Config sources: no `ConsolePortKeyboard` dependency), so it is registered visible; empty is a no-op and `/cpeq spell` remains the authoritative command. Without ConsolePort/`AddVariables` everything still runs from CPEQDB unchanged.
 Macros are auto-created; the player assigns them to
 slots in the game's own UI (매크로는 자동 생성, 바인딩은 사용자가 게임 UI에서
 슬롯에 지정). No SAVED key binding is ever written by the addon.
@@ -218,7 +218,7 @@ uses `RequiredDeps: ConsolePort` + `OptionalDeps: ExtraQuestButton` and
 2. `luajit -b ConsolePort_SmartExtraButton.lua /dev/null`
    (`lua`/`luac` are not installed on this machine; LuaJIT is the only runner.)
 3. `luajit tests/smart-extra-button.lua`.
-   Previous release floor (0.11.3): `passed=725 failed=0 scenarios=147`.
+   Previous release floor (0.11.22): `passed=957 failed=0 scenarios=209`.
    Record the new total; keep `failed=0` and never shrink coverage.
 
 ### Per-release checklist
@@ -294,10 +294,14 @@ or ConsolePort settings.
     `cvarDrift=<name>:<cur>-><want>` and write our value (combat: `pending`,
     flushed on `PLAYER_REGEN_ENABLED`); same value -> skip; any other CVar ->
     not even read. A full agreeing `applyTargetingCVars` pass clears the
-    record. Never widen the approved pair. `ConsolePortSettings` and CPAPI *methods* are
-  never used; the only CPAPI read is the `ExtraActionButtonID` constant. The
-  only ConsolePort call is the read-only `ConsolePort:GetCurrentBindings()`
-  used to find the icon slot.
+    record. Never widen the approved pair. Since 0.11.22 the ONLY other
+  ConsolePort writes are our own registered `Smart*` settings through the
+  public registry (`AddVariables` + `db('Settings/<var>', value)` +
+  `RegisterSafeCallback`); no other `ConsolePortSettings` key is touched.
+  CPAPI *methods* used: `LinkEnv` only (plus the read-only
+  `ExtraActionButtonID` constant and the `GetData` fallback when LinkEnv is
+  unavailable). The other ConsolePort call is the read-only
+  `ConsolePort:GetCurrentBindings()` used to find the icon slot.
 - Press-1 `soft` mode must never emit a target-changing command. `[@target,harm,
   exists,nodead]` is skipped (not the target cleared) when the manual target is
   friendly/non-harmful.

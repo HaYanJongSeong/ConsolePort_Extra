@@ -54,7 +54,7 @@ local GLOBALS_TO_CLEAR = {
 	'C_QuestLog', 'C_Map', 'C_Container', 'GetNumQuestLogEntries', 'GetQuestLogSpecialItemInfo',
 	-- 0.10.0 auto-candidate read-only host APIs.
 	'C_ZoneAbility', 'C_ActionBar',
-	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings',
+	'issecretvalue', 'canaccessvalue', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	-- 0.11.1 event registration guard (C_EventUtils.IsEventValid).
 	'C_EventUtils',
 	'GetCursorPosition', 'ConsolePort_CombatModeCrosshairFrame',
@@ -175,6 +175,87 @@ local function loadMod(opts)
 		SetBinding = function() T.forbidden = T.forbidden + 1 end,
 		GetCurrentBindings = function() return opts.cpBindings end,
 	}
+	-- 0.11.22: opt-in mock ConsolePort native-settings registry (FishAssist
+	-- pilot mock shape): AddVariables captures the payload + defaults, the
+	-- db callable reads saved-or-default and writes dispatch the
+	-- RegisterSafeCallback handlers with (owner, value). Without opts.cp
+	-- the traps above stay in force and the addon must never register.
+	if opts.cp then
+		G.INTERFACE_LABEL = 'Interface'
+		T.cpStore = opts.cpStoreShared or {}
+		if opts.cpSaved then
+			for k, v in pairs(opts.cpSaved) do T.cpStore[k] = v end
+		end
+		T.cpDefaults, T.cpCallbacks, T.cpWrites = {}, {}, {}
+		local DataMock = {
+			Bool = function(v)
+				return { ctor = 'Bool', val = v, Get = function(self) return self.val end }
+			end,
+			String = function(v)
+				return { ctor = 'String', val = v, Get = function(self) return self.val end }
+			end,
+			Select = function(v, ...)
+				local o = { ... }
+				return { ctor = 'Select', val = v, options = o,
+					Get = function(self) return self.val end }
+			end,
+		}
+		local cpHead, cpMain, cpSort = '', '', 0
+		local function DefineMock(v1, v2, startIndex)
+			if type(v1) == 'string' then
+				cpHead, cpMain, cpSort = v1, v2, startIndex or 0
+				return nil
+			end
+			cpSort = cpSort + 1
+			v1.sort, v1.head, v1.main = cpSort, cpHead, cpMain
+			return v1
+		end
+		local cpdb = setmetatable({ Data = DataMock }, { __call = function(self, path, val)
+			if type(path) ~= 'string' then return nil end
+			local key = path:match('^Settings/(.+)$')
+			if not key then return nil end
+			if val ~= nil then
+				T.cpStore[key] = val
+				T.cpWrites[#T.cpWrites + 1] = { key = key, value = val }
+				for _, cb in ipairs(T.cpCallbacks['Settings/' .. key] or {}) do
+					pcall(cb.fn, cb.owner, val)
+				end
+				return val
+			end
+			if T.cpStore[key] ~= nil then return T.cpStore[key] end
+			return T.cpDefaults[key]
+		end })
+		function cpdb:RegisterSafeCallback(event, fn, owner)
+			T.cpCallbacks[event] = T.cpCallbacks[event] or {}
+			T.cpCallbacks[event][#T.cpCallbacks[event] + 1] = { fn = fn, owner = owner }
+		end
+		cpdb.RegisterCallback = cpdb.RegisterSafeCallback
+		G.ConsolePort = {
+			Settings = { GamePadCursorCentering = '1', mouseAlwaysCentered = true },
+			AddVariables = function(self, vars)
+				T.cpVars = vars
+				for k, entry in pairs(vars) do T.cpDefaults[k] = entry[1]:Get() end
+			end,
+			GetData = function(self) return cpdb end,
+			GetCurrentBindings = function() return opts.cpBindings end,
+		}
+		G.ConsolePortSettings = T.cpStore
+		if not opts.cpNoAPI then
+			G.CPAPI = {
+				LinkEnv = function(name, env)
+					env = env or {}
+					env.db = cpdb
+					return DefineMock, DataMock, env, cpdb, name, nil
+				end,
+				ExtraActionButtonID = opts.cpExtraActionId,
+			}
+		else
+			G.CPAPI = { ExtraActionButtonID = opts.cpExtraActionId }
+		end
+		T.cpdb = cpdb
+		T.cpWrite = function(key, val) return cpdb('Settings/' .. key, val) end
+		T.cpRead = function(key) return cpdb('Settings/' .. key) end
+	end
 	G.C_AddOns = {
 		IsAddOnLoaded = function(name)
 			if name == 'ExtraQuestButton' then return T.eqbLoaded end
@@ -1209,11 +1290,16 @@ do
 		'N: source never writes mouseAlwaysCentered')
 	check(SOURCE:find('ConsolePortSettings%s*%.%s*[%w_]+%s*=') == nil,
 		'N: source never assigns a ConsolePortSettings field')
-	-- 0.9.4 reads only the public CPAPI.ExtraActionButtonID constant; no
-	-- ConsolePort db call and no CPAPI method call is allowed.
+	-- 0.11.22: CPAPI use is limited to LinkEnv (settings integration) plus
+	-- the read-only ExtraActionButtonID constant; GetData appears exactly
+	-- once, as the LinkEnv fallback inside cpInit. Registry writes go
+	-- through the db callable, never by assigning ConsolePortSettings.
 	local scrubbed = SOURCE:gsub('CPAPI%.ExtraActionButtonID', 'CP_CONST')
-	check(SOURCE:find('GetData%s*%(') == nil and scrubbed:find('CPAPI%.') == nil,
-		'N: source contains no ConsolePort db / CPAPI call (read-only ID allowed)')
+		:gsub('CPAPI%.LinkEnv', 'CP_LINK')
+	local nGetData = 0
+	for _ in SOURCE:gmatch('GetData%s*%(') do nGetData = nGetData + 1 end
+	check(scrubbed:find('CPAPI%.') == nil and nGetData == 1,
+		'N: source CPAPI limited to LinkEnv + ID constant; GetData once (fallback)')
 	check(SOURCE:find('SpellIsTargeting%s*%(') == nil,
 		'N: source never calls SpellIsTargeting')
 	check(SOURCE:find('SetOverrideBinding%s*%(') == nil,
@@ -3278,7 +3364,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.21', 'AC: version is 0.11.21')
+	check(M.Version == '0.11.22', 'AC: version is 0.11.22')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4219,7 +4305,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.21', 'Y: code version is 0.11.21')
+	check(M.Version == '0.11.22', 'Y: code version is 0.11.22')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4249,8 +4335,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.21',
-		'AI1: file scope completed despite a rejected event (version 0.11.21)')
+	check(M ~= nil and M.Version == '0.11.22',
+		'AI1: file scope completed despite a rejected event (version 0.11.22)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4269,7 +4355,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.21',
+	check(M2 ~= nil and M2.Version == '0.11.22',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4835,6 +4921,210 @@ do
 	id = 603
 	T.fireEvent('BAG_UPDATE_DELAYED')
 	check(not a.item and not requests[id], 'AS: never requests or infers an unmarked item without ID')
+end
+
+-- AT: 0.11.22 ConsolePort native settings (Smart group) --------------------
+do
+	local function optHas(e, v)
+		if not e or not e[1].options then return false end
+		for _, o in ipairs(e[1].options) do if o == v then return true end end
+		return false
+	end
+	local function entry(T, k) return T.cpVars and T.cpVars[k] or nil end
+
+	-- (a) Registration payload: exact keys/types/defaults/group, head Smart.
+	local T, M = loadMod({ cp = true })
+	check(T.cpVars ~= nil, 'AT-a: AddVariables payload captured')
+	local nvars = 0
+	for _ in pairs(T.cpVars or {}) do nvars = nvars + 1 end
+	check(nvars == 8, 'AT-a: exactly 8 registered Smart vars')
+	local function expectSelect(key, def, opts)
+		local e = entry(T, key)
+		local ok = e ~= nil and e[1].ctor == 'Select' and e[1].val == def
+			and type(e.name) == 'string' and e.head == 'Smart'
+			and e.main == 'Interface' and type(e.sort) == 'number'
+		for _, o in ipairs(opts) do ok = ok and optHas(e, o) end
+		check(ok, 'AT-a: ' .. key .. ' Select(' .. def .. ') head=Smart main=Interface')
+	end
+	expectSelect('SmartCastMode', 'soft', { 'soft', 'aim' })
+	expectSelect('SmartAnchor', 'cursor', { 'cursor', 'target' })
+	expectSelect('SmartExtra', 'auto', { 'auto', 'on', 'off' })
+	expectSelect('SmartBindParent', 'PAD4', { 'PAD4', 'ALT-PAD4', 'off' })
+	expectSelect('SmartMode', 'item', { 'item', 'spell' })
+	for _, k in ipairs({ 'SmartXhair', 'SmartIcon' }) do
+		local e = entry(T, k)
+		check(e ~= nil and e[1].ctor == 'Bool' and e[1].val == true
+			and e.head == 'Smart' and e.main == 'Interface',
+			'AT-a: ' .. k .. ' Bool(true) head=Smart')
+	end
+	local se = entry(T, 'SmartSpell')
+	check(se ~= nil and se[1].ctor == 'String' and se[1].val == ''
+		and se.head == 'Smart' and se.hide ~= true,
+		'AT-a: SmartSpell String(\'\') visible (core Field + EditBox widget, no Keyboard dep)')
+	check(entry(T, 'SmartBindMode') == nil and entry(T, 'SmartBind') == nil
+		and entry(T, 'SmartCandidates') == nil and entry(T, 'SmartAnchorMigrated') == nil,
+		'AT-a: bindMode/bind/candidates/anchorMigrated never registered')
+	check(M.IsCPReady() and M.IsCPRegistered(), 'AT-a: CP ready+registered flags set')
+	check(M.GetDB().castmode == 'soft' and M.GetDB().anchor == 'cursor'
+		and M.GetDB().extra == 'auto' and M.GetDB().bindParent == 'PAD4'
+		and M.GetDB().xhair == true and M.GetDB().icon == true
+		and M.GetDB().mode == 'item', 'AT-a: cache synced from registry defaults')
+
+	-- (b) Seed-once: legacy CPEQDB keys actually present seed the registry;
+	-- a later registry change is never overwritten by a reseed.
+	local T2, M2 = loadMod({ cp = true, dbSeed = {
+		castmode = 'aim', xhair = false, mode = 'spell',
+		spell = { id = 12345, name = 'Fake AoE Spell' } } })
+	check(T2.cpStore.SmartCastMode == 'aim' and T2.cpStore.SmartXhair == false
+		and T2.cpStore.SmartSpell == 'Fake AoE Spell'
+		and T2.cpStore.SmartMode == 'spell',
+		'AT-b: legacy castmode/xhair/spell/mode seeded into registry once')
+	check(M2.GetDB().castmode == 'aim' and M2.GetDB().spell.name == 'Fake AoE Spell',
+		'AT-b: cache synced from seeded registry values')
+	check(T2.button.attrs.macroSpell1 == aimBody('/cast', 'Fake AoE Spell'),
+		'AT-b: initial stamp uses seeded aim+spell (sync before ensureButton)')
+	check(M2.GetDB().cpSettingsSeeded == true, 'AT-b: seeded flag stored in CPEQDB')
+	T2.cpWrite('SmartCastMode', 'soft')
+	check(M2.GetDB().castmode == 'soft', 'AT-b: registry change applies live')
+	local T2b, M2b = loadMod({ cp = true, cpStoreShared = T2.cpStore,
+		dbSeed = { castmode = 'aim', cpSettingsSeeded = true } })
+	check(M2b.GetDB().castmode == 'soft' and T2b.cpStore.SmartCastMode == 'soft',
+		'AT-b: second load does not overwrite later registry soft with legacy aim')
+	-- Presence guard: with no seeded flag, an existing saved registry
+	-- value still blocks reseeding a legacy key.
+	local T2c, M2c = loadMod({ cp = true, cpSaved = { SmartCastMode = 'aim' },
+		dbSeed = { castmode = 'soft' } })
+	check(T2c.cpStore.SmartCastMode == 'aim' and M2c.GetDB().castmode == 'aim',
+		'AT-b: saved registry presence blocks legacy reseed (raw presence check)')
+
+	-- (c) Castmode callback routes through setCastMode: stamp out of
+	-- combat, pending (no stamp) in combat, applied on regen; quiet.
+	local T3, M3 = loadMod({ cp = true })
+	check(T3.button.attrs.macroItem1 == useSoft('item:12345'),
+		'AT-c: default soft stamp before callback')
+	local printsBefore = #T3.prints
+	T3.cpWrite('SmartCastMode', 'aim')
+	check(M3.GetDB().castmode == 'aim'
+		and T3.button.attrs.macroItem1 == aimBody('/use', 'item:12345'),
+		'AT-c: castmode callback stamps aim macro via existing apply path')
+	check(#T3.prints == printsBefore, 'AT-c: CP callback is quiet (no slash say)')
+	T3.combat = true
+	T3.cpWrite('SmartCastMode', 'soft')
+	check(M3.GetDB().castmode == 'soft'
+		and T3.button.attrs.macroItem1 == aimBody('/use', 'item:12345')
+		and M3.IsPending(),
+		'AT-c: in-combat callback persists + pending, never stamps directly')
+	T3.combat = false
+	T3.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T3.button.attrs.macroItem1 == useSoft('item:12345') and not M3.IsPending(),
+		'AT-c: regen applies the deferred castmode stamp')
+
+	-- (d) BindParent callback goes through updateBinding (pendingBind in
+	-- combat; protected snippet/driver writes out of combat only).
+	local T4, M4 = loadMod({ cp = true })
+	check(M4.GetDB().bindParent == 'PAD4' and M4.GetStateDriver() ~= nil,
+		'AT-d: default PAD4 snippet driver present')
+	T4.cpWrite('SmartBindParent', 'off')
+	check(M4.GetDB().bindParent == 'off' and M4.GetStateDriver() == nil,
+		'AT-d: bindParent=off callback clears snippet via updateBinding')
+	T4.combat = true
+	T4.cpWrite('SmartBindParent', 'PAD4')
+	check(M4.GetDB().bindParent == 'PAD4' and M4.IsPendingBind()
+		and M4.GetStateDriver() == nil,
+		'AT-d: in-combat bindParent persists + pendingBind, driver untouched')
+	T4.combat = false
+	T4.fireEvent('PLAYER_REGEN_ENABLED')
+	check(M4.GetStateDriver() ~= nil and not M4.IsPendingBind(),
+		'AT-d: regen applies deferred binding snippet')
+
+	-- (e) Slash write-through: every slash setter mirrors into the registry.
+	local T5, M5 = loadMod({ cp = true })
+	M5.slash('castmode aim')
+	check(T5.cpStore.SmartCastMode == 'aim' and M5.GetDB().castmode == 'aim',
+		'AT-e: slash castmode writes registry + cache')
+	local lastW = T5.cpWrites[#T5.cpWrites]
+	check(lastW ~= nil and lastW.key == 'SmartCastMode' and lastW.value == 'aim',
+		'AT-e: slash castmode registry write recorded (spy)')
+	M5.slash('anchor target')
+	check(T5.cpStore.SmartAnchor == 'target'
+		and T5.button.attrs.macroItem2:find('@target', 1, true) ~= nil,
+		'AT-e: slash anchor writes registry + restamps')
+	M5.slash('spell 67890')
+	check(T5.cpStore.SmartSpell == 'Second Spell' and T5.cpStore.SmartMode == 'spell'
+		and M5.GetDB().mode == 'spell', 'AT-e: slash spell writes spell+mode registry')
+	M5.slash('item')
+	check(T5.cpStore.SmartMode == 'item' and M5.GetDB().mode == 'item',
+		'AT-e: slash item writes mode registry')
+	M5.slash('xhair off')
+	check(T5.cpStore.SmartXhair == false and M5.GetDB().xhair == false,
+		'AT-e: slash xhair writes registry (false)')
+	M5.slash('icon off')
+	check(T5.cpStore.SmartIcon == false and M5.GetDB().icon == false,
+		'AT-e: slash icon writes registry (false)')
+	M5.slash('bind alt')
+	check(T5.cpStore.SmartBindParent == 'ALT-PAD4' and M5.GetDB().bindParent == 'ALT-PAD4',
+		'AT-e: slash bind writes registry')
+	M5.slash('extra on')
+	check(T5.cpStore.SmartExtra == 'on' and M5.GetDB().extra == 'on',
+		'AT-e: slash extra writes registry')
+	M5.slash('castmode bogus')
+	check(T5.cpStore.SmartCastMode == 'aim',
+		'AT-e: invalid slash castmode leaves registry unchanged')
+
+	-- (f) Spell callback: resolves through setSpell; empty/unknown no-op;
+	-- combat defers the stamp via the existing pending path.
+	local T6, M6 = loadMod({ cp = true })
+	T6.cpWrite('SmartSpell', '67890')
+	check(M6.GetDB().spell.name == 'Second Spell' and M6.GetDB().mode == 'spell'
+		and T6.button.attrs.macroSpell1 == castSoft('Second Spell'),
+		'AT-f: spell callback resolves + stamps spell macro via setSpell')
+	T6.cpWrite('SmartSpell', '')
+	check(M6.GetDB().spell.name == 'Second Spell' and M6.GetDB().mode == 'spell',
+		'AT-f: empty spell string is a no-op (slash remains authoritative)')
+	T6.cpWrite('SmartSpell', '999999')
+	check(M6.GetDB().spell.name == 'Second Spell',
+		'AT-f: unknown spell id leaves spell unchanged')
+	T6.combat = true
+	T6.cpWrite('SmartSpell', '12345')
+	check(M6.GetDB().spell.name == 'Fake AoE Spell' and M6.IsPending()
+		and T6.button.attrs.macroSpell1 == castSoft('Second Spell'),
+		'AT-f: in-combat spell callback persists + pending, stamp deferred')
+	T6.combat = false
+	T6.fireEvent('PLAYER_REGEN_ENABLED')
+	check(T6.button.attrs.macroSpell1 == castSoft('Fake AoE Spell'),
+		'AT-f: regen stamps deferred spell')
+
+	-- (g) Remaining callbacks: extra/mode/icon/xhair/anchor.
+	local T7, M7 = loadMod({ cp = true })
+	T7.cpWrite('SmartExtra', 'on')
+	check(M7.GetDB().extra == 'on' and M7.IsUseAction()
+		and T7.button.attrs.type == 'action',
+		'AT-g: extra=on callback applies action state via setExtra/stamp')
+	T7.cpWrite('SmartExtra', 'off')
+	check(M7.GetDB().extra == 'off' and not M7.IsUseAction(),
+		'AT-g: extra=off callback leaves action state')
+	T7.cpWrite('SmartAnchor', 'target')
+	check(M7.GetDB().anchor == 'target'
+		and T7.button.attrs.macroItem2:find('@target', 1, true) ~= nil,
+		'AT-g: anchor callback restamps via setAnchor')
+	T7.cpWrite('SmartIcon', false)
+	check(M7.GetDB().icon == false, 'AT-g: icon callback updates cache')
+	T7.cpWrite('SmartXhair', false)
+	check(M7.GetDB().xhair == false, 'AT-g: xhair callback updates cache')
+	T7.cpWrite('SmartMode', 'spell')
+	check(M7.GetDB().mode == 'spell', 'AT-g: mode callback updates cache')
+
+	-- (h) No-CP fallback unchanged; GetData fallback registration path.
+	local T8, M8 = loadMod()
+	check(not M8.IsCPReady() and not M8.IsCPRegistered() and T8.cpVars == nil,
+		'AT-h: no-CP env never registers (fallback unchanged)')
+	M8.slash('castmode aim')
+	check(M8.GetDB().castmode == 'aim',
+		'AT-h: slash still works from CPEQDB without CP')
+	local T9, M9 = loadMod({ cp = true, cpNoAPI = true })
+	check(T9.cpVars ~= nil and M9.IsCPRegistered()
+		and T9.cpVars.SmartCastMode.head == 'Smart',
+		'AT-h: registration via GetData + local Define fallback (no LinkEnv)')
 end
 
 local totalForbidden = 0

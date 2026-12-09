@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.22 - 2026-12-09
+
+- Register Smart settings natively in ConsolePort (Smart group: cast mode, anchor, extra action, borrowed key, crosshair, icon, assigned spell, mode) following the FishAssist pilot pattern. Legacy CPEQDB values seed the registry once (only keys actually present in the save); afterwards the ConsolePort registry (account-wide unless CP character settings are enabled) is the source of truth and the CPEQDB fields are the in-addon cache. Slash commands write through to the registry; CP callbacks apply through the existing set*/stamp paths, including combat pending deferral. Excluded: bindMode/bind/prevPad4 (forced off by design), candidates (dynamic), anchorMigrated (internal) and the crosshair Y CVar (slash only). Without ConsolePort/AddVariables everything keeps working from CPEQDB as before.
+
 ## 0.11.21 - 2026-12-04
 
 - Queue carried, quest-marked items with a confirmed use spell even if the bag supplies no quest ID. They rank after verified quest items.

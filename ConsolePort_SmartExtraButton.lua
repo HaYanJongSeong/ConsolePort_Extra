@@ -70,9 +70,16 @@
 --   Switch with /cpeq anchor cursor|target. Neither anchor writes any
 --   ConsolePort setting or CVar.
 --
--- HARD RULE (user): never write/modify ConsolePort settings.
---   This file does NOT call ConsolePort / CPAPI APIs and does NOT touch
---   ConsolePort SavedVariables. It creates its own frames, its own
+-- HARD RULE (user, amended 0.11.22): the ONLY ConsolePort settings this
+--   addon writes are its OWN registered Smart* variables (Smart group),
+--   through the public AddVariables registry + db callable accessor --
+--   the FishAssist pilot pattern (CP API.lua AddVariables, CPAPI.LinkEnv,
+--   Data datapoints). No other ConsolePort setting is read or written;
+--   the legacy CPEQDB keys seed the registry ONCE (raw ConsolePortSettings
+--   presence check) and afterwards the registry is the source of truth,
+--   with the CPEQDB fields kept as the in-addon cache. Without ConsolePort
+--   (or without AddVariables) every setting keeps working from CPEQDB
+--   exactly as before. It creates its own frames, its own
 --   SavedVariablesPerCharacter (CPEQDB), and ONE secure button.
 --
 -- BINDING RULE (0.9.0 incident): this addon NEVER writes key bindings.
@@ -150,10 +157,11 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.21'
+M.Version = '0.11.22'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
-local ADDON_NAME = ... or 'ConsolePort_SmartExtraButton'
+local ADDON_NAME_ARG, ADDON_ENV_ARG = ...
+local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
 -- The ONLY two game CVars this addon is allowed to write. Exact values were
 -- verified in-game (see header comment). Do not add a third.
@@ -188,7 +196,14 @@ local cvarDrift = {}
 -- 0.11.1: events the registration guard had to skip. Counted by
 -- RegisterEventSafe() (declared next to ensureEvents() below) and reported
 -- as `eventsSkipped=<n>` on one line of /cpsmart status.
-local eventsSkipped = 0
+
+-- 0.11.22 ConsolePort native-settings integration state (Smart group).
+-- cp.ready/cp.registered/cp.callbacks/cp.synced gain meaning only
+-- when the installed ConsolePort exposes AddVariables; otherwise every
+-- setting is served from the CPEQDB cache exactly as before 0.11.22.
+-- Bundled into one table: this chunk is close to Lua's 200-local limit.
+local cp = { ready = false, registered = false, callbacks = false, synced = false,
+	head = '', main = '', sort = 0 }
 
 -- Native extra-action slot. READ-ONLY resolution, never writes anything:
 -- ExtraActionButton1.action -> CPAPI.ExtraActionButtonID -> 217. 0.9.4 removed
@@ -521,8 +536,16 @@ _G.CPEQDB = db
 -- Where the current anchor value came from, for the diagnostic snapshot:
 -- 'default' (fresh save), 'migrated' (old 'target' migrated on this load) or
 -- 'saved' (already present in CPEQDB).
-local anchorSource = 'saved'
-local anchorWasMigrated = false
+-- Bundled diagnostic scalars (anchor provenance + skipped-event count);
+-- one local instead of three keeps this chunk under Lua's local limit.
+local anchorDiag = { source = 'saved', migrated = false, eventsSkipped = 0 }
+
+-- 0.11.22: which setting keys were ACTUALLY present in the adopted legacy
+-- CPEQDB save (captured after the merge, before defaults/normalization fill
+-- the rest). One-time seeding into the CP registry uses only these keys,
+-- with their post-normalization values, so the one-time anchor migration
+-- above can never be undone by a seeded 'target'.
+local legacyPresent = {}
 
 -- Adopt the client-loaded SavedVariables into OUR table, restore our table as
 -- the global (that is what the client saves) and only then run the migration,
@@ -550,6 +573,12 @@ local function adoptSaved()
 	_G.CPEQDB = db
 	_G.CPSEBDB = nil
 
+	for _, f in ipairs({ 'castmode', 'anchor', 'extra', 'bindParent', 'xhair', 'icon', 'mode' }) do
+		legacyPresent[f] = db[f] ~= nil
+	end
+	legacyPresent.spell = type(db.spell) == 'table'
+		and type(db.spell.name) == 'string' and db.spell.name ~= ''
+
 	if db.mode == nil then db.mode = 'item' end
 	-- Press-1 cast mode: 'soft' (default, auto-cast at target/soft target) or
 	-- 'aim' (press 1 only starts targeting). Stored in OUR db only.
@@ -561,10 +590,10 @@ local function adoptSaved()
 	-- A stored 'target' from an older build is migrated to 'cursor' exactly once
 	-- (db.anchorMigrated); after that '/cpeq anchor target' is kept as the user's
 	-- explicit manual choice.
-	anchorWasMigrated = false
-	anchorSource = 'saved'
+	anchorDiag.migrated = false
+	anchorDiag.source = 'saved'
 	if db.anchor == nil then
-		anchorSource = 'default'
+		anchorDiag.source = 'default'
 		db.anchor = 'cursor'
 	elseif db.anchor ~= 'cursor' and db.anchor ~= 'target' then
 		db.anchor = 'cursor'
@@ -572,8 +601,8 @@ local function adoptSaved()
 	if not db.anchorMigrated then
 		if db.anchor == 'target' then
 			db.anchor = 'cursor'
-			anchorWasMigrated = true
-			anchorSource = 'migrated'
+			anchorDiag.migrated = true
+			anchorDiag.source = 'migrated'
 		end
 		db.anchorMigrated = true
 	end
@@ -2187,7 +2216,11 @@ local function ensureButton()
 	return button
 end
 
-local function setSpell(input)
+-- All set* apply functions below are the SINGLE apply path for a setting:
+-- slash handlers and CP registry callbacks both go through them (the CP
+-- path passes quiet=true; the combat deferral/pending behavior inside is
+-- identical). Callbacks must NEVER stamp secure attributes directly.
+local function setSpell(input, quiet)
 	local id, name = resolveSpell(input)
 	if not name or name == '' then
 		say('CPEQ: unknown spell: ' .. tostring(input))
@@ -2208,7 +2241,9 @@ local function setSpell(input)
 			refreshIcon()
 		end
 	end
-	say('CPEQ: spell mode -> ' .. name .. (id and (' (' .. id .. ')') or ''))
+	if not quiet then
+		say('CPEQ: spell mode -> ' .. name .. (id and (' (' .. id .. ')') or ''))
+	end
 	return true
 end
 
@@ -2221,7 +2256,7 @@ end
 -- Changing the anchor re-stamps secure attributes, so it is INSECURE: out of
 -- combat only. In combat we persist the choice and set pending; the
 -- PLAYER_REGEN_ENABLED handler re-stamps both modes from the new value.
-local function setAnchor(value)
+local function setAnchor(value, quiet)
 	local anchor = (value == 'target') and 'target' or 'cursor'
 	db.anchor = anchor
 	if button then
@@ -2231,14 +2266,16 @@ local function setAnchor(value)
 			stampCurrent()
 		end
 	end
-	say('CPEQ: anchor -> ' .. anchor
-		.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	if not quiet then
+		say('CPEQ: anchor -> ' .. anchor
+			.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	end
 	return anchor
 end
 
 -- Changing the press-1 cast mode re-stamps macro1, so it is INSECURE like the
 -- anchor: out of combat only; in combat persist + pending, re-stamp on regen.
-local function setCastMode(value)
+local function setCastMode(value, quiet)
 	local mode = (value == 'aim') and 'aim' or 'soft'
 	db.castmode = mode
 	if button then
@@ -2248,10 +2285,57 @@ local function setCastMode(value)
 			stampCurrent()
 		end
 	end
-	say('CPEQ: castmode -> ' .. mode
-		.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	if not quiet then
+		say('CPEQ: castmode -> ' .. mode
+			.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	end
 	return mode
 end
+
+-- 0.11.22: extracted verbatim from the slash handlers below so the CP
+-- registry callbacks share the exact same apply + combat-defer path
+-- (slash keeps its chat lines; quiet suppresses them for callbacks).
+function M.SetExtra(value, quiet)
+	local v = value
+	candidateActive = false -- explicit policy takes over
+	db.extra = v
+	if button and inCombat() then
+		pending = true
+		if not quiet then say('CPEQ: extra -> ' .. v .. ' (applies after combat)') end
+	else
+		stampCurrent()
+		refreshIcon()
+		if not quiet then say('CPEQ: extra -> ' .. v) end
+	end
+	return v
+end
+
+-- Mode switch (item <-> spell) without resolving a spell: the generalized
+-- form of the old slash 'item' branch. A manual mode choice takes over
+-- from a cycled candidate, exactly like the slash commands did.
+function M.SetMode(value, quiet)
+	local mode = (value == 'spell') and 'spell' or 'item'
+	candidateActive = false
+	db.mode = mode
+	if button and not inCombat() then
+		button:SetAttribute('step', 1)
+		stampCurrent()
+	else
+		pending = true
+	end
+	refreshIcon()
+	if not quiet then say('CPEQ: ' .. mode .. ' mode') end
+	return mode
+end
+
+function M.SetIconEnabled(on, quiet)
+	db.icon = on and true or false
+	if not db.icon and iconOverlay then iconOverlay:Hide() end
+	refreshIcon()
+	if not quiet then say('CPEQ: icon ' .. (db.icon and 'on' or 'off')) end
+	return db.icon
+end
+
 
 -- READ-ONLY diagnostics. Nothing in this block sets a CVar or a setting.
 local function numText(v)
@@ -2611,26 +2695,325 @@ local function setCrosshairY(value)
 	return true
 end
 
+--------------------------------------------------------------------------
+-- ConsolePort settings integration (0.11.22). Idioms follow the FishAssist
+-- pilot + installed CP sources: AddVariables + Define/Data datapoints
+-- (ConsolePort/API.lua, ConsolePort_Cursor/Database.lua), CPAPI.LinkEnv
+-- (ConsolePort/Utils/Utils.lua), the db callable accessor
+-- db('Settings/<var>') backed by ConsolePortSettings (or the character
+-- table when the user enabled CP character settings; Data.lua
+-- UpdateDataSource), and RegisterSafeCallback('Settings/<var>', fn, owner)
+-- handlers receiving (owner, value). Guarded: with no ConsolePort /
+-- AddVariables the addon behaves exactly as before from CPEQDB.
+-- Excluded on purpose: bindMode/bind/prevPad4 (forced off by design),
+-- candidates/candidateIndex (dynamic), anchorMigrated (internal) and the
+-- crosshair Y CVar (not a db setting; the /cpeq y slash stays).
+--------------------------------------------------------------------------
+
+do
+local CP_VARS = {
+	{ field = 'castmode',   key = 'SmartCastMode' },
+	{ field = 'anchor',     key = 'SmartAnchor' },
+	{ field = 'extra',      key = 'SmartExtra' },
+	{ field = 'bindParent', key = 'SmartBindParent' },
+	{ field = 'xhair',      key = 'SmartXhair' },
+	{ field = 'icon',       key = 'SmartIcon' },
+	{ field = 'spell',      key = 'SmartSpell' },
+	{ field = 'mode',       key = 'SmartMode' },
+}
+local CP_KEY = {}
+for _, v in ipairs(CP_VARS) do CP_KEY[v.field] = v.key end
+
+-- Validate/normalize a registry value for one field; nil = reject (the
+-- current cache value wins). The spell field carries the spell NAME (or an
+-- ID string); empty means "no change" -- /cpeq spell stays authoritative.
+local function cpValidValue(field, value)
+	if field == 'castmode' then
+		if value == 'soft' or value == 'aim' then return value end
+	elseif field == 'anchor' then
+		if value == 'cursor' or value == 'target' then return value end
+	elseif field == 'extra' then
+		if value == 'auto' or value == 'on' or value == 'off' then return value end
+	elseif field == 'bindParent' then
+		if value == 'PAD4' or value == 'ALT-PAD4' or value == 'off' then return value end
+	elseif field == 'xhair' or field == 'icon' then
+		if type(value) == 'boolean' then return value end
+	elseif field == 'mode' then
+		if value == 'item' or value == 'spell' then return value end
+	elseif field == 'spell' then
+		if type(value) == 'string' then
+			local s = value:match('^%s*(.-)%s*$') or ''
+			if s ~= '' then return s end
+		end
+	end
+	return nil
+end
+
+local function cpLegacyValue(field)
+	if field == 'spell' then
+		if type(db.spell) == 'table' and type(db.spell.name) == 'string'
+			and db.spell.name ~= '' then
+			return db.spell.name
+		end
+		return nil
+	end
+	return db[field]
+end
+
+-- Single apply path for a registry change (CP callback, late sync):
+-- validates, dedupes against the cache (which also swallows the callback
+-- echo of a slash write-through), then delegates to the EXISTING set*
+-- functions above so combat deferral/pending semantics are unchanged.
+-- Callbacks never stamp secure attributes themselves.
+function M.ApplyCPSetting(field, value, source)
+	local v = cpValidValue(field, value)
+	if v == nil then return false end
+	if field == 'spell' then
+		local _id, name = resolveSpell(v)
+		if not name or name == '' then return false end
+		if db.spell and db.spell.name == name then return true end
+		return setSpell(v, true)
+	end
+	if db[field] == v then return true end
+	if field == 'castmode' then
+		setCastMode(v, true)
+	elseif field == 'anchor' then
+		setAnchor(v, true)
+	elseif field == 'extra' then
+		M.SetExtra(v, true)
+	elseif field == 'bindParent' then
+		-- existing bind logic only: updateBinding() defers in combat
+		db.bindParent = v
+		updateBinding()
+	elseif field == 'xhair' then
+		setCrosshairEnabled(v)
+	elseif field == 'icon' then
+		M.SetIconEnabled(v, true)
+	elseif field == 'mode' then
+		M.SetMode(v, true)
+	else
+		return false
+	end
+	return true
+end
+
+function M.WriteCPSetting(field, value)
+	if not cp.ready or not cp.db then return false end
+	local key = CP_KEY[field]
+	if not key then return false end
+	local ok, r = pcall(cp.db, 'Settings/' .. key, value)
+	if not ok then
+		say('CPEQ: warning: could not write ConsolePort setting ' .. key)
+		return false
+	end
+	return true
+end
+
+-- Resolve the CP db object + datapoint constructors (LinkEnv idiom first,
+-- GetData fallback for CP builds without CPAPI.LinkEnv).
+local function cpInit()
+	if cp.ready then return true end
+	local cport = rawget(_G, 'ConsolePort')
+	if type(cport) ~= 'table' or type(cport.AddVariables) ~= 'function' then
+		return false
+	end
+	local cpapi = rawget(_G, 'CPAPI')
+	if type(cpapi) == 'table' and type(cpapi.LinkEnv) == 'function' then
+		local ok, def, dat, _env, d = pcall(cpapi.LinkEnv, ADDON_NAME, ADDON_ENV_ARG or {})
+		if ok and type(dat) == 'table' then
+			cp.define, cp.data, cp.db = def, dat, d
+		end
+	end
+	if type(cp.db) ~= 'table' and type(cport.GetData) == 'function' then
+		local ok, d = pcall(function() return cport:GetData() end)
+		if ok then cp.db = d end
+	end
+	if type(cp.db) ~= 'table' then return false end
+	if type(cp.data) ~= 'table' and type(cp.db.Data) == 'table' then cp.data = cp.db.Data end
+	if type(cp.data) ~= 'table' then return false end
+	cp.ready = true
+	return true
+end
+
+-- Local Define fallback mirroring the CP Define semantics (head/main/sort
+-- stamping) for CP builds where LinkEnv is unavailable.
+local function cpLocalDefine(v1, v2, startIndex)
+	if type(v1) == 'string' then
+		cp.head, cp.main, cp.sort = v1, v2, startIndex or 0
+		return nil
+	end
+	cp.sort = cp.sort + 1
+	v1.sort = cp.sort
+	v1.head = cp.head
+	v1.main = cp.main
+	return v1
+end
+
+local function registerCPVariables()
+	if cp.registered or not cp.ready then return false end
+	local cport = rawget(_G, 'ConsolePort')
+	local Data = cp.data
+	if not cport or not Data then return false end
+	local define = cp.define or cpLocalDefine
+	local mainLabel = rawget(_G, 'INTERFACE_LABEL')
+	if type(mainLabel) ~= 'string' then mainLabel = 'Interface' end
+	define('Smart', mainLabel, 2)
+	-- SmartSpell stays a visible String: Data.String is a core Field and
+	-- the Config String widget is a plain EditBox (no ConsolePortKeyboard
+	-- dependency in the datapoint or its widget), so registration is safe
+	-- when the Keyboard module is absent; empty is a no-op (see above).
+	local vars = {
+		SmartCastMode = define({ Data.Select('soft', 'soft', 'aim');
+			name = 'Cast Mode (Press 1)';
+			desc = 'soft: auto-cast at the manual hostile target, then the soft target, then bare targeting. aim: press 1 only starts targeting.';
+		});
+		SmartAnchor = define({ Data.Select('cursor', 'cursor', 'target');
+			name = 'Second Press Anchor';
+			desc = 'Where press 2 casts: cursor (at the crosshair) or target.';
+		});
+		SmartExtra = define({ Data.Select('auto', 'auto', 'on', 'off');
+			name = 'Extra Action';
+			desc = 'auto: native extra action when its bar is up or no cast is ready. on: always the extra action. off: never.';
+		});
+		SmartBindParent = define({ Data.Select('PAD4', 'PAD4', 'ALT-PAD4', 'off');
+			name = 'Borrowed Key';
+			desc = 'Key the secure snippet borrows while the button is shown. Saved bindings are never written.';
+		});
+		SmartXhair = define({ Data.Bool(true);
+			name = 'Crosshair';
+			desc = 'Show/share the crosshair.';
+		});
+		SmartIcon = define({ Data.Bool(true);
+			name = 'Crossbar Icon';
+			desc = 'Show the Y-slot icon overlay on the ConsolePort bar.';
+		});
+		SmartSpell = define({ Data.String('');
+			name = 'Assigned Spell';
+			desc = 'Spell name or ID for spell mode. Empty changes nothing; use /cpeq spell <name|id> to change it.';
+		});
+		SmartMode = define({ Data.Select('item', 'item', 'spell');
+			name = 'Mode';
+			desc = 'item: automatic quest item. spell: the assigned spell above.';
+		});
+	}
+	local ok, r = pcall(cport.AddVariables, cport, vars)
+	if ok then
+		cp.registered = true
+		return true
+	end
+	say('CPEQ: warning: ConsolePort settings registration failed')
+	return false
+end
+
+local function cpHandlerFor(field)
+	return function(owner, value)
+		local v = value
+		if not readable(v) and cp.db then
+			local ok, rv = pcall(cp.db, 'Settings/' .. CP_KEY[field])
+			if ok then v = rv end
+		end
+		M.ApplyCPSetting(field, v, 'cp-callback')
+	end
+end
+
+local function registerCPCallbacks()
+	if cp.callbacks or not cp.ready then return false end
+	local reg = nil
+	if type(cp.db.RegisterSafeCallback) == 'function' then
+		reg = 'RegisterSafeCallback'
+	elseif type(cp.db.RegisterCallback) == 'function' then
+		reg = 'RegisterCallback'
+	end
+	if not reg then return false end
+	for _, v in ipairs(CP_VARS) do
+		local ok, r = pcall(cp.db[reg], cp.db, 'Settings/' .. v.key, cpHandlerFor(v.field), M)
+		if not ok then
+			say('CPEQ: warning: could not register callback for ' .. v.key)
+		end
+	end
+	cp.callbacks = true
+	return true
+end
+
+-- One-time integration: register vars + callbacks, seed legacy CPEQDB
+-- values (only the keys actually present in the adopted save) into the
+-- registry where CP has no saved value yet (saved presence = raw
+-- ConsolePortSettings lookup, the Proxy backing store), then sync the
+-- cache FROM the registry (CP is the source of truth when present).
+-- CPEQDB keeps the cache fields, so the no-CP fallback persists exactly
+-- as before; `cpSettingsSeeded` in CPEQDB makes seeding happen once.
+function M.InitCPIntegration(reason)
+	if not cpInit() then return false end
+	registerCPVariables()
+	registerCPCallbacks()
+	if not db.cpSettingsSeeded then
+		local raw = rawget(_G, 'ConsolePortSettings')
+		local seeded = 0
+		for _, v in ipairs(CP_VARS) do
+			if legacyPresent[v.field] then
+				local saved = (type(raw) == 'table') and raw[v.key] or nil
+				if saved == nil then
+					local val = cpValidValue(v.field, cpLegacyValue(v.field))
+					if v.field == 'spell' and val ~= nil then
+						local _id, name = resolveSpell(val)
+						val = (name and name ~= '') and name or nil
+					end
+					if val ~= nil and M.WriteCPSetting(v.field, val) then
+						seeded = seeded + 1
+					end
+				end
+			end
+		end
+		db.cpSettingsSeeded = true
+	end
+	if not button then
+		-- Pre-button sync (initOnce): direct cache assignment; the initial
+		-- stamp in ensureButton() reads these values.
+		for _, v in ipairs(CP_VARS) do
+			local ok, val = pcall(cp.db, 'Settings/' .. v.key)
+			if ok then
+				local valid = cpValidValue(v.field, val)
+				if valid ~= nil then
+					if v.field == 'spell' then
+						local id, name = resolveSpell(valid)
+						if name and name ~= '' then db.spell = { id = id, name = name } end
+					else
+						db[v.field] = valid
+					end
+				end
+			end
+		end
+	else
+		-- Late sync (button exists): route through the same apply path as
+		-- callbacks. Spell before mode so SmartMode wins when both differ.
+		for _, field in ipairs({ 'castmode', 'anchor', 'extra', 'bindParent',
+			'xhair', 'icon', 'spell', 'mode' }) do
+			local ok, val = pcall(cp.db, 'Settings/' .. CP_KEY[field])
+			if ok then M.ApplyCPSetting(field, val, 'cp-sync') end
+		end
+	end
+	cp.synced = true
+	return true
+end
+
+end -- ConsolePort integration block (locals scoped; exports on M)
+
 local function slash(msg)
 	local cmd, rest = tostring(msg or ''):match('^(%S+)%s*(.-)$')
 	cmd = (cmd or ''):lower()
 	if cmd == 'spell' then
 		if rest and rest ~= '' then
-			setSpell(rest)
+			if setSpell(rest) then
+				-- Slash writes through to the registry (panel reflects it).
+				M.WriteCPSetting('spell', db.spell and db.spell.name or nil)
+				M.WriteCPSetting('mode', db.mode)
+			end
 		else
 			say('CPEQ: usage: /cpeq spell <name|id>')
 		end
 	elseif cmd == 'item' then
-		candidateActive = false -- explicit manual mode takes over
-		db.mode = 'item'
-		if button and not inCombat() then
-			button:SetAttribute('step', 1)
-			stampCurrent()
-		else
-			pending = true
-		end
-		refreshIcon()
-		say('CPEQ: item mode')
+		M.SetMode('item')
+		M.WriteCPSetting('mode', db.mode)
 	elseif cmd == 'next' or cmd == 'cycle' then
 		-- A Y press never advances the index. In combat only the
 		-- saved index changes; the secure stamp is applied on regen.
@@ -2664,7 +3047,7 @@ local function slash(msg)
 	elseif cmd == 'status' then
 		local sp = db.spell or {}
 		if isAddonLoaded('ExtraQuestButton') then eqbLoaded = true end
-		local anchorText = tostring(db.anchor) .. (anchorWasMigrated and ' (migrated)' or '')
+		local anchorText = tostring(db.anchor) .. (anchorDiag.migrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
 		local slotSourceText = iconSlotSource or 'none'
 		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off bindParent=%s bindingCommand=%s button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s slotSource=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
@@ -2700,7 +3083,7 @@ local function slash(msg)
 			.. '\nCPEQ_Y=' .. macroStatusText('CPEQ_Y')
 			.. '\nCPEQ_Clear=' .. macroStatusText('CPEQ_Clear')
 			.. '\n' .. cvarDriftText()
-			.. '\nCPEQ events: eventsSkipped=' .. tostring(eventsSkipped)
+			.. '\nCPEQ events: eventsSkipped=' .. tostring(anchorDiag.eventsSkipped)
 			.. '\nCPEQ world watches: worldWatches=' .. tostring(worldWatchCount() or 0))
 	elseif cmd == 'macros' then
 		-- READ-ONLY: current macro name / icon / first body line. Never edits.
@@ -2709,6 +3092,7 @@ local function slash(msg)
 		local a = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if a == 'cursor' or a == 'target' then
 			setAnchor(a)
+			M.WriteCPSetting('anchor', db.anchor)
 		else
 			say('CPEQ: usage: /cpeq anchor cursor|target')
 		end
@@ -2716,24 +3100,18 @@ local function slash(msg)
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if v == 'soft' or v == 'aim' then
 			setCastMode(v)
+			M.WriteCPSetting('castmode', db.castmode)
 		else
 			say('CPEQ: usage: /cpsmart castmode soft|aim')
 		end
 	elseif cmd == 'target' then
 		setAnchor('target')
+		M.WriteCPSetting('anchor', db.anchor)
 	elseif cmd == 'extra' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if v == 'auto' or v == 'on' or v == 'off' then
-			candidateActive = false -- explicit policy takes over
-			db.extra = v
-			if button and inCombat() then
-				pending = true
-				say('CPEQ: extra -> ' .. v .. ' (applies after combat)')
-			else
-				stampCurrent()
-				refreshIcon()
-				say('CPEQ: extra -> ' .. v)
-			end
+			M.SetExtra(v)
+			M.WriteCPSetting('extra', db.extra)
 		else
 			say('CPEQ: usage: /cpeq extra auto|on|off')
 		end
@@ -2750,6 +3128,7 @@ local function slash(msg)
 			db.bindParent = (v == 'pad4' and 'PAD4')
 				or (v == 'alt' and 'ALT-PAD4') or 'off'
 			updateBinding()
+			M.WriteCPSetting('bindParent', db.bindParent)
 			say(bindingDiag())
 			say('CPEQ: bind -> ' .. v
 				.. ': the secure snippet borrows that key while CPEQButton is shown;'
@@ -2764,10 +3143,8 @@ local function slash(msg)
 	elseif cmd == 'icon' then
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if v == 'on' or v == 'off' then
-			db.icon = (v == 'on')
-			if not db.icon and iconOverlay then iconOverlay:Hide() end
-			refreshIcon()
-			say('CPEQ: icon ' .. v)
+			M.SetIconEnabled(v == 'on')
+			M.WriteCPSetting('icon', db.icon)
 		else
 			say('CPEQ: usage: /cpeq icon on|off')
 		end
@@ -2775,6 +3152,7 @@ local function slash(msg)
 		local v = tostring(rest or ''):lower():match('^%s*(.-)%s*$') or ''
 		if v == 'on' or v == 'off' then
 			setCrosshairEnabled(v == 'on')
+			M.WriteCPSetting('xhair', db.xhair)
 		else
 			say('CPEQ: usage: /cpeq xhair on|off')
 		end
@@ -2837,6 +3215,9 @@ local function initOnce()
 	if initialized then return end
 	initialized = true
 	adoptSaved()
+	-- 0.11.22: seed once + sync the cache from the CP registry BEFORE the
+	-- button is created/stamped (no-op without ConsolePort/AddVariables).
+	M.InitCPIntegration('addon-loaded')
 	collectCandidates()
 	startProximityTicker()
 	ensureButton()
@@ -2889,12 +3270,12 @@ end
 -- from file scope.
 local function RegisterEventSafe(f, event)
 	if not EventValid(event) then
-		eventsSkipped = eventsSkipped + 1
+		anchorDiag.eventsSkipped = anchorDiag.eventsSkipped + 1
 		return false
 	end
 	local ok = pcall(function() return f.RegisterEvent(f, event) end)
 	if not ok then
-		eventsSkipped = eventsSkipped + 1
+		anchorDiag.eventsSkipped = anchorDiag.eventsSkipped + 1
 		return false
 	end
 	return true
@@ -3035,6 +3416,9 @@ local function ensureEvents()
 		end
 		if event == 'PLAYER_LOGIN' then
 			-- Re-assert after a fresh login in case load order differs.
+			-- (Retry CP integration in case ConsolePort appeared late;
+			-- seeding stays one-time and sync dedupes against the cache.)
+			M.InitCPIntegration('player-login')
 			applyTargetingCVars()
 			ensureMacros()
 			refreshCandidates()
@@ -3100,6 +3484,15 @@ M.Diag = diag
 M.SetAnchor = setAnchor
 M.SetCastMode = setCastMode
 M.GetCastMode = castModeName
+-- 0.11.22 CP-integration test/diagnostic handles (registry is source of
+-- truth when present; the set* functions above remain the apply path).
+M.SetBindParent = function(value)
+	db.bindParent = value
+	updateBinding()
+	return db.bindParent
+end
+M.IsCPReady = function() return cp.ready end
+M.IsCPRegistered = function() return cp.registered end
 M.ApplyCVars = applyTargetingCVars
 M.GetCVarWrites = function() return lastCVarWrites end
 -- Auto candidate test handles (0.10.0; read-only discovery, CPEQDB storage).
