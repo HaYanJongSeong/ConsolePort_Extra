@@ -844,7 +844,7 @@ do
   local function entry(k) return vars and vars[k] or nil end
   local ev = entry("SoftTipVisible")
   check(ev ~= nil and ev[1].ctor == "Bool" and ev[1].val == true
-    and type(ev.name) == "string" and ev.head == "SoftTip"
+    and ev.name == "Enabled" and ev.head == "SoftTip"
     and ev.main == "Interface" and type(ev.sort) == "number" and ev.advd == nil,
     "40a: SoftTipVisible Bool(true) with SoftTip head group")
   local ex = entry("SoftTipX")
@@ -998,7 +998,7 @@ do
     "V: _G.CPSoftTip.Version exposes the code version")
   -- Merged addon (0.12.0): toc ## Version is the addon-level version;
   -- the SoftTip module keeps its own VERSION (0.6.9) for its status print.
-  check(tocVer == "0.12.0",
+  check(tocVer == "0.12.1",
     ("V: merged toc Version is the addon version (%s)"):format(tostring(tocVer)))
   local before = #printed
   slash("status")

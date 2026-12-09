@@ -1,7 +1,7 @@
 # Agent notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist)
 
 One addon, folder `ConsolePort_SmartExtraButton` (unchanged so the installed
-enable state carries over), toc Title **ConsolePort Extra**, version **0.12.0**.
+enable state carries over), toc Title **ConsolePort Extra**, version **0.12.1**.
 Since 0.12.0 the former standalone addons are modules in one folder, loaded in
 toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 `FishAssist.lua`. All three files receive the same `...` addon name
@@ -55,6 +55,12 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
   once, registry is source of truth afterwards, CPEQDB fields are the cache.
   Callbacks apply through the existing `set*` functions only; slash writes
   through. Excluded: bindMode/bind/prevPad4, candidates, anchorMigrated.
+- Master toggle (0.12.1): `SmartEnabled` Bool (CP + `/cpsmart on|off`).
+  Off = cleared payload + hidden button via the stampCurrent/
+  applyFallbackState gates (pending in combat); it never rewrites
+  `SmartExtra`, so re-enable restores prior behavior. SoftTip's module
+  toggle is `SoftTipVisible` (panel label "Enabled"); FishAssist's is
+  `FishEnabled`.
 
 ### SoftTip (`SoftTip.lua`)
 
@@ -124,11 +130,11 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 1. Edit the module file(s).
 2. `luajit -b <each lua> /dev/null` (LuaJIT is the runner on Miriam).
 3. `luajit tests/smart-extra-button.lua` — merged-build floor:
-   `passed=952 failed=0 scenarios=209` (canonical-only was 957; seam-guarded
+   `passed=967 failed=0 scenarios=212` (canonical-only was 957; seam-guarded
    blocks skip by design when the seam is present).
 4. `luajit tests/soft-tip.lua` — floor `167 passed, 0 failed`.
 5. `luajit tests/fish-assist.lua` — floor `passed=335 failed=0 scenarios=74`.
-6. `luajit tests/test-merged-load.lua` — floor `passed=54 failed=0`.
+6. `luajit tests/test-merged-load.lua` — floor `passed=55 failed=0`.
 7. `python3 tests/test-next-binding.py`.
 
 ### Release checklist

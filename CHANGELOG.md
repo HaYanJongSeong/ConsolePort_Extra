@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 - 2026-12-09
+
+- Add per-module master toggles in the CP panel: Smart gets a new `SmartEnabled` Bool (Smart group, default on; `/cpsmart on|off` writes through). Off clears the crossbar payload and hides CPEQButton through the existing stamp paths (combat defers via `pending`); `SmartExtra` is never rewritten by the toggle, so re-enabling restores the prior behavior. SoftTip's `SoftTipVisible` is relabelled "Enabled" (key/default/behavior unchanged); FishAssist's `FishEnabled` already read as a module master toggle and is unchanged.
+
 ## 0.12.0 - 2026-12-09
 
 - Merge SoftTip (0.6.9) and FishAssist (0.2.0) into the Smart addon as modules of one addon (folder stays `ConsolePort_SmartExtraButton` so enable state carries over; toc Title becomes "ConsolePort Extra"). Load order: Smart, SoftTip, FishAssist. All frame names, slash commands, settings keys and SavedVariables globals are unchanged (`CPEQDB`, `CPSoftTipDB`, `ConsolePort_FishAssistDB`); each module keeps registering its own CP group (Smart/SoftTip/FishAssist) and its own module version in its status print (Smart reports the addon version 0.12.0). SoftTip/FishAssist ADDON_LOADED identity checks now use the merged addon name; SoftTip textures now load from the merged `assets/`. The old standalone `ConsolePort_SoftTip` / `ConsolePort_FishAssist` folders must be disabled (parent handles); `ConsolePort_BugFix` remains a separate companion. Smart base is the seam-merged build (settings + Crossbar seam + quest-area client).

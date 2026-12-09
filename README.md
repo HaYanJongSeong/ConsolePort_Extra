@@ -8,7 +8,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 | `SoftTip.lua` | SoftTip | 공유 십자선 소유 + 소프트타깃 툴팁. `/cpsofttip`, `/softtip` |
 | `FishAssist.lua` | FishAssist | 낚시 세션 한정 사운드 리스·카메라·재캐스트 창. `/cpfish` |
 
-현재 버전: **0.12.0** (병합 버전). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.12.0, SoftTip 0.6.9, FishAssist 0.2.0.
+현재 버전: **0.12.1** (병합 버전). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.12.1, SoftTip 0.6.9, FishAssist 0.2.0.
 
 **구 애드온 정리(배포 시 부모가 처리):** 독립 폴더 `ConsolePort_SoftTip`, `ConsolePort_FishAssist`는 이 병합본으로 대체되므로 **사용 안 함**으로 둔다(두 벌 동시 로드 금지 — 같은 SV/프레임 이름이 충돌한다). `ConsolePort_BugFix`는 별도 동반 애드온으로 그대로 둔다.
 
@@ -23,6 +23,14 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 | FishAssist | FishAssist (`FishEnabled` 등) | `ConsolePort_FishAssistDB` | 설정 키는 캐시로 이동, SV에는 로그/학습 ID만 |
 
 슬래시 명령은 각 모듈의 기존 적용 경로를 거쳐 레지스트리에도 쓴다. 세 모듈 모두 CP가 없으면 자기 폴백으로 동작한다(단, 이 애드온의 toc는 `RequiredDeps: ConsolePort`라 CP 없이는 로드되지 않는다).
+
+**모듈 토글 (0.12.1):** 각 모듈은 CP 설정 화면에서 통째로 켜고 끌 수 있다.
+
+| 모듈 토글 | 키 | 끄면 |
+|---|---|---|
+| Enable Smart | `SmartEnabled` (Bool, 기본 켬) | 크로스바 페이로드 정리 + CPEQButton 숨김. `SmartExtra` 정책은 건드리지 않으며 켜면 기존 동작 복원. `/cpsmart on|off` |
+| Enabled | `SoftTipVisible` (Bool, 기본 켬) | 십자선 점유 해제 + 툴팁 보조 끔 |
+| Enable FishAssist | `FishEnabled` (Bool, 기본 켬) | 낚시 세션 비활성 (휴면과 동일) |
 
 ## Smart 모듈
 

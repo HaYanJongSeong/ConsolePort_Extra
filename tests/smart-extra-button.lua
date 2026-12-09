@@ -3364,7 +3364,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.12.0', 'AC: version is 0.12.0')
+	check(M.Version == '0.12.1', 'AC: version is 0.12.1')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4305,7 +4305,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.12.0', 'Y: code version is 0.12.0')
+	check(M.Version == '0.12.1', 'Y: code version is 0.12.1')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4335,8 +4335,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.12.0',
-		'AI1: file scope completed despite a rejected event (version 0.12.0)')
+	check(M ~= nil and M.Version == '0.12.1',
+		'AI1: file scope completed despite a rejected event (version 0.12.1)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4359,7 +4359,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.12.0',
+	check(M2 ~= nil and M2.Version == '0.12.1',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4941,7 +4941,7 @@ do
 	check(T.cpVars ~= nil, 'AT-a: AddVariables payload captured')
 	local nvars = 0
 	for _ in pairs(T.cpVars or {}) do nvars = nvars + 1 end
-	check(nvars == 8, 'AT-a: exactly 8 registered Smart vars')
+	check(nvars == 9, 'AT-a: exactly 9 registered Smart vars')
 	local function expectSelect(key, def, opts)
 		local e = entry(T, key)
 		local ok = e ~= nil and e[1].ctor == 'Select' and e[1].val == def
@@ -4949,6 +4949,14 @@ do
 			and e.main == 'Interface' and type(e.sort) == 'number'
 		for _, o in ipairs(opts) do ok = ok and optHas(e, o) end
 		check(ok, 'AT-a: ' .. key .. ' Select(' .. def .. ') head=Smart main=Interface')
+	end
+	do
+		local ee = entry(T, 'SmartEnabled')
+		local ec = entry(T, 'SmartCastMode')
+		check(ee ~= nil and ee[1].ctor == 'Bool' and ee[1].val == true
+			and ee.head == 'Smart' and ee.main == 'Interface'
+			and ec ~= nil and type(ee.sort) == 'number' and ee.sort < ec.sort,
+			'AT-a: SmartEnabled Bool(true) sorts before SmartCastMode')
 	end
 	expectSelect('SmartCastMode', 'soft', { 'soft', 'aim' })
 	expectSelect('SmartAnchor', 'cursor', { 'cursor', 'target' })
@@ -4969,7 +4977,7 @@ do
 		and entry(T, 'SmartCandidates') == nil and entry(T, 'SmartAnchorMigrated') == nil,
 		'AT-a: bindMode/bind/candidates/anchorMigrated never registered')
 	check(M.IsCPReady() and M.IsCPRegistered(), 'AT-a: CP ready+registered flags set')
-	check(M.GetDB().castmode == 'soft' and M.GetDB().anchor == 'cursor'
+	check(M.GetDB().enabled == true and M.GetDB().castmode == 'soft' and M.GetDB().anchor == 'cursor'
 		and M.GetDB().extra == 'auto' and M.GetDB().bindParent == 'PAD4'
 		and M.GetDB().xhair == true and M.GetDB().icon == true
 		and M.GetDB().mode == 'item', 'AT-a: cache synced from registry defaults')
@@ -5129,6 +5137,58 @@ do
 	check(T9.cpVars ~= nil and M9.IsCPRegistered()
 		and T9.cpVars.SmartCastMode.head == 'Smart',
 		'AT-h: registration via GetData + local Define fallback (no LinkEnv)')
+
+	-- (i) SmartEnabled master toggle (0.12.1): callback clears presentation
+	-- and hides the button through the existing stamp path; on restores;
+	-- SmartExtra is never rewritten by the toggle; slash writes through;
+	-- a saved registry value wins on reload (no legacy seed for this key).
+	local TI, MI = loadMod({ cp = true })
+	check(MI.GetDB().enabled == true and TI.button:IsShown(),
+		'AT-i: module on by default, button shown')
+	TI.cpWrite('SmartEnabled', false)
+	check(MI.GetDB().enabled == false and MI.GetDB().extra == 'auto'
+		and TI.cpStore.SmartExtra == nil,
+		'AT-i: callback off updates cache only (SmartExtra untouched)')
+	check(TI.button.attrs.macroItem1 == nil and TI.button.attrs.item == nil
+		and TI.button.attrs.macroSpell1 == nil and MI.GetFallback() == 'none',
+		'AT-i: callback off clears payload via stamp path (extra=auto, no payload)')
+	check(not TI.button:IsShown(), 'AT-i: callback off hides CPEQButton')
+	TI.cpWrite('SmartEnabled', true)
+	check(MI.GetDB().enabled == true and TI.button:IsShown()
+		and TI.button.attrs.macroItem1 == useSoft('item:12345'),
+		'AT-i: callback on restamps prior behavior and shows button')
+	-- combat: persist + pending only, applied on regen
+	TI.combat = true
+	TI.cpWrite('SmartEnabled', false)
+	check(MI.GetDB().enabled == false and MI.IsPending()
+		and TI.button.attrs.macroItem1 == useSoft('item:12345'),
+		'AT-i: in-combat off persists + pending, never stamps directly')
+	TI.combat = false
+	TI.fireEvent('PLAYER_REGEN_ENABLED')
+	check(TI.button.attrs.macroItem1 == nil and MI.GetFallback() == 'none',
+		'AT-i: regen applies the deferred module-off clear')
+	MI.slash('on')
+	check(TI.cpStore.SmartEnabled == true and MI.GetDB().enabled == true,
+		'AT-i: slash on writes registry + cache')
+	local lastWI = TI.cpWrites[#TI.cpWrites]
+	check(lastWI ~= nil and lastWI.key == 'SmartEnabled' and lastWI.value == true,
+		'AT-i: slash on registry write recorded (spy)')
+	MI.slash('off')
+	check(TI.cpStore.SmartEnabled == false and MI.GetDB().enabled == false,
+		'AT-i: slash off writes registry + cache')
+	MI.slash('on bogus')
+	check(TI.cpStore.SmartEnabled == false and MI.GetDB().enabled == false,
+		'AT-i: slash on with junk arg changes nothing')
+	check(TI.prints[#TI.prints]:find('usage: /cpsmart on|off', 1, true) ~= nil,
+		'AT-i: invalid slash toggle prints usage')
+	MI.slash('on')
+	-- reload persistence: saved registry false wins, no reseed (no legacy key)
+	local TI2, MI2 = loadMod({ cp = true, cpSaved = { SmartEnabled = false } })
+	check(MI2.GetDB().enabled == false and TI2.cpStore.SmartEnabled == false,
+		'AT-i: reload keeps saved SmartEnabled=false (no reseed overwrite)')
+	local TI3, MI3 = loadMod({ cp = true })
+	check(MI3.GetDB().enabled == true and TI3.cpStore.SmartEnabled == nil,
+		'AT-i: fresh registry defaults SmartEnabled=true without seeding')
 end
 
 local totalForbidden = 0

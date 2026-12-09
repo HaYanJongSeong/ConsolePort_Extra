@@ -1,4 +1,4 @@
--- ConsolePort_SmartExtraButton (merged ConsolePort Extra, 0.12.0: Smart module)
+-- ConsolePort_SmartExtraButton (merged ConsolePort Extra, 0.12.1: Smart module)
 -- Smart module of the merged addon (SoftTip.lua + FishAssist.lua load after
 -- this file; all three receive the same ... addon name). Owns ONE smart secure button; the player binds it
 -- in-game (Keybindings / macro) to Y (PAD4) or any other key.
@@ -158,7 +158,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.12.0'
+M.Version = '0.12.1'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME_ARG, ADDON_ENV_ARG = ...
@@ -574,7 +574,7 @@ local function adoptSaved()
 	_G.CPEQDB = db
 	_G.CPSEBDB = nil
 
-	for _, f in ipairs({ 'castmode', 'anchor', 'extra', 'bindParent', 'xhair', 'icon', 'mode' }) do
+	for _, f in ipairs({ 'castmode', 'anchor', 'extra', 'bindParent', 'xhair', 'icon', 'mode', 'enabled' }) do
 		legacyPresent[f] = db[f] ~= nil
 	end
 	legacyPresent.spell = type(db.spell) == 'table'
@@ -632,6 +632,9 @@ local function adoptSaved()
 	if db.xhair == nil then db.xhair = true end
 	-- Crossbar Y-slot icon overlay on/off. Default ON; stored in OUR db only.
 	if db.icon == nil then db.icon = true end
+	-- Smart module master toggle (0.12.1). Default ON; no legacy key, so the
+	-- one-time CP seeding below can only pick it up from a later no-CP save.
+	if db.enabled == nil then db.enabled = true end
 	-- Auto candidate list (0.10.0). OUR db only: an array of {kind,id,key,meta}
 	-- plus a 1-based integer index. A stale/corrupt save is normalized in place.
 	if type(db.candidates) ~= 'table' then db.candidates = {} end
@@ -1359,11 +1362,14 @@ local function applyFallbackState()
 	appliedCandidate = nil
 	lootRefresh.questArea.applied = nil
 	actionId = resolveExtraActionId()
-	local hasItem = currentItem ~= nil
-	local hasSpell = (db.mode == 'spell' and db.spell ~= nil
+	-- 0.12.1 module master toggle: same entry point as extra='off' below,
+	-- but with no payload at all (the snippet then hides the button).
+	local moduleOff = (db.enabled == false)
+	local hasItem = (not moduleOff) and currentItem ~= nil
+	local hasSpell = (not moduleOff) and (db.mode == 'spell' and db.spell ~= nil
 		and db.spell.name ~= nil)
 	local wantAction
-	if db.extra == 'off' then
+	if moduleOff or db.extra == 'off' then
 		wantAction = false
 	elseif db.extra == 'on' then
 		wantAction = true
@@ -1415,6 +1421,7 @@ end
 local function refreshItemMacro()
 	if not button then return end
 	if inCombat() then pending = true; return end
+	if db.enabled == false then applyFallbackState(); return end
 	if candidateActive then
 		local c = selectedCandidate()
 		if c then stampCandidate(c); return end
@@ -1873,7 +1880,7 @@ function lootRefresh.questArea.readApplied(itemID)
 end
 
 function lootRefresh.readSmartCrossbarPayload()
-	if not db.icon or db.bindParent ~= 'PAD4' or appliedBindingKey ~= 'PAD4'
+	if db.enabled == false or not db.icon or db.bindParent ~= 'PAD4' or appliedBindingKey ~= 'PAD4'
 		or not button or not button:IsVisible() then return end
 	local visibility = safeCall(button.GetAttribute, button, 'state-visible')
 	if (issecretvalue and issecretvalue(visibility)) or (canaccessvalue and not canaccessvalue(visibility))
@@ -1960,6 +1967,11 @@ end
 
 local function refreshIcon()
 	if refreshSmartCrossbar() then return true end
+	if db.enabled == false then
+		clearIconCooldown()
+		if iconOverlay then hideIconTooltip(iconOverlay); iconOverlay:Hide() end
+		return false
+	end
 	if not db.icon then clearIconCooldown() end
 	if inCombat() then
 		if staleAfterNativeHandoff() then hideIconTooltip(iconOverlay) end
@@ -2292,6 +2304,7 @@ end
 
 local function stampCurrent()
 	if not button or inCombat() then return end
+	if db.enabled == false then applyFallbackState(); return end
 	if candidateActive then
 		local c = selectedCandidate()
 		if c then stampCandidate(c); return end
@@ -2443,6 +2456,32 @@ function M.SetExtra(value, quiet)
 		if not quiet then say('CPEQ: extra -> ' .. v) end
 	end
 	return v
+end
+
+-- Smart module master toggle (0.12.1): same apply shape as M.SetExtra.
+-- Off clears the payload through stampCurrent (pending in combat) and
+-- hides the button; on restamps via the same path. candidateActive and
+-- db.extra are deliberately untouched, so re-enable restores prior behavior.
+function M.SetEnabled(on, quiet)
+	db.enabled = on and true or false
+	if button then
+		if inCombat() then
+			pending = true
+		else
+			stampCurrent()
+			if db.enabled then
+				if button.Show then pcall(button.Show, button) end
+			elseif button.Hide then
+				pcall(button.Hide, button)
+			end
+		end
+	end
+	refreshIcon()
+	if not quiet then
+		say('CPEQ: smart -> ' .. (db.enabled and 'on' or 'off')
+			.. ((button and inCombat()) and ' (applies after combat)' or ''))
+	end
+	return db.enabled
 end
 
 -- Mode switch (item <-> spell) without resolving a spell: the generalized
@@ -2847,6 +2886,7 @@ end
 
 do
 local CP_VARS = {
+	{ field = 'enabled',    key = 'SmartEnabled' },
 	{ field = 'castmode',   key = 'SmartCastMode' },
 	{ field = 'anchor',     key = 'SmartAnchor' },
 	{ field = 'extra',      key = 'SmartExtra' },
@@ -2863,7 +2903,9 @@ for _, v in ipairs(CP_VARS) do CP_KEY[v.field] = v.key end
 -- current cache value wins). The spell field carries the spell NAME (or an
 -- ID string); empty means "no change" -- /cpeq spell stays authoritative.
 local function cpValidValue(field, value)
-	if field == 'castmode' then
+	if field == 'enabled' then
+		if type(value) == 'boolean' then return value end
+	elseif field == 'castmode' then
 		if value == 'soft' or value == 'aim' then return value end
 	elseif field == 'anchor' then
 		if value == 'cursor' or value == 'target' then return value end
@@ -2910,7 +2952,9 @@ function M.ApplyCPSetting(field, value, source)
 		return setSpell(v, true)
 	end
 	if db[field] == v then return true end
-	if field == 'castmode' then
+	if field == 'enabled' then
+		M.SetEnabled(v, true)
+	elseif field == 'castmode' then
 		setCastMode(v, true)
 	elseif field == 'anchor' then
 		setAnchor(v, true)
@@ -2998,6 +3042,10 @@ local function registerCPVariables()
 	-- dependency in the datapoint or its widget), so registration is safe
 	-- when the Keyboard module is absent; empty is a no-op (see above).
 	local vars = {
+		SmartEnabled = define({ Data.Bool(true);
+			name = 'Enable Smart';
+			desc = 'Master toggle for the Smart Y button. Off clears its crossbar payload and hides the button; your extra-action policy below is kept.';
+		});
 		SmartCastMode = define({ Data.Select('soft', 'soft', 'aim');
 			name = 'Cast Mode (Press 1)';
 			desc = 'soft: auto-cast at the manual hostile target, then the soft target, then bare targeting. aim: press 1 only starts targeting.';
@@ -3121,7 +3169,7 @@ function M.InitCPIntegration(reason)
 	else
 		-- Late sync (button exists): route through the same apply path as
 		-- callbacks. Spell before mode so SmartMode wins when both differ.
-		for _, field in ipairs({ 'castmode', 'anchor', 'extra', 'bindParent',
+		for _, field in ipairs({ 'enabled', 'castmode', 'anchor', 'extra', 'bindParent',
 			'xhair', 'icon', 'spell', 'mode' }) do
 			local ok, val = pcall(cp.db, 'Settings/' .. CP_KEY[field])
 			if ok then M.ApplyCPSetting(field, val, 'cp-sync') end
@@ -3136,7 +3184,15 @@ end -- ConsolePort integration block (locals scoped; exports on M)
 local function slash(msg)
 	local cmd, rest = tostring(msg or ''):match('^(%S+)%s*(.-)$')
 	cmd = (cmd or ''):lower()
-	if cmd == 'spell' then
+	if cmd == 'on' or cmd == 'off' then
+		local r = tostring(rest or ''):match('^%s*(.-)%s*$') or ''
+		if r == '' then
+			M.SetEnabled(cmd == 'on')
+			M.WriteCPSetting('enabled', db.enabled)
+		else
+			say('CPEQ: usage: /cpsmart on|off')
+		end
+	elseif cmd == 'spell' then
 		if rest and rest ~= '' then
 			if setSpell(rest) then
 				-- Slash writes through to the registry (panel reflects it).
@@ -3185,7 +3241,7 @@ local function slash(msg)
 		local anchorText = tostring(db.anchor) .. (anchorDiag.migrated and ' (migrated)' or '')
 		local iconSlotText = iconSlotName or 'missing'
 		local slotSourceText = iconSlotSource or 'none'
-		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off bindParent=%s bindingCommand=%s button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s slotSource=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s'):format(
+		local line = ('CPEQ: version=%s | mode=%s castmode=%s spell=%s(id=%s) item=%s itemSource=%s extraQuestButton=%s step=%s binding=off bindParent=%s bindingCommand=%s button=%s anchor=%s xhair=%s ypos=%s extra=%s iconSlot=%s iconSource=%s iconTexture=%s icon=%s slotSource=%s candidates=%d candidate=%s candidateActive=%s crosshair=%s enabled=%s'):format(
 			M.Version, tostring(db.mode), castModeName(), tostring(sp.name), tostring(sp.id),
 			tostring(currentItem or 'none'), tostring(currentSource),
 			eqbLoaded and 'loaded' or 'absent',
@@ -3201,7 +3257,8 @@ local function slash(msg)
 			db.icon and 'on' or 'off', slotSourceText,
 			#db.candidates, candidateLabel(indexedCandidate()),
 			candidateActive and 'yes' or 'no',
-			usingShared and 'shared(SoftTip)' or 'own')
+			usingShared and 'shared(SoftTip)' or 'own',
+			db.enabled == false and 'off' or 'on')
 		local targetLine = ('CPEQ cast: castmode=%s target exists=%s target hostile=%s softenemy exists=%s macro1=%s'):format(
 			castModeName(), unitExistsText('target'), unitHostileText('target'),
 			unitExistsText('softenemy'), macroHeadText())
@@ -3316,7 +3373,7 @@ local function slash(msg)
 			.. ' | next (alias cycle) | candidates | diag | cvars |'
 			.. ' anchor cursor|target | target | castmode soft|aim | extra auto|on|off |'
 			.. ' bind pad4|alt|off (saved bindings stay read-only) |'
-			.. ' icon on|off | xhair on|off | y <0.01..0.99>')
+			.. ' icon on|off | xhair on|off | y <0.01..0.99> | on|off (module toggle)')
 	end
 end
 

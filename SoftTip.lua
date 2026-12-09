@@ -554,8 +554,8 @@ local function registerCPVariables()
   define("SoftTip", mainLabel, 2)
   local vars = {
     SoftTipVisible = define({ cpData.Bool(true);
-      name = "Show SoftTip Crosshair";
-      desc = "Master toggle for the crosshair drawn at the ConsolePort cursor point.";
+      name = "Enabled";
+      desc = "Master on/off for the SoftTip supplement: the shared crosshair and its soft-target tooltip.";
     });
     SoftTipX = define({ cpData.Number(0, 1, true);
       name = "Crosshair X Offset";

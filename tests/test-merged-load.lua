@@ -292,7 +292,7 @@ local function findKey(key)
 	for _, vars in ipairs(T.cpCaptures) do if vars[key] then return vars[key] end end
 	return nil
 end
-for _, k in ipairs({ 'SmartCastMode', 'SmartAnchor', 'SmartExtra', 'SmartBindParent',
+for _, k in ipairs({ 'SmartEnabled', 'SmartCastMode', 'SmartAnchor', 'SmartExtra', 'SmartBindParent',
 	'SmartXhair', 'SmartIcon', 'SmartSpell', 'SmartMode' }) do
 	local e = findKey(k)
 	check(e ~= nil and e.head == 'Smart', 'merged: Smart key registered with head Smart: ' .. k)
@@ -317,7 +317,7 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.12.0', 'merged: _G.CPEQ.Version is addon 0.12.0')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.12.1', 'merged: _G.CPEQ.Version is addon 0.12.1')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')
