@@ -13,7 +13,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 
 로드 순서: Core → Candidates → Actions → Presentation → Crosshair → FishAssist. 모듈 간 호출은 `ns.<Module>.<fn>`으로 호출 시점에 해석한다(전역 `ConsolePortExtraSmartNS`).
 
-현재 버전: **0.13.0** (구조 개편: Smart 모듈 분할 + SoftTip을 Crosshair 모듈로 병합). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.0, SoftTip 0.6.9, FishAssist 0.2.0.
+현재 버전: **0.13.1** (구조 개편 후 최적화 패스). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.1, SoftTip 0.6.9, FishAssist 0.2.0.
 
 **구 애드온 정리(배포 시 부모가 처리):** 독립 폴더 `ConsolePort_SoftTip`, `ConsolePort_FishAssist`는 이 병합본으로 대체되므로 **사용 안 함**으로 둔다(두 벌 동시 로드 금지 — 같은 SV/프레임 이름이 충돌한다). `ConsolePort_BugFix`는 별도 동반 애드온으로 그대로 둔다.
 

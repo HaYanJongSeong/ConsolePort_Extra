@@ -399,21 +399,6 @@ local function channelInfoFishing()
 	return false
 end
 
-local function isCurrentFishing()
-	local f = globalFn('IsCurrentSpell')
-	if not f then return false end
-	if S.learnedSpellID then
-		local ok, r = pcall(f, S.learnedSpellID)
-		if ok and r == true then return true end
-	end
-	local nm = resolveFishingName()
-	if nm then
-		local ok, r = pcall(f, nm)
-		if ok and r == true then return true end
-	end
-	return false
-end
-
 --------------------------------------------------------------------------
 -- Sound lease: back up, raise toward 1.0, restore only if still ours
 --------------------------------------------------------------------------

@@ -118,8 +118,8 @@ end
 
 -- Shared crosshair. When ConsolePort_SoftTip is installed it OWNS the crosshair;
 -- this addon acquires the same frame instead of creating CPEQCrosshairFrame, so
--- two crosshairs are never drawn. Load order is handled by adoptShared on
--- ADDON_LOADED: a late SoftTip makes us hide our own frame and acquire the
+-- two crosshairs are never drawn. initOnce mounts via adoptShared (same
+-- addon since 0.13.0; no late external adopt): hide our own frame and acquire the
 -- shared one. Without SoftTip the previous local crosshair is used unchanged.
 local function softTipApi()
 	local api = rawget(_G, 'CPSoftTip')
@@ -567,11 +567,15 @@ function ns.GetCrosshairAnchor()
   return anchorX, anchorY, "CENTER", UIParent
 end
 
+local laidOut = false
 local function Layout()
   ApplyVisibility()
   local height = CursorAnchorY()
   local y = db.yUser and (height + db.y) or height
+  -- Identical anchor: the point is already set; skip the frame calls.
+  if laidOut and anchorX == db.x and anchorY == y then return end
   anchorX, anchorY = db.x, y
+  laidOut = true
   frame:ClearAllPoints()
   frame:SetPoint("CENTER", UIParent, "BOTTOM", anchorX, anchorY)
 end

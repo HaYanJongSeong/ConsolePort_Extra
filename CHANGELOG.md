@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1 - 2026-12-09
+
+- Behavior-preserving optimization pass over the merged modules. Removed provably dead FishAssist `isCurrentFishing` (zero callers incl. tests, −15 lines) and stale late-adopt comments; hot paths tightened without semantic change: Presentation soft-macro body cached per verb+subject (no per-refresh concat rebuild), Crosshair Layout skips ClearAllPoints/SetPoint when the anchor is unchanged (ApplyVisibility still runs first). Verified already-bounded paths left alone: Candidates bag snapshot cache, FishAssist bobber poll (session-only startPoll/stopPoll) and generation-guarded camera ticker, SoftTip tooltip GUID attempt gate. Kept with reasons: Crosshair standalone-load bootstrap fallbacks (soft-tip/arbitration suites load it without Core) and the dual Secret helpers (Core's issecretvalue-only vs SoftTip's +canaccessvalue — semantics differ). FishAssist has no CastSpellByID/watchdog/fallbackArmed remnants (grep 0). Line deltas vs 0.13.0: Core 1665→1665, Candidates 570→570, Actions 698→698, Presentation 767→779 (+12 cache), Crosshair 1187→1191 (+4 guard), FishAssist 2033→2018 (−15 dead). Total 6920→6921.
+
 ## 0.13.0 - 2026-12-09
 
 - Structural refactor (no intended behavior change): the Smart module is split by feature seam into Core/Candidates/Actions/Presentation/Crosshair.lua sharing one namespace (`ConsolePortExtraSmartNS`, state on `ns.S`); SoftTip merges into Crosshair as the single crosshair owner (frame names and the 'ConsolePort_SoftTip' claim key kept; effective crosshair = SmartXhair AND SoftTipVisible). Settings keys, SavedVariables, frame names (CPEQButton etc.), slash commands and CP payloads are unchanged, plus one new toggle: `SmartQuestItems` Bool (default on) gates quest-item candidate selection only. `ConsolePort_SmartExtraButton.lua` and `SoftTip.lua` no longer exist in this repo (superseded by the split files).

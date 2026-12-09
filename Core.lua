@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.0'
+M.Version = '0.13.1'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
@@ -1523,8 +1523,8 @@ local function ensureEvents()
 			-- db-reading initializer runs -- see initOnce(). It is idempotent:
 			-- a second call only re-runs the branches below.
 			if arg1 == ADDON_NAME then initOnce() end
-			-- Any ADDON_LOADED may be the moment ConsolePort_SoftTip appears
-			-- after us. Adopt its crosshair then, so load order does not matter.
+			-- 0.13.0+: SoftTip is the Crosshair module in this same addon (mounted
+			-- by initOnce); there is no late external adopt any more.
 			-- Keep optional addon presence diagnostic-only.
 			if arg1 == 'ExtraQuestButton' then
 				S.eqbLoaded = true

@@ -469,6 +469,23 @@ function lootRefresh.questArea.readApplied(itemID)
 		and readable(action) and action == false then return proof.questID end
 end
 
+-- Soft press-1 body, cached per verb+subject (pure strings; the provider
+-- runs on every crossbar refresh, so avoid rebuilding the concat each time).
+local softBodyCacheKey, softBodyCacheVal
+local function softMacroText(verb, subject)
+	local key = verb .. '\0' .. subject
+	if softBodyCacheKey ~= key then
+		softBodyCacheKey = key
+		softBodyCacheVal = table.concat({
+			verb .. '[@target,harm,exists,nodead] ' .. subject,
+			verb .. '[@softenemy,exists,harm,nodead] ' .. subject,
+			verb .. '[@softinteract,exists] ' .. subject,
+			verb .. subject,
+		}, '\n')
+	end
+	return softBodyCacheVal
+end
+
 function lootRefresh.readSmartCrossbarPayload()
 	if db.enabled == false or not db.icon or db.bindParent ~= 'PAD4' or S.appliedBindingKey ~= 'PAD4'
 		or not S.button or not S.button:IsVisible() then return end
@@ -510,12 +527,7 @@ function lootRefresh.readSmartCrossbarPayload()
 		if macro == prefix .. '[@target] ' .. subject then return kind, id, texture, 'explicit-target', questID end
 	elseif macro == verb .. subject then
 		return kind, id, texture, 'aim', questID
-	elseif macro == table.concat({
-		verb .. '[@target,harm,exists,nodead] ' .. subject,
-		verb .. '[@softenemy,exists,harm,nodead] ' .. subject,
-		verb .. '[@softinteract,exists] ' .. subject,
-		verb .. subject,
-	}, '\n') then
+	elseif macro == softMacroText(verb, subject) then
 		return kind, id, texture, 'soft', questID
 	end
 	return kind, id, texture, 'unknown'
