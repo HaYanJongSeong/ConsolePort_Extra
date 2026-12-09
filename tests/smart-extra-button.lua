@@ -13,12 +13,21 @@ local src = debug.getinfo and debug.getinfo(1, 'S').source or nil
 local file = (src and src:match('^@(.+)$')) or 'tests/smart-extra-button.lua'
 local testsDir = file:match('^(.*)/[^/]*$') or '.'
 local root = testsDir:match('^(.*)/[^/]*$') or '.'
-local ADDON_FILE = root .. '/ConsolePort_SmartExtraButton.lua'
-
-local fh = io.open(ADDON_FILE, 'r')
-if not fh then error('cannot open addon source: ' .. ADDON_FILE) end
-local SOURCE = fh:read('*a')
-fh:close()
+-- 0.13.0 structural split: the Smart module is split across files loaded
+-- in toc order (Core, Candidates, Actions, Presentation, Crosshair).
+-- FishAssist.lua is NOT loaded here (its own suite + merged-load cover it).
+local MODULE_FILES = { 'Core.lua', 'Candidates.lua', 'Actions.lua', 'Presentation.lua', 'Crosshair.lua' }
+local FILETEXTS = {}
+local sourceParts = {}
+for _, fname in ipairs(MODULE_FILES) do
+	local fh = io.open(root .. '/' .. fname, 'r')
+	if not fh then error('cannot open module source: ' .. fname) end
+	FILETEXTS[fname] = fh:read('*a')
+	fh:close()
+	sourceParts[#sourceParts + 1] = '-- ===FILE:' .. fname .. '===\n' .. FILETEXTS[fname]
+end
+local SOURCE = table.concat(sourceParts, '\n')
+local ADDON_FILE = root .. '/Core.lua'
 
 local loadchunk = load or loadstring
 -- 0.11.2: icon slot frames created for a scenario are dropped again on the
@@ -61,7 +70,7 @@ local GLOBALS_TO_CLEAR = {
 	'ConsolePortForeverModCrosshairFrame',
 	'CPEQCrosshairFrame', 'CPEQIconOverlay',
 	-- Shared crosshair host (_G.CPSoftTip from ConsolePort_SoftTip).
-	'CPSoftTip', 'CPSoftTipFrame',
+	'CPSoftTip', 'CPSoftTipFrame', 'CPSoftTipTooltip', 'ConsolePortExtraSmartNS',
 	-- Crosshair (merged child addon) host globals.
 	'UnitExists', 'UnitGUID', 'UnitReaction', 'UnitIsGameObject', 'GetScreenHeight',
 	'UnitCanAttack', 'UnitIsEnemy',
@@ -482,6 +491,7 @@ local function loadMod(opts)
 		function fr:SetAlpha(a) self.alpha = a end
 		function fr:SetScale(s) self.scale = s end
 		function fr:SetFrameStrata(s) self.strata = s end
+		function fr:SetClampedToScreen(v) self.clamped = v end
 		function fr:Show() self._shown = true end
 		function fr:Hide() self._shown = false end
 		function fr:EnableMouse(v) self.mouseEnabled = v end
@@ -527,33 +537,9 @@ local function loadMod(opts)
 
 	G.UIParent = { GetEffectiveScale = function() return 1 end }
 
-	-- Fake ConsolePort_SoftTip public API (_G.CPSoftTip). The addon must use only
-	-- the documented methods: AcquireCrosshair / ReleaseCrosshair / Crosshair /
-	-- SetCrosshairState / GetCrosshairAnchor.
-	if opts.softTip then
-		local api = {
-			acquired = {}, acquireCalls = {}, releaseCalls = {}, states = {},
-			crosshair = { shown = true },
-		}
-		function api:AcquireCrosshair(key)
-			self.acquireCalls[#self.acquireCalls + 1] = key
-			self.acquired[key] = true
-			return true
-		end
-		function api:ReleaseCrosshair(key)
-			self.releaseCalls[#self.releaseCalls + 1] = key
-			self.acquired[key] = nil
-			return true
-		end
-		function api:SetCrosshairState(state)
-			self.states[#self.states + 1] = state
-			return true
-		end
-		function api:GetCrosshairAnchor() return 0, 675, 'CENTER', G.UIParent end
-		G.CPSoftTip = api
-		T.softTip = api
-	end
-
+	-- 0.13.0: SoftTip is merged (Crosshair.lua provides the real
+	-- _G.CPSoftTip API), so opts.softTip no longer installs a mock; the
+	-- flag is accepted for scenario compatibility and AA* asserts real state.
 	-- Crosshair host globals (overridable per scenario via opts).
 	G.GetScreenHeight = function() return opts.screenHeight or 1000 end
 	G.UnitExists = function(target)
@@ -876,9 +862,16 @@ local function loadMod(opts)
 	G.C_Item = G.C_Item or {}
 	G.C_Item.IsUsableItem = G.C_Item.IsUsableItem or function() return true end
 	if opts.setup then opts.setup(T) end
-	local chunk, err = loadchunk(opts.source or SOURCE, ADDON_FILE)
-	if not chunk then error('addon load error: ' .. tostring(err)) end
-	local M = chunk('ConsolePort_SmartExtraButton')
+	local sharedEnv = {}
+	local M
+	for _, fname in ipairs(MODULE_FILES) do
+		local text = (opts.fileOverrides and opts.fileOverrides[fname]) or FILETEXTS[fname]
+		local chunk, err = loadchunk(text, root .. '/' .. fname)
+		if not chunk then error('addon load error (' .. fname .. '): ' .. tostring(err)) end
+		local r = chunk('ConsolePort_SmartExtraButton', sharedEnv)
+		if r ~= nil then M = r end
+	end
+	T.sharedEnv = sharedEnv
 	T.M = M
 	T.fireEvent = function(event, arg1, arg2)
 		local ef = T.eventsFrame
@@ -1295,11 +1288,12 @@ do
 	-- once, as the LinkEnv fallback inside cpInit. Registry writes go
 	-- through the db callable, never by assigning ConsolePortSettings.
 	local scrubbed = SOURCE:gsub('CPAPI%.ExtraActionButtonID', 'CP_CONST')
-		:gsub('CPAPI%.LinkEnv', 'CP_LINK')
+		:gsub('CPAPI%.LinkEnv', 'CP_LINK'):gsub('CPAPI%.Define', 'CP_DEF')
 	local nGetData = 0
 	for _ in SOURCE:gmatch('GetData%s*%(') do nGetData = nGetData + 1 end
-	check(scrubbed:find('CPAPI%.') == nil and nGetData == 1,
-		'N: source CPAPI limited to LinkEnv + ID constant; GetData once (fallback)')
+	-- 0.13.0: two GetData fallbacks (Core cpInit + merged SoftTip cpInit).
+	check(scrubbed:find('CPAPI%.') == nil and nGetData == 2,
+		'N: source CPAPI limited to LinkEnv + ID constant; GetData twice (per-module fallbacks)')
 	check(SOURCE:find('SpellIsTargeting%s*%(') == nil,
 		'N: source never calls SpellIsTargeting')
 	check(SOURCE:find('SetOverrideBinding%s*%(') == nil,
@@ -1308,10 +1302,10 @@ end
 
 -- O: mutation probe -- disabling the wrap guard would double-wrap on regen ---
 do
-	local mutated, n = SOURCE:gsub("if not wrapped and SecureHandlerWrapScript then",
+	local mutated, n = FILETEXTS['Presentation.lua']:gsub("if not S.wrapped and SecureHandlerWrapScript then",
 		"if SecureHandlerWrapScript then", 1)
 	check(n == 1, 'O: wrap-guard mutation applied to in-memory source')
-	local T = loadMod({ source = mutated, combat = true })
+	local T = loadMod({ fileOverrides = { ['Presentation.lua'] = mutated }, combat = true })
 	T.combat = false
 	T.fireEvent('PLAYER_REGEN_ENABLED')
 	T.fireEvent('PLAYER_REGEN_ENABLED')
@@ -1935,13 +1929,21 @@ do
 	check(#M5.GetCVarWrites() == 2, 'W: GetCVarWrites reflects manual apply')
 end
 
--- X1: merged crosshair frame identity, our asset path, geometry, animation ----
+-- X1-X5 (0.13.0 merged): Smart's own CPEQCrosshairFrame is no longer
+-- created (the merged SoftTip module in Crosshair.lua always owns the
+-- crosshair); geometry/animation/reaction characterization of the shared
+-- frame lives in tests/soft-tip.lua. These blocks assert the merged
+-- Smart-side intent: shared frame identity/assets, SoftTip Layout anchor,
+-- Smart handler inertness in shared mode, xhair toggle persistence +
+-- AND-gate visibility, and the y CVar command.
+-- X1: shared crosshair frame identity + merged asset path --------------------
 do
 	local T, M = loadMod({ cvars = { CursorCenteredYPos = '0.5' } })
-	local f = T.crosshairFrame
-	check(f ~= nil, 'X1: CPEQCrosshairFrame created at load')
-	check(f and f.name == 'CPEQCrosshairFrame', 'X1: crosshair uses OUR frame name')
-	check(M.GetCrosshair() == f, 'X1: M.GetCrosshair returns our frame')
+	local f = T.frames.CPSoftTipFrame
+	check(f ~= nil, 'X1: CPSoftTipFrame created at load (merged SoftTip module)')
+	check(f and f.name == 'CPSoftTipFrame', 'X1: shared crosshair keeps SoftTip frame name')
+	check(T.crosshairFrame == nil, 'X1: no own CPEQCrosshairFrame in shared mode')
+	check(M.GetCrosshair() == nil, 'X1: M.GetCrosshair returns own frame (nil while shared)')
 	check(T.frames.ConsolePort_CombatModeCrosshairFrame == nil,
 		'X1: no frame named ConsolePort_CombatModeCrosshairFrame')
 	check(f.kind == 'Frame' and f.parent == G.UIParent,
@@ -1949,94 +1951,63 @@ do
 	local tex = f.textures[1]
 	check(tex ~= nil, 'X1: crosshair texture created')
 	local base = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault.blp'
-	check(tex.path == base, 'X1: base texture uses OUR addon asset path')
-	check(tex.path:find('ConsolePort_CombatModeCrosshair', 1, true) == nil,
-		'X1: texture path never references the old addon folder')
-	check(tex.blendMode == 'BLEND' and tex.allPoints == f, 'X1: texture BLEND + SetAllPoints')
-	check(f.strata == 'LOW' and f.size[1] == 64 and f.size[2] == 64 and f.alpha == 0.8,
-		'X1: frame strata LOW, size 64, alpha 0.8')
-	check(f.scale == 1, 'X1: starting scale 1')
-	local grp = f.animGroups[1]
-	check(grp ~= nil and grp.anims[1] ~= nil, 'X1: animation group + scale animation created')
-	local a = grp.anims[1]
-	check(a.kind == 'Scale' and a.duration == 0.15
-		and a.scaleFrom[1] == 1 and a.scaleFrom[2] == 1
-		and a.scaleTo[1] == 0.9 and a.scaleTo[2] == 0.9
-		and a.smoothProgress == 0.15 and a.smoothing == 'IN_OUT',
-		'X1: scale animation 1->0.9 params preserved')
-	check(grp._scripts.OnFinished ~= nil, 'X1: OnFinished script installed on group')
-	check(#grp.plays == 1, 'X1: base appearance plays animation once at init')
-	check(f._shown == true and tex._shown == true, 'X1: default enabled -> visible')
+	check(tex.path == base, 'X1: base texture uses merged addon asset path')
+	check(tex.path:find('ConsolePort_SoftTip', 1, true) == nil,
+		'X1: texture path never references the old SoftTip folder')
+	check(f.strata == 'BACKGROUND' and f.size[1] == 64 and f.size[2] == 64,
+		'X1: SoftTip frame strata BACKGROUND, size 64')
+	check(f._shown == true, 'X1: default enabled -> shared frame visible')
 	check(M.GetDB().xhair == true, 'X1: db.xhair defaults to true')
 end
 
--- X2: position uses CVar Y and the 0.6 fallback guard ------------------------
+-- X2: SoftTip Layout anchor from CursorCenteredYPos --------------------------
 do
 	local T = loadMod({ cvars = { CursorCenteredYPos = '0.4' }, screenHeight = 1000 })
-	local p = T.crosshairFrame.point
+	-- Harness fireEvent targets CPEQEvents only; fire the SoftTip frame's own
+	-- ADDON_LOADED so its Layout() anchors the shared frame.
+	T.frames.CPSoftTipFrame._scripts.OnEvent(T.frames.CPSoftTipFrame, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	local p = T.frames.CPSoftTipFrame.point
 	check(p and p[1] == 'CENTER' and p[2] == G.UIParent and p[3] == 'BOTTOM' and p[4] == 0,
-		'X2: SetPoint CENTER of UIParent at BOTTOM, x=0')
+		'X2: Layout CENTER of UIParent at BOTTOM, x=0')
 	check(p and p[5] == 400, 'X2: Y offset = screenHeight * CVar 0.4 = 400')
 	local T2 = loadMod({ cvars = { CursorCenteredYPos = '0' }, screenHeight = 1000 })
-	check(T2.crosshairFrame.point[5] == 600,
-		'X2: zero/invalid CVar falls back to 0.6 -> Y=600')
+	T2.frames.CPSoftTipFrame._scripts.OnEvent(T2.frames.CPSoftTipFrame, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	check(T2.frames.CPSoftTipFrame.point[5] == 100,
+		'X2: zero/invalid CVar falls back to FALLBACK_Y=100 (SoftTip guard)')
 	local T3 = loadMod({ cvars = { CursorCenteredYPos = '1.4' }, screenHeight = 1000 })
-	check(T3.crosshairFrame.point[5] == 600,
-		'X2: out-of-range CVar falls back to 0.6 -> Y=600')
+	T3.frames.CPSoftTipFrame._scripts.OnEvent(T3.frames.CPSoftTipFrame, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	check(T3.frames.CPSoftTipFrame.point[5] == 100,
+		'X2: out-of-range CVar falls back to FALLBACK_Y=100 (SoftTip guard)')
 end
 
--- X3: soft-enemy / soft-interact events change texture + color ---------------
+-- X3: Smart soft events are inert in shared mode (SoftTip module recolors) ---
 do
-	local hit = 'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault-hit.blp'
 	local T = loadMod({
 		units = { softenemy = { exists = true, guid = true } },
 		reactions = { softenemy = 2 },
-		objects = { softinteract = true },
 	})
-	local tex = T.crosshairFrame.textures[1]
-	local grp = T.crosshairFrame.animGroups[1]
+	local f = T.frames.CPSoftTipFrame
+	local tex = f.textures[1]
+	local before = tex.path
 	T.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
-	check(tex.path == hit, 'X3: soft enemy -> -hit texture')
-	check(tex.vertexColor[1] == 1 and math.abs(tex.vertexColor[2] - 0.2) < 1e-9
-		and math.abs(tex.vertexColor[3] - 0.3) < 1e-9,
-		'X3: soft enemy hostile -> red vertex color')
-	check(grp.plays[2] == false, 'X3: hostile appearance plays forward (reverse=false)')
-	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED')
-	check(tex.path == hit, 'X3: soft interact object -> -hit texture')
-	check(tex.vertexColor[1] == 1 and math.abs(tex.vertexColor[2] - 0.8) < 1e-9
-		and math.abs(tex.vertexColor[3] - 0.2) < 1e-9,
-		'X3: soft interact object -> yellow vertex color')
-
-	local T2 = loadMod({
-		units = { softenemy = { exists = true, guid = true } },
-		reactions = { softenemy = 6 },
-	})
-	T2.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
-	local c2 = T2.crosshairFrame.textures[1].vertexColor
-	check(c2[2] == 1 and math.abs(c2[3] - 0.3) < 1e-9,
-		'X3: friendly reaction -> green vertex color')
-
-	local T3 = loadMod()
-	local tex3 = T3.crosshairFrame.textures[1]
-	T3.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
-	check(tex3.path:find('crosshairDefault.blp', 1, true) ~= nil,
-		'X3: no soft target -> base/default texture')
-	check(tex3.vertexColor[1] == 1 and tex3.vertexColor[2] == 1 and tex3.vertexColor[3] == 1,
-		'X3: no soft target -> white base color')
+	check(tex.path == before,
+		'X3: Smart soft-event handler does not recolor the shared frame locally')
+	check(T.crosshairFrame == nil, 'X3: still no own crosshair frame after soft events')
+	check(T.forbidden == 0, 'X3: no forbidden APIs from soft events')
 end
 
--- X4: /cpsmart xhair on|off hides/shows + persists in CPEQDB ----------------
+-- X4: /cpsmart xhair on|off persists + AND-gates the shared frame ------------
 do
 	local T, M = loadMod()
-	local f = T.crosshairFrame
-	local tex = f.textures[1]
+	T.frames.CPSoftTipFrame._scripts.OnEvent(T.frames.CPSoftTipFrame, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	local f = T.frames.CPSoftTipFrame
 	G.SlashCmdList.CPSMART('xhair off')
 	check(M.GetDB().xhair == false, 'X4: xhair off persists false in CPEQDB')
-	check(f._shown == false and tex._shown == false, 'X4: off hides frame + texture')
+	check(f._shown == false, 'X4: off hides the shared frame (AND gate)')
 	check(M.Diag():find('xhair=off', 1, true) ~= nil, 'X4: diag reports xhair=off')
 	G.SlashCmdList.CPSMART('xhair on')
 	check(M.GetDB().xhair == true, 'X4: xhair on restores true in DB')
-	check(f._shown == true and tex._shown == true, 'X4: on shows frame + texture')
+	check(f._shown == true, 'X4: on shows the shared frame again')
 	check(M.Diag():find('xhair=on', 1, true) ~= nil, 'X4: diag reports xhair=on')
 	G.SlashCmdList.CPSMART('xhair bogus')
 	check(M.GetDB().xhair == true, 'X4: invalid xhair value ignored')
@@ -2048,22 +2019,23 @@ do
 		'X4: M.SetCrosshairEnabled(true) handle works')
 
 	local T2 = loadMod({ dbSeed = { mode = 'item', xhair = false } })
-	check(T2.crosshairFrame._shown == false
-		and T2.crosshairFrame.textures[1]._shown == false,
-		'X4: persisted xhair=false hides frame + texture at load')
+	T2.frames.CPSoftTipFrame._scripts.OnEvent(T2.frames.CPSoftTipFrame, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	check(T2.frames.CPSoftTipFrame._shown == false,
+		'X4: persisted xhair=false hides shared frame at load')
 
 	local T3, M3 = loadMod({
 		units = { softenemy = { exists = true, guid = true } },
 		reactions = { softenemy = 2 },
 	})
+	T3.frames.CPSoftTipFrame._scripts.OnEvent(T3.frames.CPSoftTipFrame, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
 	M3.SetCrosshairEnabled(false)
-	local tex3 = T3.crosshairFrame.textures[1]
-	tex3.path = 'sentinel'
+	local f3 = T3.frames.CPSoftTipFrame
+	check(f3._shown == false, 'X4: shared frame hidden while xhair disabled')
 	T3.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
-	check(tex3.path == 'sentinel', 'X4: soft events ignored while crosshair disabled')
+	check(f3._shown == false, 'X4: soft events do not reshown while crosshair disabled')
 end
 
--- X5: /cpsmart y writes ONLY CursorCenteredYPos and repositions --------------
+-- X5: /cpsmart y writes ONLY CursorCenteredYPos (reposition via SoftTip) -----
 do
 	local T, M = loadMod({
 		cvars = { GamePadCursorCenteredEmulation = '1', CursorCenteredYPos = '0.675' },
@@ -2078,8 +2050,6 @@ do
 	local names = 0
 	for _ in pairs(T.setCVarCalls) do names = names + 1 end
 	check(names == 1, 'X5: only the CursorCenteredYPos name was written')
-	local p = T.crosshairFrame.point
-	check(p and p[5] == 400, 'X5: crosshair repositioned to Y=400 after y command')
 	check((T.prints[#T.prints] or ''):find('0.4', 1, true) ~= nil, 'X5: prints new value')
 	check(T.forbidden == 0, 'X5: no forbidden ConsolePort / binding / CPAPI calls')
 	G.SlashCmdList.CPSMART('y 1.5')
@@ -2089,23 +2059,29 @@ do
 	check(M.SetCrosshairY('0.9') == true
 		and T.setCVarCalls.CursorCenteredYPos == '0.9',
 		'X5: M.SetCrosshairY handle works')
-	check(T.crosshairFrame.point[5] == 900, 'X5: M.SetCrosshairY repositions immediately')
 end
 
 -- X6: NO GameTooltip / tooltip frame is ever created --------------------------
 do
 	local T = loadMod()
-	check(T.tooltipCreations == 0, 'X6: CreateFrame never asked for a GameTooltip')
-	check(T.frames.GameTooltip == nil, 'X6: no GameTooltip frame registered')
-	local tooltips = 0
+	-- 0.13.0: Presentation (Smart) still creates no tooltip frame; the one
+	-- GameTooltip-kind frame in the merged env is the SoftTip module's own
+	-- CPSoftTipTooltip (Crosshair.lua), which Smart never touches.
+	check(T.tooltipCreations == 1, 'X6: exactly one GameTooltip-kind frame (SoftTip module tooltip)')
+	check(T.frames.GameTooltip == nil, 'X6: no unnamed GameTooltip frame registered')
+	local tooltips, otherTooltips = 0, 0
 	for _, fr in ipairs(T.createdList) do
-		if fr.kind == 'GameTooltip' then tooltips = tooltips + 1 end
+		if fr.kind == 'GameTooltip' then
+			tooltips = tooltips + 1
+			if fr.name ~= 'CPSoftTipTooltip' then otherTooltips = otherTooltips + 1 end
+		end
 	end
-	check(tooltips == 0, 'X6: zero tooltip frames in created list')
-	check(SOURCE:find("CreateFrame%s*%(%s*['\"]GameTooltip", 1) == nil,
-		'X6: source contains no CreateFrame("GameTooltip") call')
-	check(SOURCE:find('NO GameTooltip / tooltip frame', 1, true) ~= nil,
-		'X6: explicit no-tooltip code comment present')
+	check(tooltips == 1 and otherTooltips == 0,
+		'X6: the only tooltip frame is the SoftTip module CPSoftTipTooltip')
+	check(FILETEXTS['Presentation.lua']:find("CreateFrame%s*%(%s*['\"]GameTooltip", 1) == nil,
+		'X6: Presentation source contains no CreateFrame("GameTooltip") call')
+	check(FILETEXTS['Crosshair.lua']:find('NO GameTooltip / tooltip frame', 1, true) ~= nil,
+		'X6: explicit no-tooltip code comment present (Crosshair Smart section)')
 end
 
 -- X7: soft events reused on OUR frame; no second unnamed event frame ---------
@@ -2788,46 +2764,58 @@ do
 		'Z12: status reports iconSlot=missing / slotSource=none')
 end
 
--- AA1: no ConsolePort_SoftTip -> own crosshair (previous behavior), status=own ---
-do
-	local T, M = loadMod()
-	check(T.crosshairFrame ~= nil and T.crosshairFrame.name == 'CPEQCrosshairFrame',
-		'AA1: without SoftTip the addon builds its own crosshair frame')
-	check(M.IsCrosshairShared() == false, 'AA1: IsCrosshairShared is false')
-	check(T.softTip == nil, 'AA1: no CPSoftTip host stub present')
-	G.SlashCmdList.CPSMART('status')
-	local s = T.prints[#T.prints] or ''
-	check(s:find('crosshair=own', 1, true) ~= nil,
-		'AA1: /cpsmart status reports crosshair=own')
-	check(M.Diag():find('crosshair=own', 1, true) ~= nil,
-		'AA1: diag reports crosshair=own')
+-- AA (0.13.0 merged): SoftTip is the Crosshair module in this same addon,
+-- so the crosshair is ALWAYS shared from load (no own CPEQCrosshairFrame,
+-- no late adopt). Claims are observed on the real CPSoftTip API state
+-- (AcquiredOwners / CPSoftTipFrame), and effective visibility is
+-- SmartXhair AND SoftTipVisible (Crosshair.lua ApplyVisibility gate).
+local function softOwners(T)
+	return G.CPSoftTip and G.CPSoftTip.AcquiredOwners or {}
+end
+local function fireSoftLoaded(T)
+	local f = T.frames.CPSoftTipFrame
+	if f and f._scripts.OnEvent then
+		f._scripts.OnEvent(f, 'ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	end
+end
+local function softFrameShown(T)
+	local f = T.frames.CPSoftTipFrame
+	return f ~= nil and f:IsShown() == true
 end
 
--- AA2: SoftTip present at load -> no own frame, shared acquire -----------------
+-- AA1: merged load -> shared crosshair from the start -------------------------
 do
-	local T, M = loadMod({ softTip = true })
+	local T, M = loadMod()
 	check(T.crosshairFrame == nil,
-		'AA2: SoftTip present -> no CPEQCrosshairFrame is created')
-	check(M.IsCrosshairShared() == true, 'AA2: IsCrosshairShared is true')
-	check(#T.softTip.acquireCalls == 1
-		and T.softTip.acquireCalls[1] == 'ConsolePort_SmartExtraButton',
-		'AA2: AcquireCrosshair("ConsolePort_SmartExtraButton") called once')
-	check(T.softTip.acquired.ConsolePort_SmartExtraButton == true,
-		'AA2: the owner key is registered in SoftTip')
+		'AA1: merged SoftTip present -> no CPEQCrosshairFrame is created')
+	check(M.IsCrosshairShared() == true, 'AA1: IsCrosshairShared is true')
+	check(softOwners(T)['ConsolePort_SmartExtraButton'] == true,
+		'AA1: Smart claim key registered in SoftTip at load')
+	check(softFrameShown(T), 'AA1: shared crosshair frame shown at load')
 	G.SlashCmdList.CPSMART('status')
 	local s = T.prints[#T.prints] or ''
 	check(s:find('crosshair=shared(SoftTip)', 1, true) ~= nil,
-		'AA2: /cpsmart status reports crosshair=shared(SoftTip)')
+		'AA1: /cpsmart status reports crosshair=shared(SoftTip)')
 	check(M.Diag():find('crosshair=shared(SoftTip)', 1, true) ~= nil,
-		'AA2: diag reports crosshair=shared(SoftTip)')
+		'AA1: diag reports crosshair=shared(SoftTip)')
 end
 
--- AA3: SoftTip appears after us -> adopt on ADDON_LOADED, hide own frame -------
+-- AA2: SoftTip claims coexist (SELF + Smart) ----------------------------------
+do
+	local T, M = loadMod({ softTip = true })
+	fireSoftLoaded(T)
+	check(T.crosshairFrame == nil,
+		'AA2: SoftTip present -> no CPEQCrosshairFrame is created')
+	check(G.CPSoftTip.OwnerCount() == 2,
+		'AA2: both SoftTip self-claim and Smart claim are held')
+	check(softOwners(T)['ConsolePort_SoftTip'] == true
+		and softOwners(T)['ConsolePort_SmartExtraButton'] == true,
+		'AA2: both owner keys registered')
+end
+
+-- AA3: replacing _G.CPSoftTip after load does NOT re-adopt (same-module call) --
 do
 	local T, M = loadMod()
-	local own = T.crosshairFrame
-	check(own ~= nil and M.IsCrosshairShared() == false,
-		'AA3: own crosshair exists before SoftTip loads')
 	local api = {
 		acquired = {}, acquireCalls = {}, releaseCalls = {}, states = {},
 		crosshair = { shown = true },
@@ -2848,46 +2836,39 @@ do
 	end
 	function api:GetCrosshairAnchor() return 0, 675, 'CENTER', G.UIParent end
 	G.CPSoftTip = api
-	T.fireEvent('ADDON_LOADED', 'ConsolePort_SoftTip')
+	T.fireEvent('ADDON_LOADED', 'ConsolePort_SmartExtraButton')
+	check(#api.acquireCalls == 0,
+		'AA3: late external CPSoftTip is not adopted (same-module SoftTip already mounted)')
 	check(M.IsCrosshairShared() == true,
-		'AA3: late SoftTip switches the crosshair to shared')
-	check(own._shown == false and own.textures[1]._shown == false,
-		'AA3: the addon hides its own crosshair frame and texture')
-	check(#api.acquireCalls == 1
-		and api.acquireCalls[1] == 'ConsolePort_SmartExtraButton',
-		'AA3: the late SoftTip is acquired with our owner key')
-	T.fireEvent('ADDON_LOADED', 'ConsolePort_SoftTip')
-	check(#api.acquireCalls == 1,
-		'AA3: a second ADDON_LOADED does not acquire again')
-	check(T.crosshairFrame == own,
-		'AA3: no second crosshair frame is created after adopting')
+		'AA3: shared mode stays with the merged module')
+	check(T.crosshairFrame == nil,
+		'AA3: still no own crosshair frame after late replacement')
 end
 
--- AA4: shared mode xhair on/off releases and re-acquires the claim ------------
+-- AA4: SmartXhair toggling releases/re-acquires and gates visibility ----------
 do
 	local T, M = loadMod({ softTip = true })
-	local api = T.softTip
+	fireSoftLoaded(T)
 	G.SlashCmdList.CPSMART('xhair off')
 	check(M.GetDB().xhair == false, 'AA4: xhair off persists false')
-	check(#api.releaseCalls == 1
-		and api.releaseCalls[1] == 'ConsolePort_SmartExtraButton',
-		'AA4: xhair off releases the shared crosshair claim')
-	check(api.acquired.ConsolePort_SmartExtraButton == nil,
-		'AA4: owner key removed after release')
+	check(softOwners(T)['ConsolePort_SmartExtraButton'] == nil,
+		'AA4: xhair off releases the Smart claim key')
+	check(not softFrameShown(T),
+		'AA4: effective crosshair hides while SmartXhair=false (AND gate)')
 	G.SlashCmdList.CPSMART('xhair on')
 	check(M.GetDB().xhair == true, 'AA4: xhair on persists true')
-	check(#api.acquireCalls == 2
-		and api.acquireCalls[2] == 'ConsolePort_SmartExtraButton',
-		'AA4: xhair on re-acquires the shared crosshair')
+	check(softOwners(T)['ConsolePort_SmartExtraButton'] == true,
+		'AA4: xhair on re-acquires the Smart claim')
+	check(softFrameShown(T), 'AA4: crosshair shown again after xhair on')
 	check(M.SetCrosshairEnabled(false) == false
-		and api.acquired.ConsolePort_SmartExtraButton == nil,
+		and softOwners(T)['ConsolePort_SmartExtraButton'] == nil,
 		'AA4: M.SetCrosshairEnabled(false) releases in shared mode')
 	check(M.SetCrosshairEnabled(true) == true
-		and api.acquired.ConsolePort_SmartExtraButton == true,
+		and softOwners(T)['ConsolePort_SmartExtraButton'] == true,
 		'AA4: M.SetCrosshairEnabled(true) re-acquires in shared mode')
 end
 
--- AA5: soft events in shared mode do not touch a local texture ---------------
+-- AA5: soft events in shared mode do not touch a local texture ----------------
 do
 	local T, M = loadMod({
 		softTip = true,
@@ -2895,19 +2876,19 @@ do
 		reactions = { softenemy = 2 },
 	})
 	check(T.crosshairFrame == nil, 'AA5: no local frame in shared mode')
-	local before = #T.softTip.states
 	T.fireEvent('PLAYER_SOFT_ENEMY_CHANGED')
-	check(#T.softTip.states == before,
-		'AA5: shared mode leaves crosshair recoloring to SoftTip')
+	check(T.crosshairFrame == nil,
+		'AA5: shared mode leaves crosshair recoloring to the SoftTip module')
 	check(T.forbidden == 0, 'AA5: no forbidden APIs in shared mode')
 end
 
--- AA6: a persisted xhair=false install does not acquire at load --------------
+-- AA6: a persisted xhair=false install does not acquire at load ---------------
 do
 	local T, M = loadMod({ softTip = true, dbSeed = { mode = 'item', xhair = false } })
+	fireSoftLoaded(T)
 	check(M.GetDB().xhair == false, 'AA6: persisted xhair=false kept')
-	check(#T.softTip.acquireCalls == 0,
-		'AA6: shared mode does not acquire while xhair=false')
+	check(softOwners(T)['ConsolePort_SmartExtraButton'] == nil,
+		'AA6: merged mode does not acquire the Smart claim while xhair=false')
 end
 
 
@@ -3364,7 +3345,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.12.1', 'AC: version is 0.12.1')
+	check(M.Version == '0.13.0', 'AC: version is 0.13.0')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4305,7 +4286,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.12.1', 'Y: code version is 0.12.1')
+	check(M.Version == '0.13.0', 'Y: code version is 0.13.0')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4335,8 +4316,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.12.1',
-		'AI1: file scope completed despite a rejected event (version 0.12.1)')
+	check(M ~= nil and M.Version == '0.13.0',
+		'AI1: file scope completed despite a rejected event (version 0.13.0)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4344,8 +4325,11 @@ do
 	-- Merged build (0.12.0): canonical 27 registrations + seam's
 	-- PLAYER_INSIDE_QUEST_BLOB_STATE_CHANGED, PLAYER_MOUNT_DISPLAY_CHANGED
 	-- and ACTIONBAR_UPDATE_USABLE = 30 total; 1 rejected/throwing -> 29.
-	local expected = SOURCE:find("RegisterEventSafe(events, 'PLAYER_MOUNT_DISPLAY_CHANGED')", 1, true) and 29
-		or (SOURCE:find("RegisterEventSafe(events, 'ACTIONBAR_UPDATE_USABLE')", 1, true) and 27 or 26)
+	-- 0.13.0: +7 SoftTip-only events on CPSoftTipFrame (DISPLAY_SIZE_CHANGED,
+	-- UI_SCALE_CHANGED, PLAYER_SOFT_FRIEND_CHANGED, PLAYER_TARGET_CHANGED,
+	-- UPDATE_MOUSEOVER_UNIT, UNIT_SPELLCAST_START/STOP) -> 36 registered.
+	local expected = SOURCE:find("'PLAYER_MOUNT_DISPLAY_CHANGED'", 1, true) and 36
+		or (SOURCE:find("'ACTIONBAR_UPDATE_USABLE'", 1, true) and 27 or 26)
 	check(registered == expected,
 		'AI1: the other events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
@@ -4359,7 +4343,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.12.1',
+	check(M2 ~= nil and M2.Version == '0.13.0',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4941,7 +4925,7 @@ do
 	check(T.cpVars ~= nil, 'AT-a: AddVariables payload captured')
 	local nvars = 0
 	for _ in pairs(T.cpVars or {}) do nvars = nvars + 1 end
-	check(nvars == 9, 'AT-a: exactly 9 registered Smart vars')
+	check(nvars == 10, 'AT-a: exactly 10 registered Smart vars')
 	local function expectSelect(key, def, opts)
 		local e = entry(T, key)
 		local ok = e ~= nil and e[1].ctor == 'Select' and e[1].val == def
@@ -4957,6 +4941,12 @@ do
 			and ee.head == 'Smart' and ee.main == 'Interface'
 			and ec ~= nil and type(ee.sort) == 'number' and ee.sort < ec.sort,
 			'AT-a: SmartEnabled Bool(true) sorts before SmartCastMode')
+	end
+	do
+		local eq = entry(T, 'SmartQuestItems')
+		check(eq ~= nil and eq[1].ctor == 'Bool' and eq[1].val == true
+			and type(eq.name) == 'string' and eq.head == 'Smart' and eq.main == 'Interface',
+			'AT-a: SmartQuestItems Bool(true) with Smart head group')
 	end
 	expectSelect('SmartCastMode', 'soft', { 'soft', 'aim' })
 	expectSelect('SmartAnchor', 'cursor', { 'cursor', 'target' })
@@ -4977,7 +4967,7 @@ do
 		and entry(T, 'SmartCandidates') == nil and entry(T, 'SmartAnchorMigrated') == nil,
 		'AT-a: bindMode/bind/candidates/anchorMigrated never registered')
 	check(M.IsCPReady() and M.IsCPRegistered(), 'AT-a: CP ready+registered flags set')
-	check(M.GetDB().enabled == true and M.GetDB().castmode == 'soft' and M.GetDB().anchor == 'cursor'
+	check(M.GetDB().enabled == true and M.GetDB().questItems == true and M.GetDB().castmode == 'soft' and M.GetDB().anchor == 'cursor'
 		and M.GetDB().extra == 'auto' and M.GetDB().bindParent == 'PAD4'
 		and M.GetDB().xhair == true and M.GetDB().icon == true
 		and M.GetDB().mode == 'item', 'AT-a: cache synced from registry defaults')
@@ -5189,6 +5179,29 @@ do
 	local TI3, MI3 = loadMod({ cp = true })
 	check(MI3.GetDB().enabled == true and TI3.cpStore.SmartEnabled == nil,
 		'AT-i: fresh registry defaults SmartEnabled=true without seeding')
+
+	-- (j) SmartQuestItems toggle (0.13.0): gates quest-item candidates at
+	-- selection entry only; spell and native-extra paths untouched.
+	local TQ, MQ = loadMod({ cp = true })
+	check(MQ.GetDB().questItems == true and TQ.button.attrs.macroItem1 == useSoft('item:12345'),
+		'AT-j: quest items on by default, item payload stamped')
+	TQ.cpWrite('SmartQuestItems', false)
+	check(MQ.GetDB().questItems == false and TQ.button.attrs.macroItem1 == nil
+		and MQ.GetFallback() == 'none',
+		'AT-j: questItems off clears item payload (no quest-item candidate)')
+	TQ.cpWrite('SmartQuestItems', true)
+	check(TQ.button.attrs.macroItem1 == useSoft('item:12345'),
+		'AT-j: questItems on restamps the item payload')
+	MQ.slash('spell 12345')
+	TQ.cpWrite('SmartQuestItems', false)
+	check(TQ.button.attrs.macroSpell1 == castSoft('Fake AoE Spell'),
+		'AT-j: spell path untouched by questItems off')
+	MQ.slash('extra on')
+	check(MQ.IsUseAction() == true and TQ.button.attrs.type == 'action',
+		'AT-j: native extra path untouched by questItems off')
+	local TQ2, MQ2 = loadMod({ cp = true, cpSaved = { SmartQuestItems = false } })
+	check(MQ2.GetDB().questItems == false and TQ2.button.attrs.macroItem1 == nil,
+		'AT-j: reload keeps saved SmartQuestItems=false')
 end
 
 local totalForbidden = 0

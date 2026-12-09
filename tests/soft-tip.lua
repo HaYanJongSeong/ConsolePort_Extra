@@ -1,7 +1,7 @@
 -- Minimal WoW API stubs for ConsolePort_SoftTip. Runs on Lua 5.5 and LuaJIT 2.1.
 -- Usage (from repo root): luajit tests/soft-tip.lua
 local scriptDir = (arg and arg[0] and arg[0]:match("^(.*)[/\\]")) or "tests"
-local ADDON = scriptDir .. "/../SoftTip.lua"
+local ADDON = scriptDir .. "/../Crosshair.lua" -- 0.13.0: SoftTip merged into Crosshair module
 
 local passed, failed = 0, 0
 local function check(cond, label)
@@ -998,7 +998,7 @@ do
     "V: _G.CPSoftTip.Version exposes the code version")
   -- Merged addon (0.12.0): toc ## Version is the addon-level version;
   -- the SoftTip module keeps its own VERSION (0.6.9) for its status print.
-  check(tocVer == "0.12.1",
+  check(tocVer == "0.13.0",
     ("V: merged toc Version is the addon version (%s)"):format(tostring(tocVer)))
   local before = #printed
   slash("status")

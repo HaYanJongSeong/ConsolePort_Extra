@@ -1,24 +1,267 @@
--- ConsolePort_SoftTip 0.6.9 (isolated ConsolePort arbitration prototype).
--- ConsolePort sub-addon: crosshair + tooltip for the unit under the crosshair.
--- Replacement for ConsolePort_CombatModeCrosshair, not a companion: do not run both.
--- Crosshair art / 64px / reaction colors follow Combat Mode defaults.
--- Anchors to the ConsolePort cursor point via CursorCenteredYPos, not a fixed 100px.
--- Tooltip fallback is only for a ConsolePort-confirmed reticle failure.
---
--- This addon OWNS the crosshair when ConsolePort_SmartExtraButton is installed as
--- well. Public API on _G.CPSoftTip (names fixed for that addon):
---   CPSoftTip.Crosshair:Show() / :Hide() / :IsShown()
---   CPSoftTip:AcquireCrosshair(ownerKey) / CPSoftTip:ReleaseCrosshair(ownerKey)
---   CPSoftTip:SetCrosshairState('hostile'|'neutral'|'friendly_npc'
---                               |'friendly_player'|'object'|'base'|'mounted')
---   CPSoftTip:GetCrosshairAnchor() -> x, y, point, relativeTo
--- Acquire/Release are refcounted per ownerKey (a set, so repeat calls are safe).
--- The addon holds its own key 'ConsolePort_SoftTip' while the master toggle is on.
--- No CVar writes, global tooltip drawing, or protected-frame calls.
--- Settings are registered natively with ConsolePort when available (0.6.9);
--- without it CPSoftTipDB remains the store and behavior is unchanged.
+-- Crosshair module (0.13.0 merge): Smart's own crosshair claim logic merged
+-- with the former SoftTip addon (frame names CPSoftTipFrame/CPSoftTipTooltip
+-- and claim key 'ConsolePort_SoftTip' kept). Effective crosshair on =
+-- SmartXhair (sdb.xhair) AND SoftTipVisible (SoftTip db.visible), enforced
+-- in the SoftTip ApplyVisibility below. Settings registration for the
+-- SoftTip vars lives in the SoftTip section (keys unchanged).
+local ns = select(2, ...)
+if type(ns) ~= 'table' then ns = rawget(_G, 'ConsolePortExtraSmartNS') end
+if type(ns) ~= 'table' then ns = {} end
+_G.ConsolePortExtraSmartNS = ns
+if type(ns.S) ~= 'table' then ns.S = { db = {}, lootRefresh = { requested = {} } } end
+local S = ns.S
+local M = ns.M or {}
+if ns.M == nil then ns.M = M end
 local ADDON_NAME_ARG, ADDON_ENV_ARG = ...
-local ns = ADDON_ENV_ARG
+local ADDON_NAME = ADDON_NAME_ARG or "ConsolePort_SmartExtraButton"
+local sdb = S.db
+-- Standalone-load fallbacks (SoftTip suite loads this file without Core):
+ns.Core = ns.Core or {}
+ns.Core.say = ns.Core.say or function(...) if print then print(...) end end
+ns.Core.inCombat = ns.Core.inCombat or function() return false end
+ns.Core.readable = ns.Core.readable or function(v) return v ~= nil end
+ns.Core.safeCall = ns.Core.safeCall or function(fn, a, b) if type(fn) == 'function' then return fn(a, b) end end
+local say = ns.Core.say
+local inCombat = ns.Core.inCombat
+local readable = ns.Core.readable
+local safeCall = ns.Core.safeCall
+local SHARE_KEY = 'ConsolePort_SmartExtraButton'
+ns.SmartXhair = ns.SmartXhair or {}
+-- CROSSHAIR (merged from ConsolePort_CombatModeCrosshair; local copy only)     --
+--------------------------------------------------------------------------------
+-- IMPORTANT: this section deliberately creates NO GameTooltip / tooltip frame.
+-- ConsolePort already owns the soft-target tooltip; duplicating it here caused
+-- two tooltips in-game. We ONLY draw the crosshair texture and recolor it from
+-- the soft-target reaction S.events. Do not add a tooltip here.
+local CROSSHAIR_SIZE = 64
+local CROSSHAIR_ALPHA = 0.8
+local STARTING_SCALE = 1
+local ENDING_SCALE = 0.9
+local SCALE_DURATION = 0.15
+local CROSSHAIR_TEXTURE_BASE =
+	'Interface\\AddOns\\ConsolePort_SmartExtraButton\\assets\\crosshairDefault'
+local REACTION_COLORS = {
+	hostile  = { 1, 0.2, 0.3, 1 },   -- red
+	friendly = { 0, 1, 0.3, 0.8 },   -- green
+	object   = { 1, 0.8, 0.2, 0.8 }, -- yellow
+	base     = { 1, 1, 1, 0.5 },     -- white
+}
+
+local crosshairFrame, crosshairTexture, crosshairAnim, scaleAnim
+local crosshairY = nil   -- cached Y fraction; set by InitCrosshair / y command
+local crosshairScale = STARTING_SCALE
+
+-- Same 0.6 S.fallback guard as the source addon: out-of-range / missing values
+-- fall back instead of parking the crosshair off screen.
+local function readCrosshairY()
+	local v = safeCall(GetCVar, 'CursorCenteredYPos')
+	local y = tonumber(v)
+	if not y or y <= 0 or y > 1 then y = 0.6 end
+	return y
+end
+
+local function getCrosshairYPos()
+	local h = safeCall(GetScreenHeight)
+	if type(h) ~= 'number' then h = 0 end
+	return h * crosshairY
+end
+
+local function setCrosshairPosition(scale)
+	if not crosshairFrame then return end
+	crosshairFrame:SetPoint('CENTER', UIParent, 'BOTTOM', 0, getCrosshairYPos() / scale)
+end
+
+local function setCrosshairAppearance(state)
+	if not crosshairTexture then return end
+	local c = REACTION_COLORS[state] or REACTION_COLORS.base
+	-- base -> default texture; hostile / friendly / object -> -hit texture.
+	local textureToUse = CROSSHAIR_TEXTURE_BASE
+		.. (state == 'base' and '' or '-hit') .. '.blp'
+	local reverseAnimation = (state == 'base')
+	if crosshairAnim then
+		crosshairAnim:SetScript('OnFinished', function()
+			local targetScale = (state == 'base') and STARTING_SCALE or ENDING_SCALE
+			crosshairScale = targetScale
+			if crosshairFrame then crosshairFrame:SetScale(targetScale) end
+			setCrosshairPosition(targetScale)
+		end)
+	end
+	crosshairTexture:SetTexture(textureToUse)
+	crosshairTexture:SetVertexColor(c[1], c[2], c[3], c[4])
+	if crosshairAnim then crosshairAnim:Play(reverseAnimation) end
+	-- Set position immediately for base state to avoid animation delay.
+	if state == 'base' then
+		crosshairScale = STARTING_SCALE
+		if crosshairFrame then crosshairFrame:SetScale(STARTING_SCALE) end
+		setCrosshairPosition(STARTING_SCALE)
+	end
+end
+
+local function handleCrosshairReaction(target)
+	-- In shared mode ConsolePort_SoftTip owns the frame and recolors it from its
+	-- own soft-target S.events. Do not duplicate that logic here.
+	if S.usingShared then return end
+	local exists = safeCall(UnitExists, target)
+	local guid = safeCall(UnitGUID, target)
+	local reaction = safeCall(UnitReaction, 'player', target)
+	local isHostile = reaction and reaction <= 4
+	local isFriendly = reaction and reaction >= 5
+	local isObject = safeCall(UnitIsGameObject, target)
+	local state = 'base'
+	if exists and guid then
+		state = isHostile and 'hostile' or (isFriendly and 'friendly' or 'base')
+	elseif isObject then
+		state = 'object'
+	end
+	setCrosshairAppearance(state)
+end
+
+-- Shared crosshair. When ConsolePort_SoftTip is installed it OWNS the crosshair;
+-- this addon acquires the same frame instead of creating CPEQCrosshairFrame, so
+-- two crosshairs are never drawn. Load order is handled by adoptShared on
+-- ADDON_LOADED: a late SoftTip makes us hide our own frame and acquire the
+-- shared one. Without SoftTip the previous local crosshair is used unchanged.
+local function softTipApi()
+	local api = rawget(_G, 'CPSoftTip')
+	if type(api) == 'table'
+		and type(api.AcquireCrosshair) == 'function'
+		and type(api.ReleaseCrosshair) == 'function' then
+		return api
+	end
+	return nil
+end
+M.GetSoftTip = softTipApi
+
+local function isSharedCrosshair()
+	return S.usingShared
+end
+M.IsCrosshairShared = isSharedCrosshair
+
+local function releaseShared()
+	if not S.usingShared then return false end
+	local api = S.sharedOwner or softTipApi()
+	S.usingShared = false
+	S.sharedOwner = nil
+	if api then pcall(api.ReleaseCrosshair, api, SHARE_KEY) end
+	return true
+end
+
+local function adoptShared(api)
+	api = api or softTipApi()
+	if not api then return false end
+	if S.usingShared then return true end
+	S.usingShared = true
+	S.sharedOwner = api
+	-- Our own frame, if an earlier load order already built it, must go away.
+	if crosshairFrame then
+		crosshairFrame:Hide()
+		if crosshairTexture then crosshairTexture:Hide() end
+	end
+	if sdb.xhair ~= false then
+		pcall(api.AcquireCrosshair, api, SHARE_KEY)
+	end
+	return true
+end
+M.AdoptSoftTipCrosshair = function() return adoptShared() end
+M.ReleaseSoftTipCrosshair = releaseShared
+
+-- Toggle persisted in OUR CPEQDB. No CVar / ConsolePort write here.
+-- Shared mode: the toggle releases / re-acquires our claim on SoftTip's
+-- crosshair; SoftTip still draws it for its own claim while it is enabled.
+local function setCrosshairEnabled(enabled)
+	local on = enabled and true or false
+	sdb.xhair = on
+	if S.usingShared then
+		local api = S.sharedOwner or softTipApi()
+		if api then
+			if on then
+				pcall(api.AcquireCrosshair, api, SHARE_KEY)
+			else
+				pcall(api.ReleaseCrosshair, api, SHARE_KEY)
+			end
+		end
+		if crosshairFrame and not on then
+			crosshairFrame:Hide()
+			if crosshairTexture then crosshairTexture:Hide() end
+		end
+		return on
+	end
+	if crosshairFrame then
+		if on then
+			crosshairFrame:Show()
+			if crosshairTexture then crosshairTexture:Show() end
+		else
+			crosshairFrame:Hide()
+			if crosshairTexture then crosshairTexture:Hide() end
+		end
+	end
+	return on
+end
+
+local function initCrosshair()
+	if S.usingShared then return nil end
+	if crosshairFrame then return crosshairFrame end
+	if not CreateFrame then return nil end
+	crosshairY = readCrosshairY()
+	crosshairFrame = CreateFrame('Frame', 'CPEQCrosshairFrame', UIParent)
+	if crosshairFrame.CreateTexture then
+		crosshairTexture = crosshairFrame:CreateTexture(nil, 'OVERLAY')
+	end
+	if crosshairFrame.CreateAnimationGroup then
+		crosshairAnim = crosshairFrame:CreateAnimationGroup()
+		if crosshairAnim and crosshairAnim.CreateAnimation then
+			scaleAnim = crosshairAnim:CreateAnimation('Scale')
+		end
+	end
+	if scaleAnim then
+		scaleAnim:SetDuration(SCALE_DURATION)
+		scaleAnim:SetScaleFrom(STARTING_SCALE, STARTING_SCALE)
+		scaleAnim:SetScaleTo(ENDING_SCALE, ENDING_SCALE)
+		scaleAnim:SetSmoothProgress(SCALE_DURATION)
+		scaleAnim:SetSmoothing('IN_OUT')
+	end
+	if crosshairTexture then
+		crosshairTexture:SetAllPoints(crosshairFrame)
+		crosshairTexture:SetBlendMode('BLEND')
+	end
+	crosshairFrame:SetFrameStrata('LOW')
+	crosshairFrame:SetPoint('CENTER', UIParent, 'BOTTOM', 0, getCrosshairYPos())
+	crosshairFrame:SetSize(CROSSHAIR_SIZE, CROSSHAIR_SIZE)
+	crosshairFrame:SetAlpha(CROSSHAIR_ALPHA)
+	crosshairScale = STARTING_SCALE
+	crosshairFrame:SetScale(STARTING_SCALE)
+	setCrosshairAppearance('base')
+	return crosshairFrame
+end
+
+-- /cpeq y writes ONLY the already-approved CursorCenteredYPos CVar and
+-- repositions immediately. Never touches any other CVar or ConsolePort setting.
+local function setCrosshairY(value)
+	local n = tonumber(value)
+	if not n or n < 0.01 or n > 0.99 then
+		say('CPEQ: usage: /cpeq y <0.01..0.99>')
+		return false
+	end
+	if SetCVar then SetCVar('CursorCenteredYPos', tostring(n)) end
+	crosshairY = n
+	setCrosshairPosition(crosshairScale or STARTING_SCALE)
+	say('CPEQ: CursorCenteredYPos -> ' .. tostring(n))
+	return true
+end
+function ns.SmartXhair.mount()
+	if softTipApi() then adoptShared() end
+	initCrosshair()
+	if sdb.xhair == false then setCrosshairEnabled(false) end
+end
+ns.SmartXhair.setCrosshairEnabled = setCrosshairEnabled
+ns.SmartXhair.setCrosshairY = setCrosshairY
+ns.SmartXhair.handleCrosshairReaction = handleCrosshairReaction
+ns.SmartXhair.adoptShared = adoptShared
+M.InitCrosshair = initCrosshair
+M.GetCrosshair = function() return crosshairFrame end
+M.SetCrosshairEnabled = setCrosshairEnabled
+M.SetCrosshairY = setCrosshairY
+
 local VERSION = '0.6.9'
 local ADDON_NAME = ADDON_NAME_ARG or "ConsolePort_SmartExtraButton" -- merged addon folder (0.12.0); claim key below unchanged
 _G.CPSoftTip = ns
@@ -286,7 +529,7 @@ ns.OwnerCount = OwnerCount
 
 local function ApplyVisibility()
   if not adopted then return end
-  if db.visible and OwnerCount() > 0 then frame:Show() else frame:Hide() end
+  if db.visible and sdb.xhair ~= false and OwnerCount() > 0 then frame:Show() else frame:Hide() end
 end
 
 local function AcquireCrosshair(ownerKey)

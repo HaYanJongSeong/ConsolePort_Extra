@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.0 - 2026-12-09
+
+- Structural refactor (no intended behavior change): the Smart module is split by feature seam into Core/Candidates/Actions/Presentation/Crosshair.lua sharing one namespace (`ConsolePortExtraSmartNS`, state on `ns.S`); SoftTip merges into Crosshair as the single crosshair owner (frame names and the 'ConsolePort_SoftTip' claim key kept; effective crosshair = SmartXhair AND SoftTipVisible). Settings keys, SavedVariables, frame names (CPEQButton etc.), slash commands and CP payloads are unchanged, plus one new toggle: `SmartQuestItems` Bool (default on) gates quest-item candidate selection only. `ConsolePort_SmartExtraButton.lua` and `SoftTip.lua` no longer exist in this repo (superseded by the split files).
+
 ## 0.12.1 - 2026-12-09
 
 - Add per-module master toggles in the CP panel: Smart gets a new `SmartEnabled` Bool (Smart group, default on; `/cpsmart on|off` writes through). Off clears the crossbar payload and hides CPEQButton through the existing stamp paths (combat defers via `pending`); `SmartExtra` is never rewritten by the toggle, so re-enabling restores the prior behavior. SoftTip's `SoftTipVisible` is relabelled "Enabled" (key/default/behavior unchanged); FishAssist's `FishEnabled` already read as a module master toggle and is unchanged.

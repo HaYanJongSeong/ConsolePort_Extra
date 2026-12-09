@@ -1,10 +1,14 @@
 # Agent notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist)
 
 One addon, folder `ConsolePort_SmartExtraButton` (unchanged so the installed
-enable state carries over), toc Title **ConsolePort Extra**, version **0.12.1**.
-Since 0.12.0 the former standalone addons are modules in one folder, loaded in
-toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
-`FishAssist.lua`. All three files receive the same `...` addon name
+enable state carries over), toc Title **ConsolePort Extra**, version **0.13.0**.
+Since 0.12.0 the former standalone addons are modules in one folder; since
+0.13.0 the Smart module is split by feature seam and SoftTip is merged into
+the Crosshair module. Toc load order: `Core.lua`, `Candidates.lua`,
+`Actions.lua`, `Presentation.lua`, `Crosshair.lua`, `FishAssist.lua`.
+Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
+(global `ConsolePortExtraSmartNS` created by Core; shared mutable state on
+`ns.S`, the CPEQDB table at `ns.S.db`). All three files receive the same `...` addon name
 (`ConsolePort_SmartExtraButton`) and the same env table. BugFix
 (`ConsolePort_BugFix`) stays a separate companion addon — do not merge it.
 
@@ -36,7 +40,7 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 
 ## Modules
 
-### Smart (`ConsolePort_SmartExtraButton.lua`)
+### Smart (Core/Candidates/Actions/Presentation.lua)
 
 - Owns secure button `CPEQButton`: quest item / assigned spell / native extra
   action two-press sequence (type='action' fallback, no macro `/click`
@@ -56,21 +60,26 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
   Callbacks apply through the existing `set*` functions only; slash writes
   through. Excluded: bindMode/bind/prevPad4, candidates, anchorMigrated.
 - Master toggle (0.12.1): `SmartEnabled` Bool (CP + `/cpsmart on|off`).
+- Quest-item toggle (0.13.0): `SmartQuestItems` Bool (default on) gates
+  candidate selection entry points only (bestAutoItem/stampCandidate);
+  stored candidates and.db spell/extra paths untouched.
   Off = cleared payload + hidden button via the stampCurrent/
   applyFallbackState gates (pending in combat); it never rewrites
   `SmartExtra`, so re-enable restores prior behavior. SoftTip's module
   toggle is `SoftTipVisible` (panel label "Enabled"); FishAssist's is
   `FishEnabled`.
 
-### SoftTip (`SoftTip.lua`)
+### Crosshair — merged SoftTip + Smart xhair (`Crosshair.lua`)
 
 - Owns the shared crosshair frame (`CPSoftTipFrame`, reference-counted claims
-  by owner key; Smart claims with key `ConsolePort_SmartExtraButton`, SoftTip
-  itself with `ConsolePort_SoftTip`) and the soft-target tooltip
-  (`CPSoftTipTooltip`). Public API on `_G.CPSoftTip` (the env table):
+  by owner key; Smart claims with key `ConsolePort_SmartExtraButton`, the
+  SoftTip side itself with `ConsolePort_SoftTip`) and the soft-target tooltip
+  (`CPSoftTipTooltip`). Public API on `_G.CPSoftTip` (the shared env/ns table):
   `Crosshair`/`Art`/`Tooltip` frames, `AcquireCrosshair`/`ReleaseCrosshair`,
   `SetCrosshairState`, `GetCrosshairAnchor`, `TooltipToken`, `AimToken`.
-  Do not touch other `CPSoftTip` fields from Smart.
+  Smart no longer late-adopts an external SoftTip: Core's init mounts this
+  same-module crosshair directly. Effective visibility also requires
+  SmartXhair (enforced in ApplyVisibility).
 - Native CP settings (SoftTip group, keys `SoftTip*`): `CPSoftTipDB` remains
   the store without CP; with CP the registry seeds once from legacy keys
   actually present and is kept in sync by slash/callbacks.
@@ -102,9 +111,9 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 - CP settings writes: only each module's own registered keys, via
   AddVariables + the db callable + RegisterSafeCallback/ RegisterCallback.
   No other `ConsolePortSettings` key is touched by any module.
-- Each file is its own Lua chunk (own 200-local budget). Smart's chunk is at
-  the limit: bundle new module state into the existing `cp`/`anchorDiag`
-  tables or a `do…end` block instead of adding top-level locals.
+- Each file is its own Lua chunk (own 200-local budget). Keep shared mutable
+  state on `ns.S` (not new top-level locals in Core) and cross-module calls
+  through `ns.<Module>.<fn>` at call time.
 - Old standalone folders `ConsolePort_SoftTip` / `ConsolePort_FishAssist`
   must be disabled before/with deployment (parent handles); running both
   copies collides on frame names and SV globals.
@@ -113,8 +122,11 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 
 | Path | Purpose |
 |---|---|
-| `ConsolePort_SmartExtraButton.lua` | Smart module |
-| `SoftTip.lua` | SoftTip module |
+| `Core.lua` | Smart core: bootstrap/shared state, db cache, macros, CVar guard, diagnostics, CP glue, slash root, events |
+| `Candidates.lua` | Smart candidate discovery/ranking/cycling |
+| `Actions.lua` | Smart macro stamping, castmode/anchor, bindParent, extra handoff, SmartEnabled/SmartQuestItems gates |
+| `Presentation.lua` | CPEQButton frames, payload provider/readers, refreshIcon, seam client, mount queue, icon overlay |
+| `Crosshair.lua` | Merged SoftTip crosshair/tooltip module + Smart xhair claim (effective = SmartXhair AND SoftTipVisible) |
 | `FishAssist.lua` | FishAssist module |
 | `ConsolePort_SmartExtraButton.toc` | Title "ConsolePort Extra", SVs, deps, load order |
 | `Bindings.xml` | Smart "next candidate" keybinding label |
@@ -130,11 +142,11 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 1. Edit the module file(s).
 2. `luajit -b <each lua> /dev/null` (LuaJIT is the runner on Miriam).
 3. `luajit tests/smart-extra-button.lua` — merged-build floor:
-   `passed=967 failed=0 scenarios=212` (canonical-only was 957; seam-guarded
-   blocks skip by design when the seam is present).
+   `passed=959 failed=0 scenarios=212` (pre-refactor single-file parity run: 967;
+   seam-guarded blocks skip by design when the seam is present).
 4. `luajit tests/soft-tip.lua` — floor `167 passed, 0 failed`.
 5. `luajit tests/fish-assist.lua` — floor `passed=335 failed=0 scenarios=74`.
-6. `luajit tests/test-merged-load.lua` — floor `passed=55 failed=0`.
+6. `luajit tests/test-merged-load.lua` — floor `passed=72 failed=0`.
 7. `python3 tests/test-next-binding.py`.
 
 ### Release checklist
@@ -149,9 +161,9 @@ toc order: `ConsolePort_SmartExtraButton.lua` (Smart), `SoftTip.lua`,
 
 ## Deploy script
 
-`scripts/deploy.sh` (Smart-era script) checks/tests/copies runtime files and
-warns about leftover old folders. Update it to include SoftTip.lua,
-FishAssist.lua and the old-folder disable warnings when deploying 0.12.0.
+`scripts/deploy.sh` checks syntax/tests all six module files, copies the
+runtime file list (toc + six luas + assets + Bindings.xml), verifies sha256,
+and warns (never deletes) about old standalone folders.
 
 ## Language
 

@@ -4,11 +4,16 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 
 | 파일 | 모듈 | 역할 |
 |---|---|---|
-| `ConsolePort_SmartExtraButton.lua` | Smart | Y(PAD4) 두 단계 시전: 퀘스트 아이템 / 지정 AoE 주문 / 네이티브 기타행동 직접 실행. `/cpsmart`, `/cpeq` |
-| `SoftTip.lua` | SoftTip | 공유 십자선 소유 + 소프트타깃 툴팁. `/cpsofttip`, `/softtip` |
+| `Core.lua` | Smart 코어 | 네임스페이스 부트스트랩(공유 상태 `ns.S`), CPEQDB 캐시, 매크로, CVar 가드, 진단, CP 설정 글루, 슬래시 루트 디스패치, 이벤트 등록 |
+| `Candidates.lua` | Smart | 퀘스트로그+가방 후보 발견/랭킹, 후보 선택/순환 |
+| `Actions.lua` | Smart | 매크로 빌드/스탬프, 캐스트모드/앵커, bindParent 라우팅, 기타행동 핸드오프(+SmartEnabled 게이트) |
+| `Presentation.lua` | Smart | CPEQButton/헤더 프레임, 페이로드 프로바이더, refreshIcon, Bar seam 클라이언트, 마운트 큐, Y 아이콘 오버레이 |
+| `Crosshair.lua` | Crosshair(Smart+SoftTip 병합) | Smart 십자선 점유 + SoftTip 십자선/툴팁을 한 모듈로. 프레임 `CPSoftTipFrame` 유지, 유효 십자선 = SmartXhair AND SoftTipVisible. `/cpsofttip`, `/softtip` |
 | `FishAssist.lua` | FishAssist | 낚시 세션 한정 사운드 리스·카메라·재캐스트 창. `/cpfish` |
 
-현재 버전: **0.12.1** (병합 버전). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.12.1, SoftTip 0.6.9, FishAssist 0.2.0.
+로드 순서: Core → Candidates → Actions → Presentation → Crosshair → FishAssist. 모듈 간 호출은 `ns.<Module>.<fn>`으로 호출 시점에 해석한다(전역 `ConsolePortExtraSmartNS`).
+
+현재 버전: **0.13.0** (구조 개편: Smart 모듈 분할 + SoftTip을 Crosshair 모듈로 병합). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.0, SoftTip 0.6.9, FishAssist 0.2.0.
 
 **구 애드온 정리(배포 시 부모가 처리):** 독립 폴더 `ConsolePort_SoftTip`, `ConsolePort_FishAssist`는 이 병합본으로 대체되므로 **사용 안 함**으로 둔다(두 벌 동시 로드 금지 — 같은 SV/프레임 이름이 충돌한다). `ConsolePort_BugFix`는 별도 동반 애드온으로 그대로 둔다.
 
@@ -31,6 +36,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 | Enable Smart | `SmartEnabled` (Bool, 기본 켬) | 크로스바 페이로드 정리 + CPEQButton 숨김. `SmartExtra` 정책은 건드리지 않으며 켜면 기존 동작 복원. `/cpsmart on|off` |
 | Enabled | `SoftTipVisible` (Bool, 기본 켬) | 십자선 점유 해제 + 툴팁 보조 끔 |
 | Enable FishAssist | `FishEnabled` (Bool, 기본 켬) | 낚시 세션 비활성 (휴면과 동일) |
+| Quest Items | `SmartQuestItems` (Bool, 기본 켬) | 자동 퀘스트 아이템 후보 끔 (네이티브 기타행동/주문 경로는 그대로) |
 
 ## Smart 모듈
 
@@ -78,4 +84,4 @@ python3 tests/test-next-binding.py
 
 ## 배포 파일
 
-toc + `ConsolePort_SmartExtraButton.lua` + `SoftTip.lua` + `FishAssist.lua` + `assets/` + `Bindings.xml`. 구 폴더 `ConsolePort_SoftTip`/`ConsolePort_FishAssist`는 사용 안 함으로 둔다(삭제는 별도 승인 후).
+toc + `Core.lua` + `Candidates.lua` + `Actions.lua` + `Presentation.lua` + `Crosshair.lua` + `FishAssist.lua` + `assets/` + `Bindings.xml`. 구 폴더 `ConsolePort_SoftTip`/`ConsolePort_FishAssist`는 사용 안 함으로 둔다(삭제는 별도 승인 후).

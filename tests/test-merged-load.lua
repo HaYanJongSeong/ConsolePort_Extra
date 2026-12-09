@@ -240,8 +240,11 @@ G.ConsolePortSettings = T.cpStore
 -- ---- load all three modules into the ONE env (game order: Smart, SoftTip, Fish) ----
 local env = {}
 local modules = {
-	{ file = root .. '/ConsolePort_SmartExtraButton.lua', label = 'Smart' },
-	{ file = root .. '/SoftTip.lua', label = 'SoftTip' },
+	{ file = root .. '/Core.lua', label = 'Core' },
+	{ file = root .. '/Candidates.lua', label = 'Candidates' },
+	{ file = root .. '/Actions.lua', label = 'Actions' },
+	{ file = root .. '/Presentation.lua', label = 'Presentation' },
+	{ file = root .. '/Crosshair.lua', label = 'Crosshair(SoftTip)' },
 	{ file = root .. '/FishAssist.lua', label = 'FishAssist' },
 }
 local returns = {}
@@ -292,7 +295,7 @@ local function findKey(key)
 	for _, vars in ipairs(T.cpCaptures) do if vars[key] then return vars[key] end end
 	return nil
 end
-for _, k in ipairs({ 'SmartEnabled', 'SmartCastMode', 'SmartAnchor', 'SmartExtra', 'SmartBindParent',
+for _, k in ipairs({ 'SmartEnabled', 'SmartQuestItems', 'SmartCastMode', 'SmartAnchor', 'SmartExtra', 'SmartBindParent',
 	'SmartXhair', 'SmartIcon', 'SmartSpell', 'SmartMode' }) do
 	local e = findKey(k)
 	check(e ~= nil and e.head == 'Smart', 'merged: Smart key registered with head Smart: ' .. k)
@@ -317,7 +320,7 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.12.1', 'merged: _G.CPEQ.Version is addon 0.12.1')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.0', 'merged: _G.CPEQ.Version is addon 0.13.0')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')
@@ -334,6 +337,24 @@ check(returns.FishAssist ~= nil and returns.FishAssist.GetDB().zoomSteps == 3,
 	'merged: FishAssist zoomSteps adopted into cache (3)')
 check(G.CPEQDB ~= presetSoft and G.CPSoftTipDB ~= presetCPEQ,
 	'merged: SV globals not cross-overwritten between modules')
+
+-- ---- toc load list (0.13.0 split): old Smart main + SoftTip.lua gone ----
+do
+	local fh = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
+	check(fh ~= nil, 'merged: toc readable')
+	if fh then
+		local toc = fh:read('*a'); fh:close()
+		check(toc:find('SoftTip%.lua') == nil, 'merged: SoftTip.lua absent from toc load list')
+		check(toc:find('ConsolePort_SmartExtraButton%.lua') == nil,
+			'merged: old Smart main file absent from toc load list')
+		for _, f in ipairs({ 'Core.lua', 'Candidates.lua', 'Actions.lua', 'Presentation.lua', 'Crosshair.lua', 'FishAssist.lua' }) do
+			check(toc:find(f, 1, true) ~= nil, 'merged: toc loads ' .. f)
+		end
+	end
+end
+check(G.CPSoftTip ~= nil and G.CPSoftTip.AcquiredOwners ~= nil
+	and G.CPSoftTip.AcquiredOwners['ConsolePort_SmartExtraButton'] == true,
+	'merged: Crosshair module holds Smart claim (payload published through shared crosshair)')
 
 realPrint(('RESULT passed=%d failed=%d'):format(passed, failed))
 if failed > 0 then os.exit(1) end

@@ -8,7 +8,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="ConsolePort_SmartExtraButton"
 ADDONS="${WOW_ADDONS:-/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns}"
 DEST="$ADDONS/$NAME"
-FILES=(ConsolePort_SmartExtraButton.lua SoftTip.lua FishAssist.lua ConsolePort_SmartExtraButton.toc Bindings.xml)
+FILES=(Core.lua Candidates.lua Actions.lua Presentation.lua Crosshair.lua FishAssist.lua ConsolePort_SmartExtraButton.toc Bindings.xml)
 ASSETS=(crosshairDefault.blp crosshairDefault-hit.blp)
 
 FORCE=0
@@ -17,7 +17,7 @@ FORCE=0
 cd "$REPO"
 
 echo "== syntax"
-for f in ConsolePort_SmartExtraButton.lua SoftTip.lua FishAssist.lua; do luajit -b "$f" /dev/null; done
+for f in Core.lua Candidates.lua Actions.lua Presentation.lua Crosshair.lua FishAssist.lua; do luajit -b "$f" /dev/null; done
 echo "ok"
 
 echo "== tests"
