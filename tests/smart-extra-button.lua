@@ -3364,7 +3364,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.11.22', 'AC: version is 0.11.22')
+	check(M.Version == '0.12.0', 'AC: version is 0.12.0')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4305,7 +4305,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.11.22', 'Y: code version is 0.11.22')
+	check(M.Version == '0.12.0', 'Y: code version is 0.12.0')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4335,13 +4335,17 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.11.22',
-		'AI1: file scope completed despite a rejected event (version 0.11.22)')
+	check(M ~= nil and M.Version == '0.12.0',
+		'AI1: file scope completed despite a rejected event (version 0.12.0)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
 	for _ in pairs(T.events) do registered = registered + 1 end
-	local expected = SOURCE:find("RegisterEventSafe(events, 'ACTIONBAR_UPDATE_USABLE')", 1, true) and 27 or 26
+	-- Merged build (0.12.0): canonical 27 registrations + seam's
+	-- PLAYER_INSIDE_QUEST_BLOB_STATE_CHANGED, PLAYER_MOUNT_DISPLAY_CHANGED
+	-- and ACTIONBAR_UPDATE_USABLE = 30 total; 1 rejected/throwing -> 29.
+	local expected = SOURCE:find("RegisterEventSafe(events, 'PLAYER_MOUNT_DISPLAY_CHANGED')", 1, true) and 29
+		or (SOURCE:find("RegisterEventSafe(events, 'ACTIONBAR_UPDATE_USABLE')", 1, true) and 27 or 26)
 	check(registered == expected,
 		'AI1: the other events are registered (got ' .. tostring(registered) .. ')')
 	check(T.events.ADDON_LOADED == true and T.events.PLAYER_LOGIN == true
@@ -4355,7 +4359,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.11.22',
+	check(M2 ~= nil and M2.Version == '0.12.0',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')

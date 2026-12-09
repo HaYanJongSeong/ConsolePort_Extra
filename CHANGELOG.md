@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0 - 2026-12-09
+
+- Merge SoftTip (0.6.9) and FishAssist (0.2.0) into the Smart addon as modules of one addon (folder stays `ConsolePort_SmartExtraButton` so enable state carries over; toc Title becomes "ConsolePort Extra"). Load order: Smart, SoftTip, FishAssist. All frame names, slash commands, settings keys and SavedVariables globals are unchanged (`CPEQDB`, `CPSoftTipDB`, `ConsolePort_FishAssistDB`); each module keeps registering its own CP group (Smart/SoftTip/FishAssist) and its own module version in its status print (Smart reports the addon version 0.12.0). SoftTip/FishAssist ADDON_LOADED identity checks now use the merged addon name; SoftTip textures now load from the merged `assets/`. The old standalone `ConsolePort_SoftTip` / `ConsolePort_FishAssist` folders must be disabled (parent handles); `ConsolePort_BugFix` remains a separate companion. Smart base is the seam-merged build (settings + Crossbar seam + quest-area client).
+
 ## 0.11.22 - 2026-12-09
 
 - Register Smart settings natively in ConsolePort (Smart group: cast mode, anchor, extra action, borrowed key, crosshair, icon, assigned spell, mode) following the FishAssist pilot pattern. Legacy CPEQDB values seed the registry once (only keys actually present in the save); afterwards the ConsolePort registry (account-wide unless CP character settings are enabled) is the source of truth and the CPEQDB fields are the in-addon cache. Slash commands write through to the registry; CP callbacks apply through the existing set*/stamp paths, including combat pending deferral. Excluded: bindMode/bind/prevPad4 (forced off by design), candidates (dynamic), anchorMigrated (internal) and the crosshair Y CVar (slash only). Without ConsolePort/AddVariables everything keeps working from CPEQDB as before.

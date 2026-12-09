@@ -1,5 +1,6 @@
--- ConsolePort_SmartExtraButton
--- Standalone child addon. Owns ONE smart secure button; the player binds it
+-- ConsolePort_SmartExtraButton (merged ConsolePort Extra, 0.12.0: Smart module)
+-- Smart module of the merged addon (SoftTip.lua + FishAssist.lua load after
+-- this file; all three receive the same ... addon name). Owns ONE smart secure button; the player binds it
 -- in-game (Keybindings / macro) to Y (PAD4) or any other key.
 -- Folder/file/toc title are ConsolePort_SmartExtraButton; the internal
 -- descriptors stay CPEQ (CPEQ* globals, CPEQDB SavedVariables) so saved data and
@@ -157,7 +158,7 @@
 --   twice in a row is the intended auto-cast-at-crosshair gesture.
 
 local M = {}
-M.Version = '0.11.22'
+M.Version = '0.12.0'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 
 local ADDON_NAME_ARG, ADDON_ENV_ARG = ...
@@ -1035,12 +1036,14 @@ local function rankBefore(a, b)
 	return a.order < b.order
 end
 
+-- Visual-only proof from this scan, never a saved candidate or map/range guess.
+lootRefresh.questArea = {}
 local function collectCandidates()
 	local previous = candidateActive and indexedCandidate()
 	local previousKey = previous and (previous.kind .. ':' .. previous.id)
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
-	local ranks, distances, excluded = {}, {}, {}
+	local ranks, distances, excluded, byItem = {}, {}, {}, {}
 	local localIDs
 	local function questItem(index, questID)
 		local itemID, hiddenID = itemIdFromQuestInfo(index, questID, C_QuestLog)
@@ -1072,6 +1075,18 @@ local function collectCandidates()
 			or ((source == 'questlog' or ownedQuestItem ~= nil)
 				and not (readable(onQuest) and onQuest == false)))
 		local completed = readable(complete) and complete == true
+		-- Only a positively active, incomplete quest can supply area proof.
+		-- Competing associations fail closed, regardless of the winning rank.
+		if questID then
+			local previousQuest = byItem[itemID]
+			if previousQuest ~= nil and previousQuest ~= questID then
+				byItem[itemID] = false
+			elseif readable(onQuest) and onQuest == true and readable(complete) and complete == false then
+				byItem[itemID] = questID
+			else
+				byItem[itemID] = false
+			end
+		end
 		if completed or (readable(onQuest) and onQuest == false) then excluded[itemID] = true end
 		localIDs = localIDs or localQuestIDs(C_QuestLog)
 		if questID and distances[questID] == nil then
@@ -1170,6 +1185,7 @@ local function collectCandidates()
 
 	bagQuestItems = bagQuestItems or scanBagQuestItems(C_QuestLog)
 	for _, row in ipairs(bagQuestItems) do
+		if row.ambiguous then byItem[row.itemID] = false end
 		if not row.ambiguous and (row.questID or not (excluded[row.itemID] or bagQuestItems.excluded[row.itemID])) then
 			addQuestItem(row.itemID, row.questID, 'bag')
 		end
@@ -1209,6 +1225,7 @@ local function collectCandidates()
 		addCandidate(list, seen, 'action', resolveExtraActionId(), { source = 'extra' })
 	end
 
+	lootRefresh.questArea.byItem = byItem
 	db.candidates = list
 	db.candidateIndex = 1
 	for i, c in ipairs(list) do
@@ -1331,10 +1348,16 @@ end
 -- native extra action is present, otherwise the item/spell macro or no payload.
 -- Never writes a setting or another addon's state.
 local appliedCandidate
+function lootRefresh.questArea.stamp(itemID, meta)
+	local questID = itemID and lootRefresh.questArea.byItem and lootRefresh.questArea.byItem[itemID]
+	lootRefresh.questArea.applied = questID and meta and meta.questID == questID
+		and {id = itemID, questID = questID} or nil
+end
 local function applyFallbackState()
 	if not button then return end
 	if inCombat() then pending = true; return end
 	appliedCandidate = nil
+	lootRefresh.questArea.applied = nil
 	actionId = resolveExtraActionId()
 	local hasItem = currentItem ~= nil
 	local hasSpell = (db.mode == 'spell' and db.spell ~= nil
@@ -1404,6 +1427,7 @@ local function refreshItemMacro()
 	currentItem = resolved
 	currentSource = resolved and source or 'fallback'
 	applyFallbackState()
+	if fallback == 'item' and db.mode == 'item' and best then lootRefresh.questArea.stamp(best.id, best.meta) end
 end
 
 --------------------------------------------------------------------------------
@@ -1817,7 +1841,125 @@ end
 -- Refresh the overlay texture + source. OUT OF COMBAT only: the overlay is an
 -- insecure frame anchored to a secure ConsolePort slot, so we do not re-anchor
 -- in combat. Icons therefore update after combat ends.
+-- Seam payload readers live on lootRefresh (not top-level locals):
+-- the merged chunk is at Lua's 200-local limit (see snapshot block).
+function lootRefresh.readAppliedIconPayload()
+	local src, id, tex
+	-- Match PRE's applied branch, even when both mirrors are present. A missing
+	-- texture hides this payload; it never makes another payload executable.
+	if button and button:GetAttribute('useAction') then
+		src, id = 'extra', button:GetAttribute('action')
+		if id == resolveExtraActionId() then tex = extraActionTexture() end
+	elseif button and button:GetAttribute('mode') == 'spell' then
+		src, id = 'spell', tonumber(button:GetAttribute('spell'))
+		tex = spellTexture(id)
+	elseif button then
+		local item = button:GetAttribute('item')
+		src, id = 'item', tonumber(tostring(item or ''):match('(%d+)'))
+		if id then tex = itemTexture(item) end
+	end
+	return src, id, tex
+end
+
+-- Smart owns execution; ConsolePort owns presentation in this mode.
+function lootRefresh.questArea.readApplied(itemID)
+	local proof = lootRefresh.questArea.applied
+	if not proof or proof.id ~= itemID or lootRefresh.questArea.byItem[itemID] ~= proof.questID then return end
+	local item = safeCall(button.GetAttribute, button, 'item')
+	local mode = safeCall(button.GetAttribute, button, 'mode')
+	local action = safeCall(button.GetAttribute, button, 'useAction')
+	if readable(item) and item == 'item:' .. itemID and readable(mode) and mode == 'item'
+		and readable(action) and action == false then return proof.questID end
+end
+
+function lootRefresh.readSmartCrossbarPayload()
+	if not db.icon or db.bindParent ~= 'PAD4' or appliedBindingKey ~= 'PAD4'
+		or not button or not button:IsVisible() then return end
+	local visibility = safeCall(button.GetAttribute, button, 'state-visible')
+	if (issecretvalue and issecretvalue(visibility)) or (canaccessvalue and not canaccessvalue(visibility))
+		or visibility == 'hide' then return end
+	local action = safeCall(button.GetAttribute, button, 'useAction')
+	local mode = safeCall(button.GetAttribute, button, 'mode')
+	if not readable(action) or not readable(mode) then return end
+	local payload = safeCall(button.GetAttribute, button, action and 'action' or mode == 'spell' and 'spell' or 'item')
+	if not readable(payload) then return end
+	local kind, id, texture = lootRefresh.readAppliedIconPayload()
+	if kind == 'extra' then kind = 'action' end
+	if (kind ~= 'item' and kind ~= 'spell') or not id or not texture then return kind, id, texture end
+
+	-- PRE overwrites macrotext and then advances step; read the next body.
+	local ok, step = pcall(button.GetAttribute, button, 'step')
+	if not ok or (issecretvalue and issecretvalue(step)) or (canaccessvalue and not canaccessvalue(step)) then
+		return kind, id, texture, 'unknown'
+	end
+	step = step or 1
+	if step ~= 1 and step ~= 2 then return kind, id, texture, 'unknown' end
+	local item = kind == 'item'
+	if item then
+		local secondary = safeCall(button.GetAttribute, button, 'hasSecondary')
+		if not readable(secondary) or secondary ~= false then return kind, id, texture, 'unknown' end
+	end
+	local macro = safeCall(button.GetAttribute, button, (item and 'macroItem' or 'macroSpell') .. step)
+	if not readable(macro) or type(macro) ~= 'string' then return kind, id, texture, 'unknown' end
+	local verb = item and '/use ' or '/cast '
+	local subject = item and ('item:' .. id) or safeCall(C_Spell and C_Spell.GetSpellName, id)
+	if not readable(subject) or type(subject) ~= 'string' or subject == '' then
+		return kind, id, texture, 'unknown'
+	end
+	local questID = item and lootRefresh.questArea.readApplied(id) or nil
+	if step == 2 then
+		local prefix = '/stopspelltarget\n' .. verb
+		if macro == prefix .. '[@cursor] ' .. subject then return kind, id, texture, 'cursor', questID end
+		if macro == prefix .. '[@target] ' .. subject then return kind, id, texture, 'explicit-target', questID end
+	elseif macro == verb .. subject then
+		return kind, id, texture, 'aim', questID
+	elseif macro == table.concat({
+		verb .. '[@target,harm,exists,nodead] ' .. subject,
+		verb .. '[@softenemy,exists,harm,nodead] ' .. subject,
+		verb .. '[@softinteract,exists] ' .. subject,
+		verb .. subject,
+	}, '\n') then
+		return kind, id, texture, 'soft', questID
+	end
+	return kind, id, texture, 'unknown'
+end
+
+local function refreshSmartCrossbar()
+	local manager = rawget(_G, 'ConsolePortBarManager')
+	local hasSeam = manager and manager.SetSmartCrossbarPresentation
+	-- Never fall back to the floating frame over a known real Retail Y slot.
+	if not hasSeam and not (db.bindParent == 'PAD4'
+		and (rawget(_G, RETAIL_CROSSBAR_Y) or rawget(_G, RETAIL_CLUSTER_Y))) then return false end
+	if inCombat() then return true end
+	-- The seam replaces the overlay even when a payload is ineligible.
+	if iconAnchorTicker then iconAnchorTicker:Cancel(); iconAnchorTicker = nil end
+	if iconOverlay then hideIconTooltip(iconOverlay); iconOverlay:Hide() end
+	clearIconCooldown()
+	local _, widget = slotFromRetailConsolePort()
+	if hasSeam then
+		manager:SetSmartCrossbarPresentation(widget, lootRefresh.readSmartCrossbarPayload)
+	end
+	return true
+end
+
+-- The state driver or bar can finish a native action or mount transition later.
+-- Wait for the secure handler to finish changing the effective PAD4 route.
+function lootRefresh.queueSmartCrossbarRefresh()
+	local manager = rawget(_G, 'ConsolePortBarManager')
+	if not (manager and manager.SetSmartCrossbarPresentation) or inCombat() or lootRefresh.queued then return end
+	local nextFrame, timer = rawget(_G, 'RunNextFrame'), rawget(_G, 'C_Timer')
+	local function refresh()
+		lootRefresh.queued = false
+		refreshSmartCrossbar()
+	end
+	lootRefresh.queued = true
+	if type(nextFrame) == 'function' and pcall(nextFrame, refresh) then return end
+	if timer and type(timer.After) == 'function' and pcall(timer.After, 0, refresh) then return end
+	lootRefresh.queued = false
+end
+
 local function refreshIcon()
+	if refreshSmartCrossbar() then return true end
 	if not db.icon then clearIconCooldown() end
 	if inCombat() then
 		if staleAfterNativeHandoff() then hideIconTooltip(iconOverlay) end
@@ -1854,20 +1996,7 @@ local function refreshIcon()
 		return false
 	end
 
-	local src, id, tex
-	-- Match PRE's applied branch, even when both mirrors are present. A missing
-	-- texture hides this payload; it never makes another payload executable.
-	if button and button:GetAttribute('useAction') then
-		src, id = 'extra', button:GetAttribute('action')
-		if id == resolveExtraActionId() then tex = extraActionTexture() end
-	elseif button and button:GetAttribute('mode') == 'spell' then
-		src, id = 'spell', tonumber(button:GetAttribute('spell'))
-		tex = spellTexture(id)
-	elseif button then
-		local item = button:GetAttribute('item')
-		src, id = 'item', tonumber(tostring(item or ''):match('(%d+)'))
-		if id then tex = itemTexture(item) end
-	end
+	local src, id, tex = lootRefresh.readAppliedIconPayload()
 
 	if tex then
 		if src ~= iconSource or id ~= iconPayloadID then hideIconTooltip(iconOverlay) end
@@ -1909,6 +2038,7 @@ stampCandidate = function(c, keepStep)
 		applyCastState('item', c.id)
 		currentItem, currentSource = 'item:' .. c.id, 'candidate'
 	end
+	lootRefresh.questArea.stamp(c.kind == 'item' and c.id, c.meta)
 	button:SetAttribute('step', step)
 	appliedCandidate = c.key
 	refreshIcon()
@@ -2114,6 +2244,7 @@ local function updateBinding()
 	bindingStamp = bindingStamp + 1
 	button:SetAttribute('binding', bindingStamp)
 	appliedBindingKey = command and keyName or nil
+	refreshSmartCrossbar()
 end
 M.UpdateBinding = updateBinding
 
@@ -2190,6 +2321,10 @@ local function ensureButton()
 	-- Registering AnyUp (or both Down/Up) can deliver two clicks or none
 	-- depending on the input path.
 	button:RegisterForClicks('LeftButtonUp')
+	if button.HookScript then
+		button:HookScript('OnShow', lootRefresh.queueSmartCrossbarRefresh)
+		button:HookScript('OnHide', lootRefresh.queueSmartCrossbarRefresh)
+	end
 	-- ActionButtonUseKeyDown과 무관하게 이 버튼은 키를 뗄 때만 실행한다.
 	button:SetAttribute('useOnKeyDown', false)
 	-- The button is the binding target while it is shown. Since 0.11.0 the
@@ -3286,6 +3421,7 @@ local function ensureEvents()
 	events = CreateFrame('Frame', 'CPEQEvents')
 	RegisterEventSafe(events, 'PLAYER_LOGIN')
 	RegisterEventSafe(events, 'QUEST_LOG_UPDATE')
+	RegisterEventSafe(events, 'PLAYER_INSIDE_QUEST_BLOB_STATE_CHANGED')
 	RegisterEventSafe(events, 'QUEST_ACCEPTED')
 	RegisterEventSafe(events, 'QUEST_TURNED_IN')
 	RegisterEventSafe(events, 'ADDON_LOADED')
@@ -3308,6 +3444,7 @@ local function ensureEvents()
 	RegisterEventSafe(events, 'ITEM_DATA_LOAD_RESULT')
 	RegisterEventSafe(events, 'UPDATE_BINDINGS')
 	RegisterEventSafe(events, 'UPDATE_EXTRA_ACTIONBAR')
+	RegisterEventSafe(events, 'PLAYER_MOUNT_DISPLAY_CHANGED')
 	-- Soft-target events for the merged crosshair. Reused on OUR event frame;
 	-- no second (unnamed) event frame is created for the crosshair.
 	RegisterEventSafe(events, 'PLAYER_SOFT_ENEMY_CHANGED')
@@ -3318,6 +3455,7 @@ local function ensureEvents()
 	RegisterEventSafe(events, 'BAG_UPDATE_COOLDOWN')
 	RegisterEventSafe(events, 'SPELL_UPDATE_COOLDOWN')
 	RegisterEventSafe(events, 'ACTIONBAR_UPDATE_COOLDOWN')
+	RegisterEventSafe(events, 'ACTIONBAR_UPDATE_USABLE')
 	local bagRefreshEvents = {
 		BAG_UPDATE_DELAYED = true, PLAYER_LOGIN = true, PLAYER_ENTERING_WORLD = true,
 		PLAYER_REGEN_ENABLED = true, QUEST_LOG_UPDATE = true, QUEST_ACCEPTED = true,
@@ -3325,6 +3463,15 @@ local function ensureEvents()
 		QUEST_DATA_LOAD_RESULT = true, UNIT_QUEST_LOG_CHANGED = true,
 	}
 	local function handleEvent(_, event, arg1, arg2)
+		if event == 'PLAYER_MOUNT_DISPLAY_CHANGED' then
+			lootRefresh.queueSmartCrossbarRefresh()
+			return
+		end
+		if event == 'PLAYER_INSIDE_QUEST_BLOB_STATE_CHANGED' then
+			local manager = rawget(_G, 'ConsolePortBarManager')
+			if manager and manager.SetSmartCrossbarPresentation then manager:RefreshCrossbarPresentation() end
+			return
+		end
 		if event == 'ITEM_DATA_LOAD_RESULT' then
 			local itemID = isPositiveInt(arg1)
 			if itemID then lootRefresh.requested[itemID] = nil end
@@ -3334,12 +3481,23 @@ local function ensureEvents()
 		end
 		if bagRefreshEvents[event] then bagQuestItems = nil end
 		if event == 'BAG_UPDATE_COOLDOWN' or event == 'SPELL_UPDATE_COOLDOWN'
+			or event == 'ACTIONBAR_UPDATE_USABLE'
 			or event == 'ACTIONBAR_UPDATE_COOLDOWN' then
-			refreshIconCooldown()
+			local manager = rawget(_G, 'ConsolePortBarManager')
+			if manager and manager.SetSmartCrossbarPresentation then
+				manager:RefreshCrossbarPresentation()
+			else
+				refreshIconCooldown()
+			end
 			return
 		end
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
+			-- Soft-target readiness is independent of the crosshair setting.
+			local manager = rawget(_G, 'ConsolePortBarManager')
+			if manager and manager.SetSmartCrossbarPresentation then
+				manager:RefreshCrossbarPresentation()
+			end
 			if db.xhair == false then return end
 			handleCrosshairReaction(event == 'PLAYER_SOFT_ENEMY_CHANGED'
 				and 'softenemy' or 'softinteract')

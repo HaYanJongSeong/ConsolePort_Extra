@@ -8,7 +8,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="ConsolePort_SmartExtraButton"
 ADDONS="${WOW_ADDONS:-/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns}"
 DEST="$ADDONS/$NAME"
-FILES=(ConsolePort_SmartExtraButton.lua ConsolePort_SmartExtraButton.toc Bindings.xml)
+FILES=(ConsolePort_SmartExtraButton.lua SoftTip.lua FishAssist.lua ConsolePort_SmartExtraButton.toc Bindings.xml)
 ASSETS=(crosshairDefault.blp crosshairDefault-hit.blp)
 
 FORCE=0
@@ -17,11 +17,11 @@ FORCE=0
 cd "$REPO"
 
 echo "== syntax"
-luajit -b ConsolePort_SmartExtraButton.lua /dev/null
+for f in ConsolePort_SmartExtraButton.lua SoftTip.lua FishAssist.lua; do luajit -b "$f" /dev/null; done
 echo "ok"
 
 echo "== tests"
-if luajit tests/smart-extra-button.lua; then
+if luajit tests/smart-extra-button.lua && luajit tests/soft-tip.lua && luajit tests/fish-assist.lua && luajit tests/test-merged-load.lua && python3 tests/test-next-binding.py; then
 	echo "tests ok"
 elif [ "$FORCE" -eq 1 ]; then
 	echo "tests failed, continuing because --force" >&2
@@ -76,6 +76,12 @@ echo "deployed to $DEST"
 
 # Old install folder from the previous addon name. Reported, never removed:
 # deleting an addon folder needs explicit user approval.
+for old in ConsolePort_SoftTip ConsolePort_FishAssist; do
+	if [ -d "$ADDONS/$old" ]; then
+		echo "WARNING: $ADDONS/$old still exists (merged into ConsolePort Extra 0.12.0)."
+		echo "WARNING: disable it in the addon list; running both folders loads two copies."
+	fi
+done
 if [ -d "$ADDONS/ConsolePort_ExtraQuestButton" ]; then
 	echo "WARNING: $ADDONS/ConsolePort_ExtraQuestButton still exists (old addon name)."
 	echo "WARNING: running both folders loads two copies. Remove it manually after approval."
