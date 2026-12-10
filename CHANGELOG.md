@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.3 - 2026-12-10
+
+- Fix recast-window resurrection: the window now stores an absolute deadline; combat lockdown suspends (not closes) the window, expiry during combat records a pending arm clear retried first on regen (logged `cast-bind-clear reason=regen-retry`), and regen only rebinds while still before the deadline — past it the window closes instead of resurrecting indefinitely.
+- FishAssist auto-arm (default OFF): successful bobber locks record the spot to own SV (cap 24, 5yd dedupe); with `FishAutoArm` on (registered in the 스마트 group next to FishReelVolume, slash `/cpfish autoarm on|off`), a 1s ticker pre-arms the sound lease within 15yd of a remembered spot and disarms past 20yd / in combat / pole gone. Lease ownership is now source-refcounted (session/autoarm share one backup; channel-start adopts, stop-at-spot keeps the lease). No camera pre-zoom on auto-arm.
+- Tests: FishAssist suite gained window-deadline (combat expiry/regen/deadline-1 press/dup-open) and auto-arm lifecycle coverage — `passed=381 failed=0 scenarios=83`.
+
+
+## 0.13.2 - 2026-12-10
+
+- CP settings panel cleanup: only the 스마트 (Smart) and 버그픽스 (BugFix) groups remain. SoftTip and FishAssist CP registrations/callbacks removed (both keep working from own-SV settings; slash persists there). Smart labels Korean (head 스마트; selects use Data.Map Korean option labels, same stored values). FishAssist keeps exactly one panel var, `FishReelVolume`, registered inside the 스마트 group with explicit head/main fields. Reel-in boost: replay sound kit 3407 via PlaySound volumeOverride (default 2.0) on LOOT_READY with LOOT_CLOSED-late fallback, once per loot cycle. Camera zoom is now a session kept through bite/loot/recast/next lock, restored only on interrupt/window-expiry/toggle. BugFix 0.1.18: Korean panel labels (진단 기록 / 버그픽스 head), no behavior change.
+
 ## 0.13.1 - 2026-12-09
 
 - Behavior-preserving optimization pass over the merged modules. Removed provably dead FishAssist `isCurrentFishing` (zero callers incl. tests, −15 lines) and stale late-adopt comments; hot paths tightened without semantic change: Presentation soft-macro body cached per verb+subject (no per-refresh concat rebuild), Crosshair Layout skips ClearAllPoints/SetPoint when the anchor is unchanged (ApplyVisibility still runs first). Verified already-bounded paths left alone: Candidates bag snapshot cache, FishAssist bobber poll (session-only startPoll/stopPoll) and generation-guarded camera ticker, SoftTip tooltip GUID attempt gate. Kept with reasons: Crosshair standalone-load bootstrap fallbacks (soft-tip/arbitration suites load it without Core) and the dual Secret helpers (Core's issecretvalue-only vs SoftTip's +canaccessvalue — semantics differ). FishAssist has no CastSpellByID/watchdog/fallbackArmed remnants (grep 0). Line deltas vs 0.13.0: Core 1665→1665, Candidates 570→570, Actions 698→698, Presentation 767→779 (+12 cache), Crosshair 1187→1191 (+4 guard), FishAssist 2033→2018 (−15 dead). Total 6920→6921.

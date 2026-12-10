@@ -301,9 +301,11 @@ for _, k in ipairs({ 'SmartEnabled', 'SmartQuestItems', 'SmartCastMode', 'SmartA
 	local e = findKey(k)
 	check(e ~= nil and e.head == '스마트', 'merged: Smart key registered with head Smart: ' .. k)
 end
+check(findKey('FishAutoArm') ~= nil and findKey('FishAutoArm').head == '스마트',
+	'merged: FishAutoArm registered inside Smart (스마트) group (only Fish vars: reel + autoarm)')
 for _, k in ipairs({ 'SoftTipVisible', 'SoftTipX', 'SoftTipY', 'SoftTipYUser',
 	'FishEnabled', 'FishSound', 'FishCamera', 'FishRecast', 'FishZoomSteps' }) do
-	check(findKey(k) == nil, 'merged: ' .. k .. ' NOT registered (panel cleanup 0.13.2)')
+	check(findKey(k) == nil, 'merged: ' .. k .. ' NOT registered (panel cleanup 0.13.3)')
 end
 do
 	local e = findKey('FishReelVolume')
@@ -328,7 +330,7 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.2', 'merged: _G.CPEQ.Version is addon 0.13.2')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.3', 'merged: _G.CPEQ.Version is addon 0.13.3')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')

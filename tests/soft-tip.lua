@@ -831,7 +831,7 @@ local function spyHas(mock, key, value)
 end
 
 do
-  -- 0.13.2: SoftTip CP registration removed (panel keeps Smart + BugFix only).
+  -- 0.13.3: SoftTip CP registration removed (panel keeps Smart + BugFix only).
   -- Own-db (CPSoftTipDB) persistence is the only store; slash writes land there.
   local mock = installMockCP()
   local seedDB = { visible = false, x = 40, y = 120, yUser = true }
@@ -879,7 +879,7 @@ do
     "V: _G.CPSoftTip.Version exposes the code version")
   -- Merged addon (0.12.0): toc ## Version is the addon-level version;
   -- the SoftTip module keeps its own VERSION (0.6.9) for its status print.
-  check(tocVer == "0.13.2",
+  check(tocVer == "0.13.3",
     ("V: merged toc Version is the addon version (%s)"):format(tostring(tocVer)))
   local before = #printed
   slash("status")

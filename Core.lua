@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.2'
+M.Version = '0.13.3'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 

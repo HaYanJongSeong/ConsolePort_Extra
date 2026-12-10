@@ -187,8 +187,9 @@ end
 -- since 0.13.2). Settings proper live in the cache below, seeded from
 -- legacy SV keys actually present in adoptDB, else defaults.
 local db = { log = {} }
-local settings = { enabled = true, sound = true, camera = true, recast = true, zoomSteps = 4, reelVolume = 2.0 }
+local settings = { enabled = true, sound = true, camera = true, recast = true, zoomSteps = 4, reelVolume = 2.0, autoArm = false }
 local reelSeed = nil -- SV reelVolume present at adoption (for one-time CP seed)
+local autoArmSeed = nil -- SV autoArm present at adoption (for one-time CP seed)
 local legacyCapturedFor = nil
 
 local logEvent -- forward declaration (defined below)
@@ -208,6 +209,10 @@ local function adoptDB()
 		local zs = tonumber(db['zoomSteps'])
 		if zs ~= nil then
 			settings.zoomSteps = math.floor(zs)
+		end
+		if type(db.autoArm) == 'boolean' then
+			autoArmSeed = db.autoArm
+			settings.autoArm = db.autoArm
 		end
 		local rv = tonumber(db['reelVolume'])
 		if rv ~= nil then
@@ -235,6 +240,7 @@ local function adoptDB()
 	db.recast = settings.recast
 	db.zoomSteps = settings.zoomSteps
 	db.reelVolume = settings.reelVolume
+	db.autoArm = settings.autoArm
 	if type(db.log) ~= 'table' then db.log = {} end
 	while #db.log > LOG_MAX do table.remove(db.log, 1) end
 	-- Persisted learned fishing IDs (db.learnedIDs[spellID] = true): normalize
@@ -272,13 +278,14 @@ local S = {
 	baselineGUID = nil, bobberGUID = nil, bobberEntry = nil,
 	learnedSpellID = DEFAULT_SPELL_ID, learnedSpellName = nil,
 	soundLease = nil, soundPending = false, soundRestorePending = false,
+	leaseSources = {}, autoArmed = false, autoTicker = nil,
 	cameraApplied = false, appliedYaw = nil, appliedZoom = 0,
 	camActive = false, camBaseline = nil, camTarget = nil,
 	cameraPending = false, cameraRestorePending = false,
 	routing = 'default', routingPending = false,
 	lootSeenSinceStop = false,
 	fishArmedAttr = '0', armedAttrPending = false, armedPendingValue = false,
-	castWindowOpen = false, castWindowGen = 0,
+	castWindowOpen = false, castWindowGen = 0, castWindowDeadline = nil, pendingArmClear = false,
 	fishingLootSeen = false, lastFishingStopAt = nil,
 	cameraFallback = false, cameraRestoredThisCast = false, zoomBaseline = nil,
 	zoomTicker = nil, zoomTickerGen = 0, zoomPendingTarget = nil, zoomPendingPhase = nil,
@@ -509,6 +516,20 @@ local function restoreSound(reason)
 	return true
 end
 
+-- Lease ownership (0.13.3): two sources (session, autoarm) share one backup.
+-- applySound keeps the original backups while a lease exists; restore runs
+-- only when the last source releases.
+local function acquireLease(source, reason)
+	S.leaseSources[source] = true
+	return applySound(reason)
+end
+
+local function releaseLease(source, reason)
+	S.leaseSources[source] = nil
+	if next(S.leaseSources) ~= nil then return false end
+	return restoreSound(reason)
+end
+
 --------------------------------------------------------------------------
 -- Camera: yaw toward the bobber + zoom in, once per cast, out of combat
 --------------------------------------------------------------------------
@@ -528,6 +549,136 @@ end
 -- the client exposes GetCameraZoom, log its value around apply/restore so
 -- the applied/restored step balance (and a future absolute framing) can be
 -- verified from the SavedVariables log alone. Secret-safe via fmtV.
+-- Auto-arm near remembered fishing spots (0.13.3): sound lease pre-arm only
+-- (no camera). Spots recorded at every successful bobber-lock into the SV
+-- `spots` list (cap 24 FIFO, deduped within 5yd). The 1s ticker exists only
+-- while FishAutoArm is on. Pole check: GetInventoryItemID('player', 28)
+-- readable non-nil; if that API is absent, degrade to a known learned
+-- fishing spell (documented choice, matches the harness mock surface).
+local function recordSpot()
+	local upos = globalFn('UnitPosition')
+	if not upos then return end
+	local ok, x, y, _z, mapID = pcall(upos, 'player')
+	if not (ok and readable(x) and readable(y) and readable(mapID)
+		and type(mapID) == 'number' and type(x) == 'number' and type(y) == 'number') then
+		return
+	end
+	local spots = db.spots
+	if type(spots) ~= 'table' then spots = {}; db.spots = spots end
+	for _, sp in ipairs(spots) do
+		if sp.mapID == mapID then
+			local dx, dy = x - sp.x, y - sp.y
+			if dx * dx + dy * dy <= 25 then return end
+		end
+	end
+	spots[#spots + 1] = { x = x, y = y, mapID = mapID }
+	while #spots > 24 do table.remove(spots, 1) end
+	logEvent('spot-record', 'x=' .. fmtV(x) .. ' y=' .. fmtV(y) .. ' map=' .. fmtV(mapID)
+		.. ' count=' .. #spots)
+end
+
+local function poleEquipped()
+	local gif = globalFn('GetInventoryItemID')
+	if type(gif) == 'function' then
+		local ok, id = pcall(gif, 'player', 28)
+		return ok and readable(id) and id ~= nil
+	end
+	local isp = globalFn('IsPlayerSpell')
+	if type(isp) == 'function' and S.learnedSpellID then
+		local ok, r = pcall(isp, S.learnedSpellID)
+		if ok then return r == true end
+	end
+	return S.learnedSpellID ~= nil
+end
+
+local function disarmAuto(reason)
+	if not S.autoArmed then return false end
+	S.autoArmed = false
+	releaseLease('autoarm', 'autoarm-off')
+	logEvent('autoarm-off', 'reason=' .. tostring(reason))
+	return true
+end
+
+local function autoTick()
+	if not settings.autoArm then return end
+	local upos = globalFn('UnitPosition')
+	if not upos then return end
+	local ok, x, y, _z, mapID = pcall(upos, 'player')
+	if not (ok and readable(x) and readable(y) and readable(mapID)
+		and type(mapID) == 'number' and type(x) == 'number' and type(y) == 'number') then
+		return -- unreadable position: hold state, no flapping
+	end
+	local spots = db.spots
+	if type(spots) ~= 'table' then spots = {} end
+	local within15, within20 = false, false
+	for _, sp in ipairs(spots) do
+		if sp.mapID == mapID then
+			local dx, dy = x - sp.x, y - sp.y
+			local d2 = dx * dx + dy * dy
+			if d2 <= 225 then within15 = true end
+			if d2 <= 400 then within20 = true end
+		end
+	end
+	if not S.autoArmed then
+		if not (S.session and S.channeling) and not inCombat()
+			and poleEquipped() and within15 then
+			S.autoArmed = true
+			acquireLease('autoarm', 'autoarm-on')
+			logEvent('autoarm-on', 'reason=in-spot')
+		end
+	else
+		local reason
+		if inCombat() then reason = 'combat'
+		elseif not poleEquipped() then reason = 'pole-gone'
+		elseif not within20 then reason = 'left-spot' end
+		if reason then disarmAuto(reason) end
+	end
+end
+
+local function stopAutoTicker()
+	if S.autoTicker then
+		local h = S.autoTicker
+		S.autoTicker = nil
+		if type(h.Cancel) == 'function' then pcall(h.Cancel, h) end
+	end
+end
+
+local function startAutoTicker()
+	if S.autoTicker then return end
+	local timer = rawget(_G, 'C_Timer')
+	if type(timer) ~= 'table' or type(timer.NewTicker) ~= 'function' then return end
+	local ok, h = pcall(timer.NewTicker, 1, autoTick)
+	if ok then S.autoTicker = h end
+end
+
+local function writeCPAutoArm(value)
+	if not S.cpReady or not S.cpDB then return false end
+	local ok, r = pcall(S.cpDB, 'Settings/FishAutoArm', value)
+	if not ok then
+		logEvent('cp-autoarm-write-error', 'ret=' .. fmtV(r))
+		return false
+	end
+	return true
+end
+
+local function applyAutoArm(value, source)
+	if type(value) ~= 'boolean' then return false end
+	local changed = settings.autoArm ~= value
+	settings.autoArm = value
+	db.autoArm = value
+	if changed then
+		logEvent('setting', 'autoArm=' .. tostring(value) .. ' source=' .. tostring(source))
+	end
+	if value then
+		startAutoTicker()
+	else
+		stopAutoTicker()
+		disarmAuto('toggle-off')
+	end
+	if source == 'slash' then writeCPAutoArm(value) end
+	return true
+end
+
 local function probeCameraZoom(phase)
 	local f = globalFn('GetCameraZoom')
 	if not f then return end
@@ -902,6 +1053,7 @@ local function considerBobber(source, guidOverride)
 	S.bobberEntry = entry
 	logEvent('bobber-lock', 'entry=' .. fmtV(entry) .. ' guid=' .. guid
 		.. ' source=' .. tostring(source) .. ' ' .. softSample())
+	recordSpot()
 	applyCamera('bobber-lock')
 	return true
 end
@@ -975,9 +1127,21 @@ end
 -- lease and camera lifecycle are independent (channel lifetime).
 local function closeCastWindow(reason, detail)
 	if not S.castWindowOpen then return false end
+	if reason == 'combat-lockdown' then
+		-- Suspend, don't close: the snippet lockdown branch owns PAD3 during
+		-- combat; the deadline keeps running (expiry tick still fires) and
+		-- regen rebinds only if still within it (see PLAYER_REGEN_ENABLED).
+		logEvent('cast-bind-suspend', 'reason=combat-lockdown deadline=' .. fmtV(S.castWindowDeadline))
+		return true
+	end
 	S.castWindowOpen = false
 	S.castWindowGen = S.castWindowGen + 1
 	local cleared = setFishArmed(false, 'window-close-' .. tostring(reason))
+	if not cleared then
+		-- Clear failed (in combat / no owner): retry first thing on regen.
+		S.pendingArmClear = true
+		logEvent('cast-bind-clear-pending', 'reason=' .. tostring(reason))
+	end
 	local clearOk = false
 	if cleared then
 		local clearF = globalFn('ClearOverrideBindings')
@@ -1153,6 +1317,7 @@ local function openCastWindow(reason)
 	S.castWindowGen = S.castWindowGen + 1
 	local gen = S.castWindowGen
 	local openedAt = nowT()
+	S.castWindowDeadline = openedAt + RECENT_WINDOW
 	setFishArmed(true, reason)
 	logEvent('cast-window-open', 'reason=' .. tostring(reason) .. ' secs=' .. RECENT_WINDOW)
 	refreshRouting('cast-window-open')
@@ -1161,9 +1326,10 @@ local function openCastWindow(reason)
 	local tick
 	tick = function()
 		if gen ~= S.castWindowGen or not S.castWindowOpen then return end
-		local elapsed = nowT() - openedAt
-		if elapsed < RECENT_WINDOW then
-			pcall(timer.After, RECENT_WINDOW - elapsed, tick)
+		local deadline = S.castWindowDeadline or (openedAt + RECENT_WINDOW)
+		local now = nowT()
+		if now < deadline then
+			pcall(timer.After, deadline - now, tick)
 			return
 		end
 		if S.channeling then
@@ -1208,7 +1374,7 @@ local function startSession(reason, opts)
 	logEvent('channel-start', 'reason=' .. tostring(reason)
 		.. ' spellID=' .. fmtV(S.learnedSpellID)
 		.. ' baseline=' .. tostring(S.baselineGUID))
-	applySound(reason)
+	acquireLease('session', reason)
 	updateCastButtonMacro()
 	ensureDriver()
 	refreshRouting(reason)
@@ -1243,7 +1409,7 @@ local function endSession(reason)
 		or reason == 'setting-off' then
 		restoreCamera(reason)
 	end
-	restoreSound(reason)
+	releaseLease('session', reason)
 	S.session = false
 	-- bobberGUID/bobberEntry intentionally survive the stop: the
 	-- softinteract-other window release compares against them.
@@ -1524,7 +1690,13 @@ local function registerFishReelVolume()
 	})
 	dp.head = head
 	dp.main = main
-	local ok, r = pcall(cport.AddVariables, cport, { FishReelVolume = dp })
+	local dpAuto = define({ Data.Bool(false);
+		name = '낚시 지점 자동 준비';
+		desc = '기억된 낚시 지점 근처에서 자동으로 사운드 리스를 준비합니다(기본 끔). 카메라 줌은 하지 않습니다.';
+	})
+	dpAuto.head = head
+	dpAuto.main = main
+	local ok, r = pcall(cport.AddVariables, cport, { FishReelVolume = dp, FishAutoArm = dpAuto })
 	if ok then
 		S.cpRegistered = true
 		logEvent('cp-reel-registered', 'head=' .. head .. ' main=' .. main)
@@ -1556,6 +1728,18 @@ local function registerFishReelCallback()
 		logEvent('cp-reel-callback-error', 'ret=' .. fmtV(r))
 		return false
 	end
+	local autoHandler = function(owner, value)
+		local v = value
+		if not readable(v) and S.cpDB then
+			local ok2, rv = pcall(S.cpDB, 'Settings/FishAutoArm')
+			if ok2 then v = rv end
+		end
+		applyAutoArm(v, 'cp-callback')
+	end
+	local okA, rA = pcall(S.cpDB[reg], S.cpDB or S.cpDB, 'Settings/FishAutoArm', autoHandler, S)
+	if not okA then
+		logEvent('cp-autoarm-callback-error', 'ret=' .. fmtV(rA))
+	end
 	S.cpCallbacksRegistered = true
 	return true
 end
@@ -1571,8 +1755,17 @@ local function initFishCP(reason)
 		end
 		db.cpReelSeeded = true
 	end
+	if autoArmSeed ~= nil and not db.cpAutoSeeded then
+		local raw2 = rawget(_G, 'ConsolePortSettings')
+		if type(raw2) ~= 'table' or raw2.FishAutoArm == nil then
+			writeCPAutoArm(autoArmSeed)
+		end
+		db.cpAutoSeeded = true
+	end
 	local ok, val = pcall(S.cpDB, 'Settings/FishReelVolume')
 	if ok then applyReelVolume(val, 'cp-sync') end
+	local okA, valA = pcall(S.cpDB, 'Settings/FishAutoArm')
+	if okA then applyAutoArm(valA, 'cp-sync') end
 	logEvent('cp-reel-synced', 'reason=' .. tostring(reason))
 	return true
 end
@@ -1599,9 +1792,12 @@ local function applySettingValue(field, value, source)
 		endSession(source == 'slash' and 'slash-off' or 'setting-off')
 	elseif field == 'sound' then
 		if not value then
+			S.leaseSources = {}
 			restoreSound('setting-sound-off')
 		elseif S.session and S.channeling then
-			applySound('setting-sound-on')
+			acquireLease('session', 'setting-sound-on')
+		elseif S.autoArmed then
+			acquireLease('autoarm', 'setting-sound-on')
 		end
 	elseif field == 'camera' then
 		if not value then
@@ -1763,9 +1959,29 @@ local function handleEvent(event, ...)
 		stopZoomTicker('combat')
 	elseif event == 'PLAYER_REGEN_ENABLED' then
 		logEvent('combat-end', '')
+		if S.pendingArmClear then
+			local clearedArm = setFishArmed(false, 'regen-retry')
+			if clearedArm then
+				local clearF = globalFn('ClearOverrideBindings')
+				local okClear = true
+				if clearF and frames.owner then
+					local okc, rc = pcall(clearF, frames.owner)
+					okClear = okc and rc ~= false
+				end
+				S.pendingArmClear = false
+				logEvent('cast-bind-clear', 'ok=' .. tostring(okClear) .. ' reason=regen-retry')
+			end
+		end
+		if S.castWindowOpen and S.castWindowDeadline ~= nil
+			and nowT() >= S.castWindowDeadline then
+			closeCastWindow('window-timeout')
+		end
 		if S.armedAttrPending then setFishArmed(S.armedPendingValue, 'regen-enabled') end
 		if S.macroAttrPending then updateCastButtonMacro() end
-		if S.soundRestorePending then restoreSound('regen-enabled') end
+		if S.soundRestorePending then
+			if next(S.leaseSources) == nil then restoreSound('regen-enabled')
+			else S.soundRestorePending = false end
+		end
 		if S.cameraRestorePending then restoreCamera('regen-enabled') end
 		if S.zoomPendingTarget ~= nil then
 			setZoomAbsolute(S.zoomPendingTarget, S.zoomPendingPhase)
@@ -1821,6 +2037,10 @@ local function slashStatus()
 		.. ' appliedZoom=' .. tostring(S.appliedZoom)
 		.. ' learnedSpellID=' .. fmtV(S.learnedSpellID)
 		.. ' learnedSpellName=' .. fmtV(S.learnedSpellName)
+		.. ' reelVolume=' .. tostring(settings.reelVolume)
+		.. ' autoArm=' .. tostring(settings.autoArm)
+		.. ' autoArmed=' .. tostring(S.autoArmed == true)
+		.. ' spots=' .. tostring(type(db.spots) == 'table' and #db.spots or 0)
 		.. ' fishingIDs=' .. table.concat(learnedParts, ','))
 	local first = math.max(1, #db.log - 9)
 	for i = first, #db.log do
@@ -1861,6 +2081,11 @@ local function slash(msg)
 	elseif a == 'recast' and (b == 'on' or b == 'off') then
 		logEvent('slash-recast-' .. b, '')
 		applySettingValue('recast', b == 'on', 'slash')
+	elseif a == 'autoarm' and (b == 'on' or b == 'off') then
+		applyAutoArm(b == 'on', 'slash')
+		logEvent('slash-autoarm-' .. b, '')
+		local pf = globalFn('print')
+		if pf then pcall(pf, 'autoArm=' .. tostring(settings.autoArm)) end
 	elseif a == 'reelvol' then
 		local n = tonumber(b)
 		if b ~= '' and n then
@@ -1894,7 +2119,7 @@ local function slash(msg)
 		local pf = globalFn('print')
 		if pf then
 			pcall(pf, 'Usage: /cpfish | /cpfish on|off | /cpfish sound on|off'
-				.. ' | /cpfish camera on|off | /cpfish recast on|off | /cpfish zoom <1-8> | /cpfish reelvol <0-3>')
+				.. ' | /cpfish camera on|off | /cpfish recast on|off | /cpfish zoom <1-8> | /cpfish reelvol <0-3> | /cpfish autoarm on|off')
 		end
 		slashStatus()
 	end
@@ -2006,6 +2231,8 @@ M.GetState = function()
 		cameraApplied = S.cameraApplied, appliedYaw = S.appliedYaw,
 		appliedZoom = S.appliedZoom, castPath = S.castPath,
 		cameraFallback = S.cameraFallback, castWindowOpen = S.castWindowOpen,
+		castWindowDeadline = S.castWindowDeadline, pendingArmClear = S.pendingArmClear,
+		autoArmed = S.autoArmed, autoArm = settings.autoArm,
 		fishArmedAttr = S.fishArmedAttr,
 		learnedIDs = db.learnedIDs,
 	}

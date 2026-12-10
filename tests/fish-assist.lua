@@ -52,7 +52,7 @@ local GLOBALS_TO_CLEAR = {
 	'UnitHasLootInteraction', 'UnitIsInInteractRange', 'UnitIsGameObject',
 	'ConsolePort', 'CPAPI', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	'IsFishingLoot', 'GetNumLootItems', 'GetLootSlotInfo', 'LootSlot', 'CloseLoot',
-	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'C_Sound',
+	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'GetInventoryItemID', 'C_Sound',
 }
 
 local ALLOWED_NEW_GLOBALS = {
@@ -92,7 +92,7 @@ local function loadMod(opts)
 			player = { 0, 0, 0, 1000 },
 			softinteract = { 10, 0, 0, 1000 },
 		},
-		isFishingLoot = opts.isFishingLoot ~= false,
+		isFishingLoot = opts.isFishingLoot ~= false, poleItem = 6256,
 		lootSlots = opts.lootSlots or { { link = 'item:1' }, { link = nil }, { link = 'item:2' } },
 		looted = {}, closeLoot = 0,
 		timers = {}, tickerFn = nil, tickerCancelled = false, tickers = {},
@@ -199,6 +199,9 @@ local function loadMod(opts)
 	G.UnitIsInInteractRange = function() return T.softInRange or false end
 	G.UnitIsGameObject = function() return T.softIsGO ~= false end
 	G.IsFishingLoot = function() return T.isFishingLoot end
+	if not opts.noPoleAPI then
+		G.GetInventoryItemID = function() return T.poleItem end
+	end
 	G.GetNumLootItems = function() return opts.lootCount or #T.lootSlots end
 	G.GetLootSlotInfo = function(i)
 		local s = T.lootSlots[i]
@@ -1303,8 +1306,9 @@ do
 		'R: session-end reason=channel-stop-normal logged')
 	check(logHas(T, 'cast-window-open'), 'R: window-open logged at stop')
 
-	-- Window open from stop, then combat lockdown closes it (Lua deferred
-	-- clear in combat; snippet lockdown covers the physical binding).
+	-- Window open from stop, then combat lockdown SUSPENDS it (0.13.3): the
+	-- snippet lockdown branch owns PAD3 during combat and the deadline keeps
+	-- running; regen before the deadline rebinds and a press is consumed.
 	local T2, M2 = loadMod()
 	local owner2 = T2.frames.ConsolePortFishAssistOwner
 	startFishing(T2, 131476)
@@ -1312,15 +1316,19 @@ do
 	check(owner2.attrs.fisharmed == '1', 'R2: window armed after stop')
 	T2.combat = true
 	T2.fireEvent('PLAYER_REGEN_DISABLED')
-	check(not M2.GetState().castWindowOpen
-		and logHas(T2, 'reason=combat-lockdown'),
-		'R2: combat lockdown closes window (release logged)')
+	check(M2.GetState().castWindowOpen
+		and logHas(T2, 'cast-bind-suspend') and logHas(T2, 'reason=combat-lockdown'),
+		'R2: combat lockdown suspends window (deadline kept, release NOT logged as close)')
 	check(owner2.attrs.fisharmed == '1',
-		'R2: attr clear deferred in combat (still 1 until regen)')
+		'R2: attr untouched during suspension (still 1)')
 	T2.combat = false
 	T2.fireEvent('PLAYER_REGEN_ENABLED')
-	check(owner2.attrs.fisharmed == '0', 'R2: deferred armed clear applied on regen')
-	check(not M2.GetState().session, 'R2: dormant after regen')
+	check(owner2.attrs.fisharmed == '1' and bindingTo(T2, 'ConsolePortFishAssistCast'),
+		'R2: regen before deadline rebinds cast button')
+	pressCast(T2, 131476)
+	check(T2.macroExecOk == true and M2.GetState().channeling,
+		'R2: press after regen consumed (channeling)')
+	check(not M2.GetState().session == false, 'R2: session live after consumed press')
 
 	-- Channel starts in combat: detected normally, fisharmed untouched.
 	local T3, M3 = loadMod()
@@ -1672,6 +1680,10 @@ do
 		'V-a: exactly one Fish CP var registered (FishReelVolume only; panel cleanup stands)')
 	check(T.cpVars.FishReelVolume.head == '스마트' and T.cpVars.FishReelVolume.main == 'Interface',
 		'V-a: FishReelVolume registers inside the Smart (스마트) group, no FishAssist group')
+	check(T.cpVars.FishAutoArm ~= nil and T.cpVars.FishAutoArm.head == '스마트'
+		and T.cpVars.FishAutoArm.main == 'Interface'
+		and T.cpVars.FishAutoArm[1].ctor == 'Bool' and T.cpVars.FishAutoArm[1].val == false,
+		'V-a: FishAutoArm Bool(false) also inside Smart group (default OFF)')
 	check(M.GetDB().zoomSteps == 7 and M.GetDB().sound == false,
 		'V-a: cache seeded from legacy SV keys actually present')
 	check(seed.zoomSteps == 7 and seed.sound == false,
@@ -1811,6 +1823,197 @@ do
 	tickZoom(T0, 10)
 	check(T0.zoomValue == 0 and #T0.zoomOut == 0 and #T0.zoomIn == 0,
 		'X-g: baseline 0 -> target 0, expiry restore makes no zoom calls')
+end
+
+-- Y: window expiry deadline state machine (0.13.3 Part A) + auto-arm (Part B)
+do
+	local function stopNormal(T)
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	end
+	local function lockBobber(T, guid)
+		T.softGUID = guid
+		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', guid)
+	end
+	-- (a) expiry passes DURING combat; regen retries the deferred clear first,
+	--     no resurrection bind afterwards.
+	local TA, MA = loadMod({ cp = true })
+	startFishing(TA, 131476)
+	lockBobber(TA, goGUID(35591, 'wa'))
+	stopNormal(TA)
+	local deadlineA = MA.GetState().castWindowDeadline
+	check(deadlineA ~= nil and TA.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '1',
+		'Y-a: window open with stored deadline after stop')
+	TA.now = deadlineA - 7 -- t+3ish into the window
+	TA.combat = true
+	TA.fireEvent('PLAYER_REGEN_DISABLED') -- suspend
+	TA.now = deadlineA + 5
+	TA.runTimers() -- expiry tick fires in combat -> close attempts clear -> pending
+	check(not MA.GetState().castWindowOpen and MA.GetState().pendingArmClear == true,
+		'Y-a: in-combat expiry closed window + pendingArmClear set')
+	TA.combat = false
+	local clearsA = TA.clearBindings
+	TA.fireEvent('PLAYER_REGEN_ENABLED')
+	check(TA.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0',
+		'Y-a: regen retry cleared fisharmed attr')
+	-- bindingTo() is history-based; assert live routing + a fresh clear instead.
+	check(not MA.GetState().pendingArmClear
+		and MA.GetState().routing == 'default' and TA.clearBindings > clearsA,
+		'Y-a: no resurrection bind after regen (routing default, cleared, pending cleared)')
+	check(logHas(TA, 'reason=regen-retry'), 'Y-a: regen-retry clear logged')
+	-- (a2) regen AFTER deadline without timers having run: deadline gate closes.
+	local TA2, MA2 = loadMod({ cp = true })
+	startFishing(TA2, 131476)
+	lockBobber(TA2, goGUID(35591, 'wa2'))
+	stopNormal(TA2)
+	local deadlineA2 = MA2.GetState().castWindowDeadline
+	TA2.combat = true
+	TA2.fireEvent('PLAYER_REGEN_DISABLED')
+	TA2.now = deadlineA2 + 5
+	TA2.combat = false
+	local clearsA2 = TA2.clearBindings
+	TA2.fireEvent('PLAYER_REGEN_ENABLED') -- no runTimers: gate must close it
+	check(TA2.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0'
+		and not MA2.GetState().castWindowOpen
+		and MA2.GetState().routing == 'default' and TA2.clearBindings > clearsA2,
+		'Y-a2: regen past deadline closes window instead of rebinding')
+	-- (c) duplicate LOOT_CLOSED at t+8 does not move the t+10 deadline.
+	local TC, MC = loadMod({ cp = true })
+	startFishing(TC, 131476)
+	lockBobber(TC, goGUID(35591, 'wc'))
+	stopNormal(TC)
+	local deadlineC = MC.GetState().castWindowDeadline
+	TC.now = deadlineC - 2
+	TC.fireEvent('LOOT_CLOSED')
+	check(MC.GetState().castWindowDeadline == deadlineC,
+		'Y-c: duplicate loot-closed at t+8 keeps original deadline')
+	TC.now = deadlineC + 1
+	TC.runTimers()
+	check(not MC.GetState().castWindowOpen and logHas(TC, 'reason=window-timeout'),
+		'Y-c: expires at original deadline (not extended)')
+	-- (d) press at deadline-1 is consumed.
+	local TD, MD = loadMod({ cp = true })
+	startFishing(TD, 131476)
+	lockBobber(TD, goGUID(35591, 'wd'))
+	stopNormal(TD)
+	TD.now = MD.GetState().castWindowDeadline - 1
+	pressCast(TD, 131476)
+	check(TD.macroExecOk == true and MD.GetState().channeling,
+		'Y-d: press at deadline-1 consumed (channeling)')
+	-- (e) is covered by (a): pendingArmClear retry success path asserted there.
+
+	-- Auto-arm: spot record/dedupe/cap (recorded on every successful lock).
+	local TS, MS = loadMod({ cp = true })
+	TS.positions.player = { 100, 200, 0, 1000 }
+	startFishing(TS, 131476)
+	lockBobber(TS, goGUID(35591, 'sp1'))
+	local spots = MS.GetDB().spots
+	check(#spots == 1 and spots[1].x == 100 and spots[1].y == 200 and spots[1].mapID == 1000,
+		'Y-B: spot recorded at bobber lock (player pos, same-map)')
+	stopNormal(TS)
+	startFishing(TS, 131476)
+	lockBobber(TS, goGUID(35591, 'sp2'))
+	check(#MS.GetDB().spots == 1, 'Y-B: same-position lock deduped')
+	TS.positions.player = { 103, 204, 0, 1000 }
+	stopNormal(TS)
+	startFishing(TS, 131476)
+	lockBobber(TS, goGUID(35591, 'sp3'))
+	check(#MS.GetDB().spots == 1, 'Y-B: within-5yd lock deduped (distSq 25)')
+	TS.positions.player = { 130, 200, 0, 1000 }
+	stopNormal(TS)
+	startFishing(TS, 131476)
+	lockBobber(TS, goGUID(35591, 'sp4'))
+	check(#MS.GetDB().spots == 2, 'Y-B: far lock records a second spot')
+	for i = 5, 27 do
+		stopNormal(TS)
+		TS.positions.player = { 100 + i * 10, 200, 0, 1000 }
+		startFishing(TS, 131476)
+		lockBobber(TS, goGUID(35591, 'sp' .. i))
+	end
+	local capped = MS.GetDB().spots
+	check(#capped == 24 and capped[1].x == 130,
+		'Y-B: spots capped at 24 FIFO (oldest evicted)')
+
+	-- Auto-arm lifecycle on a fresh module with one recorded spot.
+	local TB, MB = loadMod({ cp = true })
+	TB.positions.player = { 500, 500, 0, 1000 }
+	startFishing(TB, 131476)
+	lockBobber(TB, goGUID(35591, 'ab1'))
+	stopNormal(TB)
+	check(MB.GetState().autoArmed == false, 'Y-B: not armed before enabling')
+	TB.fireSlash('autoarm on')
+	check(MB.GetDB().autoArm == true and TB.cpStore.FishAutoArm == true,
+		'Y-B: slash autoarm on persists SV + registry write-through')
+	TB.tick()
+	check(MB.GetState().autoArmed == true and logHas(TB, 'autoarm-on'),
+		'Y-B: arms within 15yd at spot with pole (OOC)')
+	check(TB.cvars.Sound_SFXVolume == '1', 'Y-B: autoarm applies sound lease (pre-arm)')
+	-- hysteresis: 18yd keeps, 21yd disarms + restores once
+	TB.positions.player = { 518, 500, 0, 1000 }
+	TB.tick()
+	check(MB.GetState().autoArmed == true, 'Y-B: hysteresis holds arm at 18yd')
+	TB.positions.player = { 521, 500, 0, 1000 }
+	TB.tick()
+	check(MB.GetState().autoArmed == false and logHas(TB, 'autoarm-off')
+		and logHas(TB, 'reason=left-spot'), 'Y-B: disarms past 20yd (left-spot)')
+	check(TB.cvars.Sound_SFXVolume == '0.4', 'Y-B: lease restored once after disarm')
+	-- pole gone disarms; combat disarms; toggle off disarms + cancels ticker
+	TB.positions.player = { 500, 500, 0, 1000 }
+	TB.tick()
+	check(MB.GetState().autoArmed == true, 'Y-B: re-arms back at spot')
+	TB.poleItem = nil
+	TB.tick()
+	check(MB.GetState().autoArmed == false and logHas(TB, 'reason=pole-gone'),
+		'Y-B: pole gone disarms')
+	TB.poleItem = 6256
+	TB.tick()
+	check(MB.GetState().autoArmed == true, 'Y-B: re-arms when pole back')
+	TB.combat = true
+	TB.tick()
+	check(MB.GetState().autoArmed == false and logHas(TB, 'reason=combat'),
+		'Y-B: combat disarms (no arm while fighting)')
+	TB.combat = false
+	TB.tick()
+	check(MB.GetState().autoArmed == true, 'Y-B: re-arms after combat ends at spot')
+	TB.fireSlash('autoarm off')
+	check(MB.GetState().autoArmed == false and MB.GetDB().autoArm == false
+		and TB.cpStore.FishAutoArm == false,
+		'Y-B: toggle off disarms + persists SV/registry')
+	check(TB.cvars.Sound_SFXVolume == '0.4', 'Y-B: toggle off restores lease (sole source)')
+	TB.tick()
+	check(MB.GetState().autoArmed == false, 'Y-B: ticker cancelled after toggle off (no re-arm)')
+
+	-- Lease transfer: autoarm -> session -> stop at spot keeps lease (no restore).
+	local TT, MT = loadMod({ cp = true })
+	TT.positions.player = { 700, 700, 0, 1000 }
+	startFishing(TT, 131476)
+	lockBobber(TT, goGUID(35591, 'tr1'))
+	stopNormal(TT)
+	TT.now = TT.now + 11
+	TT.runTimers() -- window expiry: session lease restored, dormant
+	check(TT.cvars.Sound_SFXVolume == '0.4', 'Y-B: lease restored after first cast expiry')
+	TT.fireSlash('autoarm on')
+	TT.tick()
+	check(MT.GetState().autoArmed == true and TT.cvars.Sound_SFXVolume == '1',
+		'Y-B: autoarm pre-arms lease at spot')
+	local function countEvent(Mx, ev)
+		local n = 0
+		for _, e in ipairs(Mx.GetLog()) do if e.event == ev then n = n + 1 end end
+		return n
+	end
+	local appliesBefore = countEvent(MT, 'sound-apply')
+	startFishing(TT, 131476) -- session adopts existing lease (no double backup)
+	lockBobber(TT, goGUID(35591, 'tr2'))
+	check(countEvent(MT, 'sound-apply') == appliesBefore,
+		'Y-B: channel-start adopts lease without a second backup')
+	stopNormal(TT)
+	check(TT.cvars.Sound_SFXVolume == '1',
+		'Y-B: lease STAYS after stop at spot (autoarm source still held)')
+	check(countEvent(MT, 'sound-restore') == 1,
+		'Y-B: exactly one restore so far (the earlier expiry), none at this stop')
+	TT.positions.player = { 760, 700, 0, 1000 }
+	TT.tick()
+	check(TT.cvars.Sound_SFXVolume == '0.4' and countEvent(MT, 'sound-restore') == 2,
+		'Y-B: leaving spot restores lease exactly once')
 end
 
 -- Z: no stray globals in any scenario

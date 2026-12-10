@@ -13,7 +13,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 
 로드 순서: Core → Candidates → Actions → Presentation → Crosshair → FishAssist. 모듈 간 호출은 `ns.<Module>.<fn>`으로 호출 시점에 해석한다(전역 `ConsolePortExtraSmartNS`).
 
-현재 버전: **0.13.1** (구조 개편 후 최적화 패스). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.1, SoftTip 0.6.9, FishAssist 0.2.0.
+현재 버전: **0.13.3** (창 만료 수정 + 낚시 지점 자동 준비). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.3, SoftTip 0.6.9, FishAssist 0.2.0.
 
 **구 애드온 정리(배포 시 부모가 처리):** 독립 폴더 `ConsolePort_SoftTip`, `ConsolePort_FishAssist`는 이 병합본으로 대체되므로 **사용 안 함**으로 둔다(두 벌 동시 로드 금지 — 같은 SV/프레임 이름이 충돌한다). `ConsolePort_BugFix`는 별도 동반 애드온으로 그대로 둔다.
 
@@ -37,7 +37,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 |---|---|---|
 | Enable Smart | `SmartEnabled` (Bool, 기본 켬) | 크로스바 페이로드 정리 + CPEQButton 숨김. `SmartExtra` 정책은 건드리지 않으며 켜면 기존 동작 복원. `/cpsmart on|off` |
 | Enabled | `SoftTipVisible` (Bool, 기본 켬) | 십자선 점유 해제 + 툴팁 보조 끔 |
-| Enable FishAssist | `FishEnabled` (Bool, 기본 켬) | 낚시 세션 비활성 (휴면과 동일) |
+| Enable FishAssist | `FishEnabled` (슬래시 전용, 기본 켬) | 낚시 세션 비활성 (휴면과 동일) — 0.13.2부터 패널 미등록, `/cpfish on|off`로 조정 |
 | Quest Items | `SmartQuestItems` (Bool, 기본 켬) | 자동 퀘스트 아이템 후보 끔 (네이티브 기타행동/주문 경로는 그대로) |
 
 ## Smart 모듈
@@ -63,6 +63,8 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 - 설정: CP 패널 등록 없음(0.13.2) — `enabled/sound/camera/recast/zoomSteps`는 `ConsolePort_FishAssistDB`가 저장소(레거시 키가 있으면 캐시로 시드, 없으면 기본값). 유일한 예외는 릴 볼륨 `FishReelVolume`(스마트 그룹, 패널+`/cpfish reelvol` 동기화, SV에도 저장).
 - **릴 소리 부스트:** CVar 리스는 100%를 넘을 수 없어, 릴 소리(`FISHING_REEL_IN` 3407)를 `C_Sound.PlaySound` volumeOverride로 재생한다(기본 2.0 ≈ 200%, 범위 0~3). 트리거는 `LOOT_READY`(낚시 루트 확인 시), 없으면 `LOOT_CLOSED` 후단 1회. 물결 소리 자체는 이벤트가 없어 탐지하지 않으며, 기존 CVar 리스(기본 음량 보정)는 그대로 둔다.
 - **카메라 세션 생명주기:** 첫 밥버 락에서 기준 거리(baseline)를 기록하고 `baseline - zoomSteps`에 절대 줌인한다. 줌은 낚시 중단(입질)·루트·재캐스트 창·다음 캐스트 락을 거치며 유지되고(재캐스트 락은 같은 타깃 재적용, 재기준선 없음), 복원은 중단(interrupted)·창 만료·토글 끔 때만 기준 거리로 돌아간다. 전투 중에는 틱커만 멈추고 전투 종료 시 같은 타깃으로 재개한다.
+- **재캐스트 창 만료 (0.13.3 수정):** 창에 절대 마감시각이 저장되고, 전투 중 만료되면 속성 해제가 보류됐다가 전투 종료 시 가장 먼저 재시도된다. 마감 후 전투가 끝나면 바인딩은 부활하지 않고 정리된다. 마감 전 전투 종료 시에만 창이 다시 바인딩된다.
+- **낚시 지점 자동 준비 (기본 끔):** 성공한 밥버 락마다 그 지점을 기억한다(SV `spots`, 최대 24개 FIFO, 5야드 내 중복 제거). `FishAutoArm`(스마트 그룹의 `낚시 지점 자동 준비`)이나 `/cpfish autoarm on|off`로 켜면, 낚싯대를 든 채 그 지점 15야드 안에 들었을 때 사운드 리스를 미리 준비하고(카메라 줌은 하지 않음), 20야드를 벗어나거나 전투·낚싯대 없음·토글 끔이면 해제한다. 낚시 세션이 리스를 이어받으면 세션 종료 후에도 지점에 있으면 리스가 유지된다.
 - 합성 키입력·무인 상호작용 없음. 낚시 주문 131476 + 이름 학습.
 
 ## 공통 규칙
