@@ -232,7 +232,13 @@ local function loadMod(opts)
 		G.IsSwimming = function() return T.isSwimming or false end
 	end
 	G.C_Spell = {
-		IsSpellUsable = not opts.noUsableAPI and function() return T.usableSpell end or nil,
+		IsSpellUsable = not opts.noUsableAPI and function(id)
+			local u = T.usableById and T.usableById[id]
+			if u == nil then u = T.usableSpell end
+			local pw = T.usablePowerById and T.usablePowerById[id]
+			if pw == nil then pw = (u == false) end
+			return u, pw
+		end or nil,
 		GetSpellInfo = function(x)
 			if type(x) == 'number' then
 				if SPELL_NAMES[x] then return { name = SPELL_NAMES[x], spellID = x } end
@@ -2043,13 +2049,13 @@ do
 	check(M.GetState().autoArmed == true and logHas(T, 'reason=swimming'),
 		'Y2-a: swimming arms at unknown location')
 	check(T.cvars.Sound_SFXVolume == '1', 'Y2-a: swim arm pre-applies sound lease')
-	check(countEvent(M, 'autoarm-probe') == 1 and logHas(T, 'usable=true'),
-		'Y2-c: usable flip to true logged once (autoarm-probe)')
+	check(countEvent(M, 'autoarm-probe') == 1 and logHas(T, 'id131474=true') and logHas(T, 'id131476=true'),
+		'Y2-c: usable flip to true logged once (autoarm-probe, both IDs)')
 	T.tick()
 	check(countEvent(M, 'autoarm-probe') == 1, 'Y2-c: steady usable value does not re-log')
 	T.usableSpell = false
 	T.tick()
-	check(countEvent(M, 'autoarm-probe') == 2 and logHas(T, 'usable=false'),
+	check(countEvent(M, 'autoarm-probe') == 2 and logHas(T, 'id131474=false'),
 		'Y2-c: usable flip to false logged once more')
 	T.isSwimming = false
 	T.tick()
@@ -2061,8 +2067,8 @@ do
 	T2.usableSpell = true
 	startFishing(T2, 131476)
 	lockBobber(T2, goGUID(35591, 'lk1'))
-	check(logHas(T2, 'usable-at-lock') and logHas(T2, 'usable=true'),
-		'Y2-d: usable-at-lock logged at bobber lock')
+	check(logHas(T2, 'usable-at-lock') and logHas(T2, 'id131476=true/false'),
+		'Y2-d: usable-at-lock logged at bobber lock (both IDs)')
 	-- (e) IsSwimming absent: spot path unaffected, swim source inert.
 	local T3, M3 = loadMod({ cp = true, noSwimAPI = true })
 	T3.positions.player = { 300, 300, 0, 1000 }
@@ -2088,6 +2094,41 @@ do
 	T4.tick()
 	check(M4.GetState().autoArmed == true and logHas(T4, 'reason=in-spot'),
 		'Y2-b: remembered-spot arm still works with swimming=false')
+end
+
+-- Y3: dual-ID usable probe (0.13.5) -- both IDs sampled, power captured,
+-- flip in either usable logs once, steady silent, secret samples as nil.
+do
+	local function countEvent(Mx, ev)
+		local n = 0
+		for _, e in ipairs(Mx.GetLog()) do if e.event == ev then n = n + 1 end end
+		return n
+	end
+	local T, M = loadMod({ cp = true })
+	T.usableById = { [131474] = true, [131476] = false }
+	T.usablePowerById = { [131474] = false, [131476] = true }
+	startFishing(T, 131476)
+	T.softGUID = goGUID(35591, 'dp1')
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+	check(logHas(T, 'usable-at-lock') and logHas(T, 'id131474=true/false')
+		and logHas(T, 'id131476=false/true'),
+		'Y3: lock log shows both IDs usable/power (131474=true/false, 131476=false/true)')
+	T.fireSlash('autoarm on')
+	T.tick()
+	check(countEvent(M, 'autoarm-probe') == 0,
+		'Y3: lock baseline adopted, steady tick does not re-log')
+	T.usableById[131474] = false
+	T.usablePowerById[131474] = true
+	T.tick()
+	check(countEvent(M, 'autoarm-probe') == 1 and logHas(T, 'id131474=false/true'),
+		'Y3: 131474-only flip logs once with its power value')
+	T.tick()
+	check(countEvent(M, 'autoarm-probe') == 1, 'Y3: steady values do not re-log')
+	T.secrets[SECRET] = true
+	T.usableById[131476] = SECRET
+	T.tick()
+	check(countEvent(M, 'autoarm-probe') == 2 and logHas(T, 'id131476=nil/'),
+		'Y3: secret usable value samples as nil and logs the flip')
 end
 
 -- Z: no stray globals in any scenario

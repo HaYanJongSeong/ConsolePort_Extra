@@ -279,7 +279,7 @@ local S = {
 	learnedSpellID = DEFAULT_SPELL_ID, learnedSpellName = nil,
 	soundLease = nil, soundPending = false, soundRestorePending = false,
 	leaseSources = {}, autoArmed = false, autoTicker = nil, autoViaSwim = false,
-	lastProbeUsable = nil,
+	lastProbeUsable = nil, lastProbeUsable2 = nil, lastProbePower = nil, lastProbePower2 = nil,
 	cameraApplied = false, appliedYaw = nil, appliedZoom = 0,
 	camActive = false, camBaseline = nil, camTarget = nil,
 	cameraPending = false, cameraRestorePending = false,
@@ -601,10 +601,12 @@ local function disarmAuto(reason)
 	return true
 end
 
--- Swim/usable probes (0.13.4): IsSwimming is the only in-liquid boolean in
--- the pinned client tree; whether C_Spell.IsSpellUsable(131476) is itself
--- water-gated is undocumented, so changes are logged for live correlation
--- (autoarm-probe on change only; usable-at-lock once per lock).
+-- Swim/usable probes (0.13.4, extended 0.13.5): IsSwimming is the only
+-- in-liquid boolean in the pinned client tree; whether IsSpellUsable is
+-- itself water-gated is undocumented. Both spell IDs are sampled:
+-- 131474 (castable form per FishingBuddy) and 131476 (channel/main per
+-- Angleur), each as (usable, insufficientPower). Decisive live pattern:
+-- usable false inland -> true at waterside, independent of swimming.
 local function sampleSwimming()
 	local f = globalFn('IsSwimming')
 	if type(f) ~= 'function' then return nil end
@@ -613,20 +615,31 @@ local function sampleSwimming()
 	return r
 end
 
-local function sampleUsable()
-	local id = S.learnedSpellID or 131476
+local function probeTri(v)
+	if not readable(v) then return nil end
+	if v == true then return true end
+	if v == false then return false end
+	return nil
+end
+
+local function sampleUsableFor(id)
 	local fn = nil
 	local cs = rawget(_G, 'C_Spell')
 	if type(cs) == 'table' and type(cs.IsSpellUsable) == 'function' then
 		fn = cs.IsSpellUsable
 	end
 	if not fn then fn = globalFn('IsUsableSpell') end
-	if type(fn) ~= 'function' then return nil end
-	local ok, r = pcall(fn, id)
-	if not ok or not readable(r) then return nil end
-	if r == true then return true end
-	if r == false then return false end
-	return nil
+	if type(fn) ~= 'function' then return nil, nil end
+	local ok, usable, insufficient = pcall(fn, id)
+	if not ok then return nil, nil end
+	return probeTri(usable), probeTri(insufficient)
+end
+
+-- Returns usable131474, power131474, usable131476, power131476 (tri-state each).
+local function sampleUsableBoth()
+	local u1, p1 = sampleUsableFor(131474)
+	local u2, p2 = sampleUsableFor(131476)
+	return u1, p1, u2, p2
 end
 
 local function autoTick()
@@ -654,12 +667,13 @@ local function autoTick()
 			end
 		end
 	end
-	local usable = sampleUsable()
-	if usable ~= S.lastProbeUsable then
-		S.lastProbeUsable = usable
-		logEvent('autoarm-probe', 'usable=' .. tostring(usable)
+	local u1, p1, u2, p2 = sampleUsableBoth()
+	if u1 ~= S.lastProbeUsable or u2 ~= S.lastProbeUsable2 then
+		logEvent('autoarm-probe', 'id131474=' .. tostring(u1) .. '/' .. tostring(p1)
+			.. ' id131476=' .. tostring(u2) .. '/' .. tostring(p2)
 			.. ' swimming=' .. tostring(swim) .. ' nearSpot=' .. tostring(within15))
 	end
+	S.lastProbeUsable, S.lastProbePower, S.lastProbeUsable2, S.lastProbePower2 = u1, p1, u2, p2
 	if not S.autoArmed then
 		if not (S.session and S.channeling) and not inCombat()
 			and poleEquipped() and (within15 or swim == true) then
@@ -1101,9 +1115,10 @@ local function considerBobber(source, guidOverride)
 		.. ' source=' .. tostring(source) .. ' ' .. softSample())
 	recordSpot()
 	applyCamera('bobber-lock')
-	local lockUsable = sampleUsable()
-	S.lastProbeUsable = lockUsable
-	logEvent('usable-at-lock', 'usable=' .. tostring(lockUsable))
+	local lu1, lp1, lu2, lp2 = sampleUsableBoth()
+	S.lastProbeUsable, S.lastProbePower, S.lastProbeUsable2, S.lastProbePower2 = lu1, lp1, lu2, lp2
+	logEvent('usable-at-lock', 'id131474=' .. tostring(lu1) .. '/' .. tostring(lp1)
+		.. ' id131476=' .. tostring(lu2) .. '/' .. tostring(lp2))
 	return true
 end
 

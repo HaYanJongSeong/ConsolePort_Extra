@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.5 - 2026-12-10
+
+- Extend the usable probe to both fishing spell IDs: 131474 (castable form) and 131476 (channel/main), each captured as `(usable, insufficientPower)` tri-state. Lock log is now `usable-at-lock id131474=<u>/<p> id131476=<u>/<p>`; the tick log flips only when either ID's usable changes (`autoarm-probe id131474=<u>/<p> id131476=<u>/<p> swimming=.. nearSpot=..`, power included on flip lines). Probe only — auto-arm triggers unchanged. Decisive live pattern: usable false inland → true at waterside independent of swimming.
+
 ## 0.13.4 - 2026-12-10
 
 - Auto-arm gains a swimming signal: with FishAutoArm on, the sound lease also pre-arms while `IsSwimming("player")` is true (no remembered spot needed) and disarms with `reason=left-water` when leaving the water away from any spot. Remembered-spot arming/hysteresis unchanged.
