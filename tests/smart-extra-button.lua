@@ -208,6 +208,10 @@ local function loadMod(opts)
 				return { ctor = 'Select', val = v, options = o,
 					Get = function(self) return self.val end }
 			end,
+			Map = function(v, opts)
+				return { ctor = 'Map', val = v, options = opts,
+					Get = function(self) return self.val end }
+			end,
 		}
 		local cpHead, cpMain, cpSort = '', '', 0
 		local function DefineMock(v1, v2, startIndex)
@@ -1291,9 +1295,11 @@ do
 		:gsub('CPAPI%.LinkEnv', 'CP_LINK'):gsub('CPAPI%.Define', 'CP_DEF')
 	local nGetData = 0
 	for _ in SOURCE:gmatch('GetData%s*%(') do nGetData = nGetData + 1 end
-	-- 0.13.0: two GetData fallbacks (Core cpInit + merged SoftTip cpInit).
-	check(scrubbed:find('CPAPI%.') == nil and nGetData == 2,
-		'N: source CPAPI limited to LinkEnv + ID constant; GetData twice (per-module fallbacks)')
+	-- 0.13.2: panel cleanup removed the SoftTip/Fish CP fallbacks from these
+	-- Smart-module sources; only Core's cpInit fallback remains (FishAssist.lua
+	-- is not part of SOURCE and keeps its own reel fallback).
+	check(scrubbed:find('CPAPI%.') == nil and nGetData == 1,
+		'N: source CPAPI limited to LinkEnv + ID constant; GetData once (Core fallback)')
 	check(SOURCE:find('SpellIsTargeting%s*%(') == nil,
 		'N: source never calls SpellIsTargeting')
 	check(SOURCE:find('SetOverrideBinding%s*%(') == nil,
@@ -3345,7 +3351,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.13.1', 'AC: version is 0.13.1')
+	check(M.Version == '0.13.2', 'AC: version is 0.13.2')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4286,7 +4292,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.13.1', 'Y: code version is 0.13.1')
+	check(M.Version == '0.13.2', 'Y: code version is 0.13.2')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4316,8 +4322,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.13.1',
-		'AI1: file scope completed despite a rejected event (version 0.13.1)')
+	check(M ~= nil and M.Version == '0.13.2',
+		'AI1: file scope completed despite a rejected event (version 0.13.2)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4343,7 +4349,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.13.1',
+	check(M2 ~= nil and M2.Version == '0.13.2',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4915,6 +4921,7 @@ end
 do
 	local function optHas(e, v)
 		if not e or not e[1].options then return false end
+		if e[1].options[v] ~= nil then return true end
 		for _, o in ipairs(e[1].options) do if o == v then return true end end
 		return false
 	end
@@ -4927,26 +4934,28 @@ do
 	for _ in pairs(T.cpVars or {}) do nvars = nvars + 1 end
 	check(nvars == 10, 'AT-a: exactly 10 registered Smart vars')
 	local function expectSelect(key, def, opts)
+		-- 0.13.2: selects are Data.Map (Korean option labels, same values).
 		local e = entry(T, key)
-		local ok = e ~= nil and e[1].ctor == 'Select' and e[1].val == def
-			and type(e.name) == 'string' and e.head == 'Smart'
+		local ok = e ~= nil and e[1].ctor == 'Map' and e[1].val == def
+		 and type(e.name) == 'string' and e.head == '스마트'
 			and e.main == 'Interface' and type(e.sort) == 'number'
+			and type(e[1].options[def]) == 'string' and e[1].options[def] ~= ''
 		for _, o in ipairs(opts) do ok = ok and optHas(e, o) end
-		check(ok, 'AT-a: ' .. key .. ' Select(' .. def .. ') head=Smart main=Interface')
+		check(ok, 'AT-a: ' .. key .. ' Map(' .. def .. ', Korean labels) head=스마트 main=Interface')
 	end
 	do
 		local ee = entry(T, 'SmartEnabled')
 		local ec = entry(T, 'SmartCastMode')
 		check(ee ~= nil and ee[1].ctor == 'Bool' and ee[1].val == true
-			and ee.head == 'Smart' and ee.main == 'Interface'
+			and ee.head == '스마트' and ee.main == 'Interface'
 			and ec ~= nil and type(ee.sort) == 'number' and ee.sort < ec.sort,
 			'AT-a: SmartEnabled Bool(true) sorts before SmartCastMode')
 	end
 	do
 		local eq = entry(T, 'SmartQuestItems')
 		check(eq ~= nil and eq[1].ctor == 'Bool' and eq[1].val == true
-			and type(eq.name) == 'string' and eq.head == 'Smart' and eq.main == 'Interface',
-			'AT-a: SmartQuestItems Bool(true) with Smart head group')
+			and type(eq.name) == 'string' and eq.head == '스마트' and eq.main == 'Interface',
+			'AT-a: SmartQuestItems Bool(true) with 스마트 head group')
 	end
 	expectSelect('SmartCastMode', 'soft', { 'soft', 'aim' })
 	expectSelect('SmartAnchor', 'cursor', { 'cursor', 'target' })
@@ -4956,12 +4965,12 @@ do
 	for _, k in ipairs({ 'SmartXhair', 'SmartIcon' }) do
 		local e = entry(T, k)
 		check(e ~= nil and e[1].ctor == 'Bool' and e[1].val == true
-			and e.head == 'Smart' and e.main == 'Interface',
+			and e.head == '스마트' and e.main == 'Interface',
 			'AT-a: ' .. k .. ' Bool(true) head=Smart')
 	end
 	local se = entry(T, 'SmartSpell')
 	check(se ~= nil and se[1].ctor == 'String' and se[1].val == ''
-		and se.head == 'Smart' and se.hide ~= true,
+		and se.head == '스마트' and se.hide ~= true,
 		'AT-a: SmartSpell String(\'\') visible (core Field + EditBox widget, no Keyboard dep)')
 	check(entry(T, 'SmartBindMode') == nil and entry(T, 'SmartBind') == nil
 		and entry(T, 'SmartCandidates') == nil and entry(T, 'SmartAnchorMigrated') == nil,
@@ -5125,7 +5134,7 @@ do
 		'AT-h: slash still works from CPEQDB without CP')
 	local T9, M9 = loadMod({ cp = true, cpNoAPI = true })
 	check(T9.cpVars ~= nil and M9.IsCPRegistered()
-		and T9.cpVars.SmartCastMode.head == 'Smart',
+		and T9.cpVars.SmartCastMode.head == '스마트',
 		'AT-h: registration via GetData + local Define fallback (no LinkEnv)')
 
 	-- (i) SmartEnabled master toggle (0.12.1): callback clears presentation

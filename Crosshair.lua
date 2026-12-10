@@ -316,14 +316,8 @@ _G.CPSoftTipDB = db
 -- SavedVariables instead of the empty file-scope table.
 local adopted = false
 local adoptedFromDisk = false
--- ConsolePort native-settings state (0.6.9): legacySettings holds only keys
--- actually present in the legacy SV (captured in InitDB before defaults),
--- cpDB/cpData/cpDefine resolve via CPAPI.LinkEnv with a GetData fallback.
-local legacySettings = {}
-local legacyPresent = {}
-local legacyCaptured, legacyBuilt = false, false
-local cpReady, cpRegistered, cpCallbacksRegistered = false, false, false
-local cpDB, cpData, cpDefine
+-- Settings live in CPSoftTipDB only (0.13.2: no CP registry vars for SoftTip;
+-- slash + defaults are the only writers, db is the SV table itself).
 local activeAttempt, consumedAttempt
 local globalTipWatched, globalOwnerWatched = false, false
 local lastState
@@ -701,23 +695,9 @@ local function MigrateDB()
   _G.AzerPadSoftTipDB = nil
 end
 
--- ConsolePort native settings (0.6.9, ConsolePort_FishAssist pilot idioms).
--- AddVariables + Define/Data datapoints (ConsolePort/API.lua,
--- ConsolePort_Cursor/Database.lua), CPAPI.LinkEnv
--- (ConsolePort/Utils/Utils.lua), the db callable accessor
--- db('Settings/<var>') backed by the ConsolePortSettings SavedVariables
--- table, and db:RegisterSafeCallback('Settings/<var>', fn, owner) handlers
--- receiving (owner, value). Guarded: with no ConsolePort/AddVariables the
--- addon behaves exactly as before from its own CPSoftTipDB.
-local CP_VARS = {
-  { field = "visible", key = "SoftTipVisible" },
-  { field = "x", key = "SoftTipX" },
-  { field = "y", key = "SoftTipY" },
-  { field = "yUser", key = "SoftTipYUser" },
-}
-local CP_KEY = {}
-for _, v in ipairs(CP_VARS) do CP_KEY[v.field] = v.key end
-
+-- SoftTip settings (0.13.2): own-db only (CPSoftTipDB). The CP registry
+-- registration/callbacks/seed-sync were removed; applySettingValue below
+-- is the single apply path for slash writes into the SV-backed db table.
 local function normalizeCPValue(field, value)
   if value == nil or Secret(value) then return nil end
   if field == "visible" or field == "yUser" then
@@ -731,108 +711,6 @@ end
 
 -- Presence snapshot for one-time seeding: only keys actually present in the
 -- legacy SV seed the registry, never defaults filled in by InitDB.
-local function captureLegacyPresence()
-  if legacyCaptured then return end
-  legacyCaptured = true
-  for _, v in ipairs(CP_VARS) do legacyPresent[v.field] = db[v.field] ~= nil end
-end
-
-local function buildLegacySettings()
-  if legacyBuilt then return end
-  legacyBuilt = true
-  for _, v in ipairs(CP_VARS) do
-    if legacyPresent[v.field] then legacySettings[v.field] = db[v.field] end
-  end
-  -- y present but yUser absent: InitDB inferred yUser from y, and that
-  -- inferred value is the effective legacy setting, so it seeds along with y.
-  if legacyPresent.y and not legacyPresent.yUser then
-    legacySettings.yUser = db.yUser
-  end
-end
-
--- Resolve the CP db object + datapoint constructors (LinkEnv idiom first,
--- GetData fallback for CP versions without CPAPI.LinkEnv).
-local function cpInit()
-  if cpReady then return true end
-  local cp = rawget(_G, "ConsolePort")
-  if type(cp) ~= "table" or type(cp.AddVariables) ~= "function" then return false end
-  local dbobj, Data, Define
-  local cpapi = rawget(_G, "CPAPI")
-  if type(cpapi) == "table" and type(cpapi.LinkEnv) == "function" then
-    local ok, def, dat, _env, d = pcall(cpapi.LinkEnv, ADDON_NAME_ARG, ADDON_ENV_ARG or {})
-    if ok and type(dat) == "table" then
-      Define, Data, dbobj = def, dat, d
-    end
-  end
-  if type(dbobj) ~= "table" and type(cp.GetData) == "function" then
-    local ok, d = pcall(function() return cp:GetData() end)
-    if ok then dbobj = d end
-  end
-  if type(dbobj) ~= "table" then return false end
-  if type(Data) ~= "table" and type(dbobj.Data) == "table" then Data = dbobj.Data end
-  if type(Data) ~= "table" then return false end
-  cpDB, cpData, cpDefine = dbobj, Data, Define
-  cpReady = true
-  return true
-end
-
--- Local Define fallback mirroring CPAPI.Define semantics (head/main/sort
--- stamping) for CP builds where LinkEnv is unavailable.
-local cpHead, cpMain, cpSort = "", "", 0
-local function cpLocalDefine(v1, v2, startIndex)
-  if type(v1) == "string" then
-    cpHead, cpMain, cpSort = v1, v2, startIndex or 0
-    return nil
-  end
-  cpSort = cpSort + 1
-  v1.sort = cpSort
-  v1.head = cpHead
-  v1.main = cpMain
-  return v1
-end
-
-local function registerCPVariables()
-  if cpRegistered or not cpReady then return false end
-  local cp = rawget(_G, "ConsolePort")
-  if not cp or not cpData then return false end
-  local define = cpDefine or cpLocalDefine
-  local mainLabel = rawget(_G, "INTERFACE_LABEL")
-  if type(mainLabel) ~= "string" then mainLabel = "Interface" end
-  define("SoftTip", mainLabel, 2)
-  local vars = {
-    SoftTipVisible = define({ cpData.Bool(true);
-      name = "Enabled";
-      desc = "Master on/off for the SoftTip supplement: the shared crosshair and its soft-target tooltip.";
-    });
-    SoftTipX = define({ cpData.Number(0, 1, true);
-      name = "Crosshair X Offset";
-      desc = "Horizontal pixel offset from the cursor point.";
-    });
-    SoftTipY = define({ cpData.Number(100, 1, true);
-      name = "Crosshair Y Offset";
-      desc = "Vertical pixel offset. Added to the cursor anchor only while Explicit Y Offset is on.";
-    });
-    SoftTipYUser = define({ cpData.Bool(false);
-      name = "Explicit Y Offset";
-      desc = "Add the Y offset above to the cursor anchor height instead of following the cursor height exactly.";
-      advd = true;
-    });
-  }
-  local ok = pcall(cp.AddVariables, cp, vars)
-  if ok then
-    cpRegistered = true
-    return true
-  end
-  return false
-end
-
--- Single apply path for a setting change (slash, CP callback): updates the
--- db cache and runs side effects through the existing acquire/release and
--- Layout paths. The visible branch always re-asserts the self-owner
--- invariant (idempotent set) so an external release cannot strand the
--- toggle; other fields dedupe equal values, which also absorbs the
--- callback echo of a slash write-through. Display-only: no combat
--- deferral, like the existing slash/Layout paths.
 local function applySettingValue(field, value, source)
   local v = normalizeCPValue(field, value)
   if v == nil then return false end
@@ -852,101 +730,16 @@ local function applySettingValue(field, value, source)
   return true
 end
 
-local function writeCPSetting(field, value)
-  if not cpReady or not cpDB then return false end
-  local key = CP_KEY[field]
-  if not key then return false end
-  local ok = pcall(cpDB, "Settings/" .. key, value)
-  return ok
-end
-
-local function cpHandlerFor(field)
-  return function(owner, value)
-    local v = value
-    if (v == nil or Secret(v)) and cpDB then
-      local ok, rv = pcall(cpDB, "Settings/" .. CP_KEY[field])
-      if ok then v = rv end
-    end
-    if not applySettingValue(field, v, "cp-callback") then return end
-    -- A panel y change is an explicit offset, like slash "<x> <y>": pair it
-    -- with yUser=true and persist that derived setting to the registry.
-    if field == "y" and db.yUser ~= true then
-      if applySettingValue("yUser", true, "cp-callback") then
-        writeCPSetting("yUser", true)
-      end
-    end
-  end
-end
-
-local function registerCPCallbacks()
-  if cpCallbacksRegistered or not cpReady then return false end
-  local reg = nil
-  if type(cpDB.RegisterSafeCallback) == "function" then
-    reg = "RegisterSafeCallback"
-  elseif type(cpDB.RegisterCallback) == "function" then
-    reg = "RegisterCallback"
-  end
-  if not reg then return false end
-  for _, v in ipairs(CP_VARS) do
-    pcall(cpDB[reg], cpDB, "Settings/" .. v.key, cpHandlerFor(v.field), ns)
-  end
-  cpCallbacksRegistered = true
-  return true
-end
-
--- One-time integration: register vars + callbacks, seed legacy CPSoftTipDB
--- values into the registry where CP has no saved value yet (saved presence
--- = raw ConsolePortSettings lookup, the Proxy backing store), then sync
--- the cache FROM the registry (CP is the source of truth when present).
--- Never reseeds. Without CP this is a no-op and db keeps its old behavior.
-local function initCPIntegration(reason)
-  if not cpInit() then return false end
-  registerCPVariables()
-  registerCPCallbacks()
-  if not db.cpSettingsSeeded then
-    local raw = rawget(_G, "ConsolePortSettings")
-    for _, v in ipairs(CP_VARS) do
-      local legacy = legacySettings[v.field]
-      if legacy ~= nil then
-        local saved = (type(raw) == "table") and raw[v.key] or nil
-        if saved == nil then
-          local val = normalizeCPValue(v.field, legacy)
-          if val ~= nil then writeCPSetting(v.field, val) end
-        end
-      end
-    end
-    db.cpSettingsSeeded = true
-  end
-  for _, v in ipairs(CP_VARS) do
-    local ok, val = pcall(cpDB, "Settings/" .. v.key)
-    if ok then
-      local n = normalizeCPValue(v.field, val)
-      if n ~= nil then db[v.field] = n end
-    end
-  end
-  -- Legacy inference survives a registry that never saved SoftTipYUser: a
-  -- synced non-default y with no saved yUser still counts as explicit.
-  local raw = rawget(_G, "ConsolePortSettings")
-  if (type(raw) ~= "table" or raw.SoftTipYUser == nil)
-      and db.yUser == false and type(db.y) == "number" and db.y ~= 100 then
-    db.yUser = true
-  end
-  return true
-end
-
 -- Idempotent: adoption and the defaults only fill nil keys, and the owner set
 -- makes the acquire/release pair repeat safe, so a second call changes nothing.
 local function InitDB()
   adoptSaved()
   MigrateDB()
-  captureLegacyPresence()
   for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
   -- Old installs saved y=90 before the Combat Mode offset became the default.
   if db.y == 90 then db.y = 100 end
   -- An old non-default y was a deliberate user choice; default 100/90 is not.
   if type(db.yUser) ~= "boolean" then db.yUser = (db.y ~= 100) end
-  buildLegacySettings()
-  initCPIntegration("initdb")
   adopted = true
   -- The addon itself is the primary crosshair owner while the toggle is on.
   if db.visible then AcquireCrosshair(SELF_KEY) else ReleaseCrosshair(SELF_KEY) end
@@ -992,7 +785,6 @@ local function handleEvent(_, event, arg1)
     end
   elseif event == "PLAYER_LOGIN" then
     if adopted then
-      initCPIntegration("player-login")
       Layout()
     end
     InstallGlobalTooltipWatch()
@@ -1132,22 +924,16 @@ local function SlashHandler(msg)
     return
   end
   if not adopted then InitDB() end
-  -- Slash writes go through the same apply path as CP callbacks, then write
-  -- through to the registry when CP is present so the panel reflects slash.
-  -- Apply-all-then-write-all keeps the y/yUser pairing echo-free.
+  -- Slash writes go through applySettingValue into the SV-backed db (0.13.2:
+  -- no CP registry for SoftTip any more; CPSoftTipDB is the only store).
   if cmd == "center" or cmd == "default" then
     applySettingValue("x", 0, "slash")
     applySettingValue("y", 100, "slash")
     applySettingValue("yUser", false, "slash")
-    writeCPSetting("x", 0)
-    writeCPSetting("y", 100)
-    writeCPSetting("yUser", false)
   elseif cmd == "on" then
     applySettingValue("visible", true, "slash")
-    writeCPSetting("visible", true)
   elseif cmd == "off" then
     applySettingValue("visible", false, "slash")
-    writeCPSetting("visible", false)
   elseif cmd == "cvars off" or cmd == "cvars on" then
     PrintCVarStatus()
     print("CPSoftTip cvars: diagnostics only; no settings were changed.")
@@ -1160,9 +946,6 @@ local function SlashHandler(msg)
       applySettingValue("x", nx, "slash")
       applySettingValue("y", ny, "slash")
       applySettingValue("yUser", true, "slash")
-      writeCPSetting("x", nx)
-      writeCPSetting("y", ny)
-      writeCPSetting("yUser", true)
     end
   end
   Layout()

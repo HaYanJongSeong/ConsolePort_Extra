@@ -24,10 +24,12 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 | 모듈 | CP 네이티브 그룹 | SavedVariables | 비고 |
 |---|---|---|---|
 | Smart | Smart (`SmartCastMode` 등) | `CPEQDB` (캐릭터별) | 레거시 값 1회 시드 후 레지스트리가 원본, CPEQDB는 캐시 |
-| SoftTip | SoftTip (`SoftTipVisible` 등) | `CPSoftTipDB` | CP 없으면 CPSoftTipDB가 저장소 |
-| FishAssist | FishAssist (`FishEnabled` 등) | `ConsolePort_FishAssistDB` | 설정 키는 캐시로 이동, SV에는 로그/학습 ID만 |
+| SoftTip | 없음 (0.13.2부터 패널 미등록) | `CPSoftTipDB` | visible/x/y/yUser 모두 CPSoftTipDB가 저장소 — 슬래시(`/cpsofttip on|off`, `<x> <y>`)로 조정 |
+| FishAssist | `FishReelVolume`만 스마트 그룹에 등록 | `ConsolePort_FishAssistDB` | 나머지 설정은 SV가 저장소(레거시 키 시드), 릴 볼륨만 패널+슬래시 동기화 |
 
 슬래시 명령은 각 모듈의 기존 적용 경로를 거쳐 레지스트리에도 쓴다. 세 모듈 모두 CP가 없으면 자기 폴백으로 동작한다(단, 이 애드온의 toc는 `RequiredDeps: ConsolePort`라 CP 없이는 로드되지 않는다).
+
+**패널 정리 (0.13.2):** ConsolePort 설정 화면에는 **스마트(Smart) 그룹과 버그픽스(BugFix) 그룹만** 남는다. SoftTip과 FishAssist의 기존 CP 변수 등록은 제거됐고 두 모듈은 자기 SV 설정으로 동작한다. FishAssist의 릴 볼륨만 예외로, 스마트 그룹 안의 `릴 소리 크기`(`FishReelVolume`, Range 0~3 기본 2.0)로 등록된다.
 
 **모듈 토글 (0.12.1):** 각 모듈은 CP 설정 화면에서 통째로 켜고 끌 수 있다.
 
@@ -51,14 +53,16 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 
 - 십자선(64px, 반응 색상)과 소프트타깃 툴팁을 소유한다. Smart는 이 프레임/ API(`AcquireCrosshair`/`ReleaseCrosshair(ownerKey)`, `SetCrosshairState`, `GetCrosshairAnchor`)를 공유한다.
 - `/cpsofttip on|off`, `status`, `cvars` (소프트타깃 CVar 4개 진단/복원), 위치 `<x> <y>` 지정.
-- CP 설정: `SoftTipVisible`, `SoftTipX`, `SoftTipY`, `SoftTipYUser`.
+- 설정: CP 패널 등록 없음(0.13.2). `visible/x/y/yUser`는 `CPSoftTipDB`에 저장되며 `/cpsofttip on|off`, `/cpsofttip <x> <y>`, `center`/`default` 슬래시로 조정한다.
 - 텍스처는 병합 폴더의 `assets/crosshairDefault.blp`, `crosshairDefault-hit.blp`를 쓴다(구 SoftTip 폴더 텍스처와 동일 파일).
 
 ## FishAssist 모듈
 
 - 수동 낚시 캐스트~채널 종료 사이에만 활성: 사운드 리스, 밥버 카메라 프레이밍, 종료 후 10초 재캐스트 창(PAD3 → 캐스트 버튼). 평소에는 완전히 휴면(PAD3 무접촉).
-- `/cpfish on|off`, `sound on|off`, `camera on|off`, `recast on|off`, `zoom 1-8`, `status`.
-- CP 설정: FishAssist 그룹(enable/sound/camera/recast/zoom steps). 레거시 SV 값 1회 시드 후 레지스트리가 원본.
+- `/cpfish on|off`, `sound on|off`, `camera on|off`, `recast on|off`, `zoom 1-8`, `reelvol <0-3>`, `status`.
+- 설정: CP 패널 등록 없음(0.13.2) — `enabled/sound/camera/recast/zoomSteps`는 `ConsolePort_FishAssistDB`가 저장소(레거시 키가 있으면 캐시로 시드, 없으면 기본값). 유일한 예외는 릴 볼륨 `FishReelVolume`(스마트 그룹, 패널+`/cpfish reelvol` 동기화, SV에도 저장).
+- **릴 소리 부스트:** CVar 리스는 100%를 넘을 수 없어, 릴 소리(`FISHING_REEL_IN` 3407)를 `C_Sound.PlaySound` volumeOverride로 재생한다(기본 2.0 ≈ 200%, 범위 0~3). 트리거는 `LOOT_READY`(낚시 루트 확인 시), 없으면 `LOOT_CLOSED` 후단 1회. 물결 소리 자체는 이벤트가 없어 탐지하지 않으며, 기존 CVar 리스(기본 음량 보정)는 그대로 둔다.
+- **카메라 세션 생명주기:** 첫 밥버 락에서 기준 거리(baseline)를 기록하고 `baseline - zoomSteps`에 절대 줌인한다. 줌은 낚시 중단(입질)·루트·재캐스트 창·다음 캐스트 락을 거치며 유지되고(재캐스트 락은 같은 타깃 재적용, 재기준선 없음), 복원은 중단(interrupted)·창 만료·토글 끔 때만 기준 거리로 돌아간다. 전투 중에는 틱커만 멈추고 전투 종료 시 같은 타깃으로 재개한다.
 - 합성 키입력·무인 상호작용 없음. 낚시 주문 131476 + 이름 학습.
 
 ## 공통 규칙

@@ -1,7 +1,7 @@
 # Agent notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist)
 
 One addon, folder `ConsolePort_SmartExtraButton` (unchanged so the installed
-enable state carries over), toc Title **ConsolePort Extra**, version **0.13.1**.
+enable state carries over), toc Title **ConsolePort Extra**, version **0.13.2**.
 Since 0.12.0 the former standalone addons are modules in one folder; since
 0.13.0 the Smart module is split by feature seam and SoftTip is merged into
 the Crosshair module. Toc load order: `Core.lua`, `Candidates.lua`,
@@ -80,9 +80,8 @@ Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
   Smart no longer late-adopts an external SoftTip: Core's init mounts this
   same-module crosshair directly. Effective visibility also requires
   SmartXhair (enforced in ApplyVisibility).
-- Native CP settings (SoftTip group, keys `SoftTip*`): `CPSoftTipDB` remains
-  the store without CP; with CP the registry seeds once from legacy keys
-  actually present and is kept in sync by slash/callbacks.
+- Settings (0.13.2: no CP registration for SoftTip): `CPSoftTipDB` is the only
+  store; slash writes go through applySettingValue into the SV-backed db.
 - No bindings or action-bar changes. Soft-target CVar diagnostics are
   read-only except the documented restore path (`/cpsofttip cvars off`).
 
@@ -92,10 +91,16 @@ Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
   sound lease, bobber camera framing/zoom, PAD3 secure-snippet routing to
   the native interact or the cast button (`ConsolePortFishAssistCast`,
   type='macro' "/cast Fishing"). No synthetic keystrokes, no saved bindings.
-- Native CP settings (FishAssist group, keys `Fish*`): own-SV legacy values
-  seed the registry once; settings live in a cache (SV holds log/learned IDs
-  only); slash writes through. Without CP the addon works from defaults
-  (merged toc still requires ConsolePort).
+- Settings (0.13.2: no CP registration except the single `FishReelVolume`):
+  enabled/sound/camera/recast/zoomSteps live in own SV (seeded from legacy
+  keys present at adoption, slash persists back); reelVolume additionally
+  registers in the Smart (스마트) CP group with explicit head/main fields
+  mirroring Smart's, sharing one clamped apply path with `/cpfish reelvol`.
+  Reel boost replays sound kit 3407 via PlaySound volumeOverride on
+  LOOT_READY (LOOT_CLOSED-late fallback, once per loot cycle); the CVar
+  lease is unchanged. Camera zoom is a SESSION: baseline/target recorded at
+  first lock, kept through bite stop/loot/recast window/next lock, restored
+  only on interrupted stop, window expiry, or toggle off.
 - Fishing spell 131476 plus dynamically learned IDs persisted in its SV.
 
 ## Hard constraints (all modules)

@@ -52,7 +52,7 @@ local GLOBALS_TO_CLEAR = {
 	'UnitHasLootInteraction', 'UnitIsInInteractRange', 'UnitIsGameObject',
 	'ConsolePort', 'CPAPI', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	'IsFishingLoot', 'GetNumLootItems', 'GetLootSlotInfo', 'LootSlot', 'CloseLoot',
-	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self',
+	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'C_Sound',
 }
 
 local ALLOWED_NEW_GLOBALS = {
@@ -212,6 +212,14 @@ local function loadMod(opts)
 	G.CloseLoot = function()
 		T.closeLoot = T.closeLoot + 1
 		return true
+	end
+	if not opts.noSound then
+		G.C_Sound = { PlaySound = function(...)
+			T.reelPlays = T.reelPlays or {}
+			T.reelPlayCount = (T.reelPlayCount or 0) + 1
+			T.reelPlays[T.reelPlayCount] = { ... }
+			return true, 1
+		end }
 	end
 	G.GetSpellInfo = function(x)
 		if type(x) == 'number' then return SPELL_NAMES[x] end
@@ -770,11 +778,15 @@ do
 	check(#T.looted == 2 and T.looted[1] == 1 and T.looted[2] == 3,
 		'H: only non-empty slots looted (1 and 3)')
 	check(T.closeLoot == 1, 'H: CloseLoot called once')
-	check(#T.flips == 2 and T.flips[2] == -90,
-		'H: camera yaw restored (first trigger: channel stop, before loot-opened)')
+	check(#T.flips == 1 and T.zoomValue == 6,
+		'H: camera KEPT through bite stop + loot opened (0.13.2 session lifecycle)')
+	T.now = T.now + 11
+	T.runTimers()
 	tickZoom(T, 30)
-	check(T.zoomValue == 10, 'H: zoom restored to baseline exactly once (absolute ticker)')
-	check(not M.GetState().cameraApplied, 'H: camera state cleared after restore')
+	check(#T.flips == 2 and T.flips[2] == -90,
+		'H: yaw restored at window expiry')
+	check(T.zoomValue == 10, 'H: zoom restored to baseline at window expiry (absolute ticker)')
+	check(not M.GetState().cameraApplied, 'H: camera session cleared after expiry restore')
 	check(logHas(T, 'loot-take') and logHas(T, 'loot-opened'), 'H: loot events logged')
 
 	local T2 = loadMod({ isFishingLoot = false })
@@ -1227,8 +1239,13 @@ do
 	T5.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
 	T5.fireEvent('LOOT_OPENED', false)
 	tickZoom(T5, 30)
+	check(T5.zoomValue == 6 and M5.GetState().cameraFallback
+		and M5.GetState().cameraApplied, 'Q-e: fallback zoom KEPT through stop+loot (camera session)')
+	T5.now = T5.now + 11
+	T5.runTimers()
+	tickZoom(T5, 30)
 	check(T5.zoomValue == 10 and not M5.GetState().cameraFallback
-		and not M5.GetState().cameraApplied, 'Q-e: fallback zoom restored to baseline (ticker)')
+		and not M5.GetState().cameraApplied, 'Q-e: fallback zoom restored at window expiry (ticker)')
 	check(logHas(T5, 'camera-restore') and logHas(T5, 'fallback=true'),
 		'Q-e: restore logs fallback flag')
 end
@@ -1406,13 +1423,11 @@ do
 	check(logHas(T, 'appliedSteps=4'), 'T-i: appliedSteps=4 logged')
 	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
 	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre), 'T-i: cast1 restored to baseline at stop')
-	check(logHas(T, 'restoredSteps=4') and logHas(T, 'phase=restore'),
-		'T-i: restore tick logged (restoredSteps=4)')
+	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast1 zoom KEPT at bite stop (camera session)')
+	check(not logHas(T, 'camera-restore'), 'T-i: no restore at stop (session persists)')
 	T.fireEvent('LOOT_CLOSED') -- no LOOT_OPENED ever; window already open
-	check(nearDist(T.zoomValue, pre), 'T-i: LOOT_CLOSED second trigger changes nothing')
-	check(logHas(T, 'camera-restore-skip') and logHas(T, 'reason=already-restored'),
-		'T-i: idempotent skip logged on second trigger')
+	check(nearDist(T.zoomValue, pre - 4), 'T-i: LOOT_CLOSED keeps zoom too (session persists)')
+	check(logHas(T, 'camera-keep') == false, 'T-i: no keep log needed on loot-closed (no new lock)')
 	T.channel = { name = 'Fishing', spellID = 131476 }
 	T.fireEvent('UNIT_SPELLCAST_CHANNEL_START', 'player', 93, 131476)
 	check(M.GetState().channeling, 'T-i: cast2 channeling (press/manual cast)')
@@ -1422,7 +1437,18 @@ do
 	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast2 same framing baseline-4 (not cumulative)')
 	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 93, 131476, false)
 	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre), 'T-i: cast2 net-zero after stop')
+	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast2 zoom still kept after second bite stop')
+	check(logHas(T, 'camera-keep') and logHas(T, 'reason=recast-lock'),
+		'T-i: recast lock logged camera-keep (same session target, no re-baseline)')
+	T.now = T.now + 11
+	T.runTimers()
+	tickZoom(T, 30)
+	check(nearDist(T.zoomValue, pre), 'T-i: window expiry restores baseline (session cleared)')
+	check(logHas(T, 'camera-restore') and logHas(T, 'restoredSteps=4')
+		and logHas(T, 'phase=restore') and logHas(T, 'reason=window-timeout'),
+		'T-i: expiry restore tick logged (restoredSteps=4, window-timeout)')
+	check(M.GetState().appliedZoom == 0 and not M.GetState().cameraApplied,
+		'T-i: camera session state cleared after expiry restore')
 
 	-- (ii) Yaw path readable positions: LOOT_CLOSED as first restore trigger.
 	local T2, M2 = loadMod({ zoomStart = 12.8, clickStartsChannel = true })
@@ -1436,15 +1462,22 @@ do
 	T2.channel = nil
 	T2.fireEvent('LOOT_CLOSED') -- no stop, no opened
 	tickZoom(T2, 30)
-	check(nearDist(T2.zoomValue, pre2), 'T-ii: LOOT_CLOSED restores baseline distance')
-	check(#T2.flips == 2 and T2.flips[2] == -T2.flips[1],
-		'T-ii: exactly the applied yaw is flipped back')
-	check(M2.GetState().appliedYaw == nil and M2.GetState().appliedZoom == 0,
-		'T-ii: applied counters reset after restore')
-	check(logHas(T2, 'reason=loot-closed'), 'T-ii: restore reason loot-closed logged')
+	check(nearDist(T2.zoomValue, pre2 - 4) and #T2.flips == 1,
+		'T-ii: LOOT_CLOSED keeps zoom+yaw (camera session persists)')
 	T2.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	check(nearDist(T2.zoomValue, pre2) and logHas(T2, 'camera-restore-skip'),
-		'T-ii: late stop trigger is an idempotent skip')
+	tickZoom(T2, 30)
+	check(nearDist(T2.zoomValue, pre2 - 4), 'T-ii: normal stop keeps zoom (session persists)')
+	T2.now = T2.now + 11
+	T2.runTimers()
+	tickZoom(T2, 30)
+	check(nearDist(T2.zoomValue, pre2), 'T-ii: window expiry restores baseline distance')
+	check(#T2.flips == 2 and T2.flips[2] == -T2.flips[1],
+		'T-ii: exactly the applied yaw is flipped back at expiry restore')
+	check(M2.GetState().appliedYaw == nil and M2.GetState().appliedZoom == 0,
+		'T-ii: applied counters reset after expiry restore')
+	check(logHas(T2, 'reason=window-timeout'), 'T-ii: restore reason window-timeout logged')
+	T2.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	check(nearDist(T2.zoomValue, pre2), 'T-ii: late stop after restore changes nothing')
 
 	-- (iii) First ZoomIn silently no-ops (deferred/dropped call): ticker lands.
 	local T3, M3 = loadMod({ zoomStart = 12.8, zoomInNoopFirst = true })
@@ -1457,7 +1490,11 @@ do
 		'T-iii: tick reached logged after dropped first step')
 	T3.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
 	tickZoom(T3, 30)
-	check(nearDist(T3.zoomValue, 12.8), 'T-iii: restored to baseline after no-op start')
+	check(nearDist(T3.zoomValue, 8.8), 'T-iii: zoom kept at stop after no-op start (session)')
+	T3.now = T3.now + 11
+	T3.runTimers()
+	tickZoom(T3, 30)
+	check(nearDist(T3.zoomValue, 12.8), 'T-iii: restored to baseline at window expiry')
 
 	-- (iv) No GetCameraZoom getter: legacy per-step balance fallback
 	--      (ZoomIn steps distance down, ZoomOut steps it back up).
@@ -1471,8 +1508,12 @@ do
 	check(logHas(T4, 'camera-zoom-fallback-steps'),
 		'T-iv: fallback-steps logged without getter')
 	T4.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	check(nearDist(T4.zoomValue, pre4 - 4) and #T4.zoomOut == 0,
+		'T-iv: step fallback KEPT at stop (steps applied once per session, no ZoomOut yet)')
+	T4.now = T4.now + 11
+	T4.runTimers()
 	check(nearDist(T4.zoomValue, pre4) and #T4.zoomOut == 4,
-		'T-iv: step fallback restores to baseline')
+		'T-iv: step fallback restores exactly once at window expiry')
 
 	-- (v) Combat freezes the ticker; combat end resumes to the same target.
 	local T5, M5 = loadMod({ zoomStart = 12.8 })
@@ -1620,122 +1661,158 @@ do
 end
 
 --------------------------------------------------------------------------
--- V: v0.2.0 ConsolePort native settings — registration payload (Cursor
---    idiom), no-CP fallback, one-time legacy seeding, live callbacks,
---    slash write-through to the registry
---------------------------------------------------------------------------
+-- V: 0.13.2 -- FishAssist CP registration removed (panel keeps Smart +
+-- BugFix only); settings seed from legacy SV keys present else defaults,
+-- slash toggles persist back to own SV.
 do
-	-- (a) Registration payload: exact keys/types/defaults/group labels.
-	local T, M = loadMod({ cp = true })
-	check(T.cpVars ~= nil, 'V-a: AddVariables payload captured')
-	local nvars = 0
-	for _ in pairs(T.cpVars or {}) do nvars = nvars + 1 end
-	check(nvars == 5, 'V-a: exactly 5 registered vars')
-	local function entry(k) return T.cpVars and T.cpVars[k] or nil end
-	for _, k in ipairs({ 'FishEnabled', 'FishSound', 'FishCamera', 'FishRecast' }) do
-		local e = entry(k)
-		check(e ~= nil and e[1].ctor == 'Bool' and e[1].val == true
-			and type(e.name) == 'string' and e.head == 'FishAssist'
-			and e.main == 'Interface' and type(e.sort) == 'number',
-			'V-a: ' .. k .. ' Bool(true) with Cursor-style head/main/sort')
-	end
-	local ze = entry('FishZoomSteps')
-	check(ze ~= nil and ze[1].ctor == 'Range' and ze[1].val == 4
-		and ze[1].step == 1 and ze[1].min == 1 and ze[1].max == 8
-		and ze.head == 'FishAssist', 'V-a: FishZoomSteps Range(4,1,1,8)')
-	check(logHas(T, 'cp-registered') and logHas(T, 'cp-synced'),
-		'V-a: registration + sync logged')
-	check(M.GetDB().enabled == true and M.GetDB().zoomSteps == 4,
-		'V-a: cache synced from registry defaults')
-
-	-- (b) No-CP environment: everything works from own defaults/SV path.
-	local T0, M0 = loadMod()
-	check(G.ConsolePort == nil, 'V-b: no ConsolePort global in no-CP env')
-	startFishing(T0, 131476)
-	check(M0.GetState().channeling and T0.cvars.Sound_SFXVolume == '1',
-		'V-b: session+sound lease work without CP')
-	T0.fireSlash('sound off')
-	check(T0.cvars.Sound_SFXVolume == '0.4' and M0.GetDB().sound == false,
-		'V-b: slash toggles own path without CP')
-	-- CP present but CPAPI absent: GetData fallback path still registers.
-	local Tn, Mn = loadMod({ cp = true, cpNoAPI = true })
-	check(Tn.cpVars ~= nil and logHas(Tn, 'cp-registered'),
-		'V-b: registration works via GetData fallback without CPAPI.LinkEnv')
-	check(Tn.cpVars.FishEnabled.head == 'FishAssist',
-		'V-b: fallback Define stamps head/group')
-
-	-- (c) Legacy seed once: SV values enter registry when CP has no saved
-	--     value; a later registry change is never overwritten by reseed.
-	local T2, M2 = loadMod({ cp = true, dbSeed = { zoomSteps = 7, sound = false, log = {} } })
-	check(T2.cpStore.FishZoomSteps == 7 and T2.cpStore.FishSound == false,
-		'V-c: legacy zoomSteps/sound seeded into registry once')
-	check(M2.GetDB().zoomSteps == 7 and M2.GetDB().sound == false,
-		'V-c: cache synced from seeded registry values')
-	check(logHas(T2, 'cp-seeded'), 'V-c: seeding logged')
-	check(M2.GetDB().cpSettingsSeeded == true, 'V-c: seeded flag stored in own SV')
-	T2.cpWrite('FishZoomSteps', 3)
-	check(M2.GetDB().zoomSteps == 3, 'V-c: registry change applies live')
-	local T2b, M2b = loadMod({ cp = true, cpStoreShared = T2.cpStore,
-		dbSeed = { zoomSteps = 7, sound = false, cpSettingsSeeded = true, log = {} } })
-	check(M2b.GetDB().zoomSteps == 3 and T2b.cpStore.FishZoomSteps == 3,
-		'V-c: second load does not overwrite later registry zoom=3')
-
-	-- (d) Registry sound callback: off restores lease now, on reapplies.
-	local T3, M3 = loadMod({ cp = true })
-	startFishing(T3, 131476)
-	check(T3.cvars.Sound_SFXVolume == '1' and T3.cvars.Sound_MasterVolume == '1',
-		'V-d: lease applied while channeling')
-	T3.cpWrite('FishSound', false)
-	check(T3.cvars.Sound_SFXVolume == '0.4' and T3.cvars.Sound_MasterVolume == '0.5',
-		'V-d: sound=false callback restores lease immediately')
-	check(M3.GetDB().sound == false, 'V-d: cache updated from callback')
-	T3.cpWrite('FishSound', true)
-	check(T3.cvars.Sound_SFXVolume == '1',
-		'V-d: sound=true callback reapplies lease while channeling')
-
-	-- (e) Registry enabled=false: session ended + dormant; true re-enables.
-	local T4, M4 = loadMod({ cp = true })
-	startFishing(T4, 131476)
-	T4.softGUID = goGUID(35591, 'cpwin')
-	T4.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T4.softGUID)
-	check(M4.GetState().channeling, 'V-e: channeling before disable')
-	T4.cpWrite('FishEnabled', false)
-	check(not M4.GetState().session and not M4.GetState().channeling
-		and T4.cvars.Sound_SFXVolume == '0.4',
-		'V-e: enabled=false ends session + restores sound')
-	check(logHas(T4, 'session-end'), 'V-e: session-end logged from callback path')
-	T4.cpWrite('FishEnabled', true)
-	T4.fireEvent('UNIT_SPELLCAST_CHANNEL_START', 'player', 96, 131476)
-	check(M4.GetState().channeling and M4.GetState().session,
-		'V-e: re-enabled registry allows next manual cast')
-
-	-- (f) Registry zoom callback: next camera apply uses the new amount.
-	local T5, M5 = loadMod({ cp = true, zoomStart = 10 })
-	T5.cpWrite('FishZoomSteps', 2)
-	check(M5.GetDB().zoomSteps == 2, 'V-f: zoom callback stored (2)')
-	startFishing(T5, 131476)
-	T5.softGUID = goGUID(35591, 'cpz')
-	T5.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T5.softGUID)
-	tickZoom(T5, 30)
-	check(T5.zoomValue == 8, 'V-f: next apply targets baseline-2 (distance)')
-
-	-- (g) Slash writes through to the registry (panel reflects slash).
-	local T6, M6 = loadMod({ cp = true })
-	T6.fireSlash('zoom 6')
-	check(T6.cpStore.FishZoomSteps == 6 and M6.GetDB().zoomSteps == 6,
-		'V-g: slash zoom writes registry + cache')
-	local lastWrite = T6.cpWrites[#T6.cpWrites]
-	check(lastWrite ~= nil and lastWrite.key == 'FishZoomSteps' and lastWrite.value == 6,
-		'V-g: slash zoom registry write recorded (spy)')
-	T6.fireSlash('sound off')
-	check(T6.cpStore.FishSound == false and M6.GetDB().sound == false,
-		'V-g: slash sound writes registry + cache')
-	T6.fireSlash('zoom 0') -- invalid: registry must stay untouched
-	check(T6.cpStore.FishZoomSteps == 6 and M6.GetDB().zoomSteps == 6,
-		'V-g: invalid slash zoom leaves registry unchanged')
+	local seed = { zoomSteps = 7, sound = false, log = {} }
+	local T, M = loadMod({ cp = true, dbSeed = seed })
+	check(T.cpVars ~= nil and T.cpVars.FishReelVolume ~= nil
+		and T.cpVars.FishEnabled == nil and T.cpVars.FishZoomSteps == nil,
+		'V-a: exactly one Fish CP var registered (FishReelVolume only; panel cleanup stands)')
+	check(T.cpVars.FishReelVolume.head == '스마트' and T.cpVars.FishReelVolume.main == 'Interface',
+		'V-a: FishReelVolume registers inside the Smart (스마트) group, no FishAssist group')
+	check(M.GetDB().zoomSteps == 7 and M.GetDB().sound == false,
+		'V-a: cache seeded from legacy SV keys actually present')
+	check(seed.zoomSteps == 7 and seed.sound == false,
+		'V-a: legacy setting keys remain in own SV (not stripped)')
+	T.fireSlash('zoom 6')
+	check(seed.zoomSteps == 6 and M.GetDB().zoomSteps == 6,
+		'V-a: slash zoom persists to own SV + cache')
+	T.fireSlash('sound on')
+	check(seed.sound == true and M.GetDB().sound == true,
+		'V-a: slash sound persists to own SV + cache')
+	T.fireSlash('zoom 0')
+	check(seed.zoomSteps == 6, 'V-a: invalid slash zoom leaves SV unchanged')
+	local T0, M0 = loadMod({ cp = true })
+	check(T0.cpVars ~= nil and T0.cpVars.FishReelVolume ~= nil
+		and M0.GetDB().zoomSteps == 4 and M0.GetDB().sound == true,
+		'V-a: absent SV keys keep defaults (reel var still the only registration)')
+	check(M0.GetDB().reelVolume == 2.0, 'V-a: reelVolume defaults to 2.0 cleanup')
+	local seed2 = { zoomSteps = 2, log = {} }
+	local T2, M2 = loadMod({ cp = true, dbSeed = seed2 })
+	check(M2.GetDB().zoomSteps == 4 and seed2.zoomSteps == 4,
+		'V-a: legacy zoomSteps==2 one-time migration persists 4 to SV')
 end
 
---------------------------------------------------------------------------
+-- W: reel-boost (0.13.2) -- LOOT_READY/-CLOSED trigger, dedupe, volume paths.
+-- NOTE: keep all operations on one loadMod T contiguous (fireSlash/cpWrite
+-- act on the most recently loaded module instance via globals).
+do
+	local function playCount(T) return T.reelPlayCount or 0 end
+	local function stopNormal(T)
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	end
+	-- fishing LOOT_READY plays once at default 2.0; duplicate READY same cycle deduped
+	local T, M = loadMod({ cp = true })
+	startFishing(T, 131476)
+	stopNormal(T)
+	T.isFishingLoot = true
+	T.fireEvent('LOOT_READY')
+	check(playCount(T) == 1 and T.reelPlays[1][1] == 3407 and T.reelPlays[1][6] == 2.0,
+		'W: fishing LOOT_READY plays reel kit 3407 at vol 2.0 once')
+	check(logHas(T, 'reel-boost'), 'W: reel-boost logged')
+	T.fireEvent('LOOT_READY')
+	check(playCount(T) == 1, 'W: duplicate LOOT_READY same cycle deduped')
+	-- panel callback volume is used by next cycle + persisted to SV
+	T.cpWrite('FishReelVolume', 2.5)
+	check(M.GetDB().reelVolume == 2.5, 'W: panel callback updates reelVolume cache')
+	startFishing(T, 131476)
+	stopNormal(T)
+	T.isFishingLoot = true
+	T.fireEvent('LOOT_READY')
+	check(playCount(T) == 2 and T.reelPlays[2][6] == 2.5,
+		'W: next cycle reel boost uses panel-set volume 2.5')
+	-- slash: clamp + persist SV + registry spy; junk rejected
+	T.fireSlash('reelvol 3')
+	check(M.GetDB().reelVolume == 3 and T.cpStore.FishReelVolume == 3,
+		'W: slash reelvol writes cache + SV + registry')
+	local lastW = T.cpWrites[#T.cpWrites]
+	check(lastW ~= nil and lastW.key == 'FishReelVolume' and lastW.value == 3,
+		'W: slash reelvol registry write recorded (spy)')
+	T.fireSlash('reelvol 9')
+	check(M.GetDB().reelVolume == 3, 'W: reelvol 9 clamps to 3')
+	T.fireSlash('reelvol -1')
+	check(M.GetDB().reelVolume == 0, 'W: reelvol -1 clamps to 0')
+	T.fireSlash('reelvol abc')
+	check(M.GetDB().reelVolume == 0 and logHas(T, 'slash-reelvol-invalid'),
+		'W: reelvol non-numeric rejected without change')
+	-- no READY -> LOOT_CLOSED late fallback once (post-stop context)
+	local T2, M2 = loadMod({ cp = true })
+	startFishing(T2, 131476)
+	stopNormal(T2)
+	T2.isFishingLoot = false -- loot already gone at close; stop context carries it
+	T2.fireEvent('LOOT_CLOSED')
+	check(playCount(T2) == 1 and logHas(T2, 'reel-boost'),
+		'W: without-opened LOOT_CLOSED plays late reel boost once (post-stop context)')
+	-- non-fishing loot, no fishing context -> never plays
+	local T3, M3 = loadMod({ cp = true })
+	T3.isFishingLoot = false
+	T3.fireEvent('LOOT_READY')
+	check(playCount(T3) == 0, 'W: non-fishing LOOT_READY never plays')
+	check(logHas(T3, 'reel-boost-skip'), 'W: non-fishing skip logged')
+	-- SV seed: reelVolume in legacy SV seeds registry once; saved registry wins
+	local seedR = { reelVolume = 2.5, log = {} }
+	local T4, M4 = loadMod({ cp = true, dbSeed = seedR })
+	check(T4.cpStore.FishReelVolume == 2.5 and M4.GetDB().reelVolume == 2.5,
+		'W: legacy SV reelVolume seeds registry once')
+	local T5, M5 = loadMod({ cp = true, cpSaved = { FishReelVolume = 1.5 },
+		dbSeed = { reelVolume = 2.5, log = {} } })
+	check(M5.GetDB().reelVolume == 1.5, 'W: saved registry reelVolume wins over SV seed on reload')
+	-- PlaySound absent -> skip logged, no error
+	local T6, M6 = loadMod({ cp = true, noSound = true })
+	startFishing(T6, 131476)
+	stopNormal(T6)
+	T6.isFishingLoot = true
+	T6.fireEvent('LOOT_READY')
+	check(logHas(T6, 'reel-boost-skip'), 'W: missing C_Sound skips cleanly (no error)')
+end
+
+-- X: camera SESSION lifecycle (0.13.2 redesign) -- fresh baseline after
+-- restore, toggle-off restore, baseline-0 no-op restore.
+do
+	local function nearDist(a, b) return math.abs(a - b) < 0.001 end
+	-- (e) manual cast after expiry-restore records a NEW baseline/target
+	local T, M = loadMod({ zoomStart = 12.8 })
+	T.positions.softinteract = nil
+	startFishing(T, 131476)
+	T.softGUID = goGUID(35591, 'cs1')
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+	tickZoom(T, 30)
+	check(nearDist(T.zoomValue, 8.8), 'X-e: session1 target 8.8 from baseline 12.8')
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	T.now = T.now + 11
+	T.runTimers()
+	tickZoom(T, 30)
+	check(nearDist(T.zoomValue, 12.8), 'X-e: expiry restored session1 baseline')
+	T.zoomValue = 20 -- user zoomed out while dormant
+	startFishing(T, 131476)
+	T.softGUID = goGUID(35591, 'cs2')
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+	tickZoom(T, 30)
+	check(nearDist(T.zoomValue, 16), 'X-e: fresh session target 16 from NEW baseline 20')
+	check(logHas(T, 'baseline=20'), 'X-e: new baseline recorded after restore')
+	-- (f) toggle off mid-window restores immediately
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	check(nearDist(T.zoomValue, 16), 'X-f: zoom kept into recast window')
+	T.fireSlash('off')
+	tickZoom(T, 30)
+	check(nearDist(T.zoomValue, 20) and logHas(T, 'reason=slash-off'),
+		'X-f: toggle off mid-window restores to session baseline')
+	-- (g) baseline 0: target 0, expiry restore is a no-op flight
+	local T0 = loadMod({ zoomStart = 0 })
+	startFishing(T0, 131476)
+	T0.softGUID = goGUID(35591, 'cs3')
+	T0.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T0.softGUID)
+	tickZoom(T0, 10)
+	T0.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	T0.now = T0.now + 11
+	T0.runTimers()
+	tickZoom(T0, 10)
+	check(T0.zoomValue == 0 and #T0.zoomOut == 0 and #T0.zoomIn == 0,
+		'X-g: baseline 0 -> target 0, expiry restore makes no zoom calls')
+end
+
 -- Z: no stray globals in any scenario
 --------------------------------------------------------------------------
 do

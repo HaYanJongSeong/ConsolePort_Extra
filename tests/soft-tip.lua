@@ -831,152 +831,33 @@ local function spyHas(mock, key, value)
 end
 
 do
-  -- 40a) Registration payload: exact keys/types/defaults/group, registered once.
+  -- 0.13.2: SoftTip CP registration removed (panel keeps Smart + BugFix only).
+  -- Own-db (CPSoftTipDB) persistence is the only store; slash writes land there.
   local mock = installMockCP()
-  local nsP, frameP = loadAddon({})
+  local seedDB = { visible = false, x = 40, y = 120, yUser = true }
+  local nsP, frameP = loadAddon(seedDB)
   login(frameP)
-  local vars = mock.vars()
-  check(vars ~= nil, "40a: AddVariables payload captured")
-  local nvars = 0
-  for _ in pairs(vars or {}) do nvars = nvars + 1 end
-  check(nvars == 4, "40a: exactly 4 registered vars")
-  check(mock.addCalls() == 1, "40a: registration happens once across ADDON_LOADED+PLAYER_LOGIN")
-  local function entry(k) return vars and vars[k] or nil end
-  local ev = entry("SoftTipVisible")
-  check(ev ~= nil and ev[1].ctor == "Bool" and ev[1].val == true
-    and ev.name == "Enabled" and ev.head == "SoftTip"
-    and ev.main == "Interface" and type(ev.sort) == "number" and ev.advd == nil,
-    "40a: SoftTipVisible Bool(true) with SoftTip head group")
-  local ex = entry("SoftTipX")
-  check(ex ~= nil and ex[1].ctor == "Number" and ex[1].val == 0
-    and ex[1].step == 1 and ex[1].signed == true and ex.head == "SoftTip",
-    "40a: SoftTipX Number(0,1,true)")
-  local ey = entry("SoftTipY")
-  check(ey ~= nil and ey[1].ctor == "Number" and ey[1].val == 100
-    and ey[1].step == 1 and ey[1].signed == true and ey.head == "SoftTip",
-    "40a: SoftTipY Number(100,1,true)")
-  local eu = entry("SoftTipYUser")
-  check(eu ~= nil and eu[1].ctor == "Bool" and eu[1].val == false
-    and eu.advd == true and eu.head == "SoftTip",
-    "40a: SoftTipYUser Bool(false) advanced")
-  local dbp = nsP.GetDB()
-  check(dbp.visible == true and dbp.x == 0 and dbp.y == 100 and dbp.yUser == false,
-    "40a: cache synced from registry defaults")
-  check(frameP.shown == true and nsP.OwnerCount() == 1,
-    "40a: crosshair shown with own owner after CP-synced login")
-
-  -- 40b) Seed-once: only keys actually present in legacy SV seed; a later
-  --      registry value is never overwritten by the legacy value.
-  local mock2 = installMockCP()
-  local nsS, frameS = loadAddon({ x = 40 })
-  login(frameS)
-  check(mock2.store.SoftTipX == 40, "40b: legacy x=40 seeds registry")
-  check(mock2.store.SoftTipVisible == nil and mock2.store.SoftTipY == nil
-    and mock2.store.SoftTipYUser == nil,
-    "40b: keys absent from legacy SV are not seeded")
-  check(nsS.GetDB().x == 40 and nsS.GetDB().cpSettingsSeeded == true,
-    "40b: cache synced from seed and seeded flag stored in own SV")
-  mock2.write("SoftTipX", 10)
-  check(nsS.GetDB().x == 10, "40b: later registry x=10 applies live")
-  local nsS2, frameS2 = loadAddon({ x = 40, cpSettingsSeeded = true })
-  login(frameS2)
-  check(nsS2.GetDB().x == 10 and mock2.store.SoftTipX == 10,
-    "40b: second load does not overwrite registry x=10 with legacy x=40")
-
-  -- 40c) Raw ConsolePortSettings presence: an already-saved registry value
-  --      wins over the legacy key; other present legacy keys still seed.
-  local mock3 = installMockCP({ saved = { SoftTipX = 10 } })
-  local nsR, frameR = loadAddon({ x = 40, visible = false })
-  login(frameR)
-  check(mock3.store.SoftTipX == 10 and nsR.GetDB().x == 10,
-    "40c: raw saved SoftTipX=10 not overwritten by legacy x=40")
-  check(mock3.store.SoftTipVisible == false and nsR.GetDB().visible == false
-    and frameR.shown == false,
-    "40c: legacy visible=false seeds where registry had no saved value")
-
-  -- 40d) Callbacks: visible off -> release+hide, on -> acquire+show.
-  local mock4 = installMockCP()
-  local nsCb, frameCb = loadAddon({})
-  login(frameCb)
-  check(frameCb.shown == true and nsCb.OwnerCount() == 1, "40d: shown before callback")
-  mock4.write("SoftTipVisible", false)
-  check(nsCb.GetDB().visible == false and nsCb.OwnerCount() == 0
-    and frameCb.shown == false,
-    "40d: visible=false callback releases own key and hides")
-  mock4.write("SoftTipVisible", true)
-  check(nsCb.GetDB().visible == true and nsCb.OwnerCount() == 1
-    and frameCb.shown == true,
-    "40d: visible=true callback re-acquires own key and shows")
-
-  -- 40e) Callbacks: x sets the anchor; y sets yUser like slash <x> <y>;
-  --      yUser=false returns to the automatic cursor anchor.
-  mock4.write("SoftTipX", 25)
-  check(nsCb.GetDB().x == 25 and frameCb.points[1][4] == 25,
-    "40e: x callback updates db.x and relayouts")
-  mock4.write("SoftTipY", 130)
-  check(nsCb.GetDB().y == 130 and nsCb.GetDB().yUser == true
-    and near(pointY(frameCb), 1210),
-    "40e: y callback sets yUser=true (explicit offset, like slash)")
-  check(mock4.store.SoftTipYUser == true,
-    "40e: y callback writes the derived yUser through to the registry")
-  mock4.write("SoftTipYUser", false)
-  check(nsCb.GetDB().yUser == false and near(pointY(frameCb), 1080),
-    "40e: yUser=false callback returns to automatic cursor Y")
-  mock4.write("SoftTipY", 100)
-  check(nsCb.GetDB().y == 100 and nsCb.GetDB().yUser == true
-    and near(pointY(frameCb), 1180),
-    "40e: y callback at 100 still counts as explicit (yUser=true)")
-
-  -- 40f) Slash write-through: panel registry reflects slash changes (spy).
-  slash("off")
-  check(mock4.store.SoftTipVisible == false and nsCb.GetDB().visible == false
-    and frameCb.shown == false, "40f: slash off writes registry + cache")
-  check(spyHas(mock4, "SoftTipVisible", false), "40f: slash off registry write recorded")
+  check(mock.addCalls() == 0, "40a: no CP AddVariables registration (SoftTip vars removed from panel)")
+  check(mock.vars() == nil, "40a: no SoftTip CP payload captured")
+  local db = nsP.GetDB()
+  check(db.visible == false and db.x == 40 and db.y == 120 and db.yUser == true,
+    "40a: legacy SV values adopted into own-db as-is")
+  check(#mock.writes == 0, "40a: no registry writes on load")
   slash("on")
-  check(mock4.store.SoftTipVisible == true and nsCb.GetDB().visible == true
-    and frameCb.shown == true, "40f: slash on writes registry + cache")
-  slash("30 140")
-  check(mock4.store.SoftTipX == 30 and mock4.store.SoftTipY == 140
-    and mock4.store.SoftTipYUser == true
-    and nsCb.GetDB().x == 30 and nsCb.GetDB().y == 140 and nsCb.GetDB().yUser == true,
-    "40f: slash <x> <y> writes x/y/yUser to registry + cache")
-  check(spyHas(mock4, "SoftTipX", 30) and spyHas(mock4, "SoftTipY", 140)
-    and spyHas(mock4, "SoftTipYUser", true),
-    "40f: slash <x> <y> writes recorded for all three keys")
-  slash("center")
-  check(mock4.store.SoftTipX == 0 and mock4.store.SoftTipY == 100
-    and mock4.store.SoftTipYUser == false
-    and nsCb.GetDB().x == 0 and nsCb.GetDB().y == 100 and nsCb.GetDB().yUser == false,
-    "40f: slash center writes defaults to registry + cache")
-
-  -- 40g) GetData fallback without CPAPI.LinkEnv still registers (pilot path).
-  local mock5 = installMockCP({ noAPI = true })
-  local nsG, frameG = loadAddon({})
-  login(frameG)
-  check(mock5.vars() ~= nil and mock5.vars().SoftTipVisible.head == "SoftTip",
-    "40g: registration works via GetData fallback without CPAPI.LinkEnv")
-
-  -- 40h) No-CP fallback unchanged: no AddVariables -> own SV path as before.
-  uninstallMockCP()
-  local nsN, frameN = loadAddon({ x = 40 })
-  login(frameN)
-  check(nsN.GetDB().x == 40 and nsN.GetDB().cpSettingsSeeded == nil,
-    "40h: without ConsolePort, legacy SV drives the cache and nothing seeds")
+  check(db.visible == true and _G.CPSoftTipDB.visible == true,
+    "40a: slash on persists visible=true to CPSoftTipDB")
   slash("off")
-  check(nsN.GetDB().visible == false and frameN.shown == false,
-    "40h: slash off still works without CP")
-  slash("on")
-  check(nsN.GetDB().visible == true and frameN.shown == true,
-    "40h: slash on still works without CP")
-  -- CP table present but without AddVariables: guarded, behaves as no-CP.
-  _G.ConsolePort = {}
-  local nsN2, frameN2 = loadAddon({})
-  login(frameN2)
-  check(nsN2.GetDB().visible == true and frameN2.shown == true,
-    "40h: ConsolePort without AddVariables is ignored")
-  slash("off")
-  check(nsN2.GetDB().visible == false and frameN2.shown == false,
-    "40h: slash path unchanged when AddVariables unavailable")
+  check(db.visible == false and _G.CPSoftTipDB.visible == false,
+    "40a: slash off persists visible=false to CPSoftTipDB")
+  slash("12 34")
+  check(db.x == 12 and db.y == 34 and db.yUser == true and _G.CPSoftTipDB.x == 12,
+    "40a: slash <x> <y> persists offsets to CPSoftTipDB")
+  check(#mock.writes == 0, "40a: slash writes never reach a CP registry")
+  local nsD, frameD = loadAddon({})
+  login(frameD)
+  local dbd = nsD.GetDB()
+  check(dbd.visible == true and dbd.x == 0 and dbd.y == 100 and dbd.yUser == false,
+    "40a: absent SV keys keep built-in defaults")
   uninstallMockCP()
 end
 
@@ -998,7 +879,7 @@ do
     "V: _G.CPSoftTip.Version exposes the code version")
   -- Merged addon (0.12.0): toc ## Version is the addon-level version;
   -- the SoftTip module keeps its own VERSION (0.6.9) for its status print.
-  check(tocVer == "0.13.1",
+  check(tocVer == "0.13.2",
     ("V: merged toc Version is the addon version (%s)"):format(tostring(tocVer)))
   local before = #printed
   slash("status")

@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.1'
+M.Version = '0.13.2'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
@@ -982,51 +982,53 @@ local function registerCPVariables()
 	local define = cp.define or cpLocalDefine
 	local mainLabel = rawget(_G, 'INTERFACE_LABEL')
 	if type(mainLabel) ~= 'string' then mainLabel = 'Interface' end
-	define('Smart', mainLabel, 2)
+	define('스마트', mainLabel, 2) -- 0.13.2: Korean head (panel shows Smart + BugFix only)
 	-- SmartSpell stays a visible String: Data.String is a core Field and
 	-- the Config String widget is a plain EditBox (no ConsolePortKeyboard
 	-- dependency in the datapoint or its widget), so registration is safe
 	-- when the Keyboard module is absent; empty is a no-op (see above).
 	local vars = {
+		-- 0.13.2: Korean labels. Selects use Data.Map (same Select field and
+		-- stored values; Map only changes option display labels).
 		SmartEnabled = define({ Data.Bool(true);
-			name = 'Enable Smart';
-			desc = 'Master toggle for the Smart Y button. Off clears its crossbar payload and hides the button; your extra-action policy below is kept.';
+			name = '스마트 모듈 켜기';
+			desc = '스마트 모듈 전체 켜기/끄기. 끄면 크로스바 페이로드를 정리하고 버튼을 숨깁니다. 아래 기타행동 정책은 그대로 유지됩니다.';
 		});
 		SmartQuestItems = define({ Data.Bool(true);
-			name = 'Quest Items';
-			desc = 'Allow automatic quest-item candidates. Off keeps native extra action and spell paths untouched.';
+			name = '퀘스트 아이템';
+			desc = '자동 퀘스트 아이템 후보 허용. 끄면 네이티브 기타행동과 주문 경로는 그대로 동작합니다.';
 		});
-		SmartCastMode = define({ Data.Select('soft', 'soft', 'aim');
-			name = 'Cast Mode (Press 1)';
-			desc = 'soft: auto-cast at the manual hostile target, then the soft target, then bare targeting. aim: press 1 only starts targeting.';
+		SmartCastMode = define({ Data.Map('soft', { soft = '소프트 타깃 자동 캐스트', aim = '조준만 시작' });
+			name = '1번 누름 방식';
+			desc = '소프트 타깃: 수동 적대 대상→소프트 대상 순으로 자동 캐스트하고, 없으면 조준 모드로 들어갑니다. 조준만 시작: 1번은 조준 시작만 합니다.';
 		});
-		SmartAnchor = define({ Data.Select('cursor', 'cursor', 'target');
-			name = 'Second Press Anchor';
-			desc = 'Where press 2 casts: cursor (at the crosshair) or target.';
+		SmartAnchor = define({ Data.Map('cursor', { cursor = '커서(십자선)', target = '현재 대상' });
+			name = '2번 누름 위치';
+			desc = '2번 누름 시전 위치: 커서(십자선) 또는 현재 대상.';
 		});
-		SmartExtra = define({ Data.Select('auto', 'auto', 'on', 'off');
-			name = 'Extra Action';
-			desc = 'auto: native extra action when its bar is up or no cast is ready. on: always the extra action. off: never.';
+		SmartExtra = define({ Data.Map('auto', { auto = '자동', on = '항상 기타행동', off = '끄기' });
+			name = '기타행동';
+			desc = '자동: 기타행동 바가 떠 있거나 캐스트가 없을 때 기타행동을 실행합니다. 항상 기타행동: 항상 기타행동을 실행합니다. 끄기: 기타행동 분기 없음.';
 		});
-		SmartBindParent = define({ Data.Select('PAD4', 'PAD4', 'ALT-PAD4', 'off');
-			name = 'Borrowed Key';
-			desc = 'Key the secure snippet borrows while the button is shown. Saved bindings are never written.';
+		SmartBindParent = define({ Data.Map('PAD4', { PAD4 = 'PAD4 (Y)', ['ALT-PAD4'] = 'ALT-PAD4', off = '끄기' });
+			name = '대여 키';
+			desc = '버튼이 표시되는 동안 보안 스니펫이 대여하는 키입니다. 저장된 바인딩은 절대 쓰지 않습니다.';
 		});
 		SmartXhair = define({ Data.Bool(true);
-			name = 'Crosshair';
-			desc = 'Show/share the crosshair.';
+			name = '십자선';
+			desc = '십자선 표시/공유 켜기/끄기.';
 		});
 		SmartIcon = define({ Data.Bool(true);
-			name = 'Crossbar Icon';
-			desc = 'Show the Y-slot icon overlay on the ConsolePort bar.';
+			name = '크로스바 아이콘';
+			desc = '콘솔포트 바 Y 슬롯 아이콘 오버레이 표시.';
 		});
 		SmartSpell = define({ Data.String('');
-			name = 'Assigned Spell';
-			desc = 'Spell name or ID for spell mode. Empty changes nothing; use /cpeq spell <name|id> to change it.';
+			name = '지정 주문';
+			desc = '주문 모드에 쓸 주문 이름 또는 ID. 비우면 변경 없음 — 변경은 /cpeq spell <이름|ID>로 하세요.';
 		});
-		SmartMode = define({ Data.Select('item', 'item', 'spell');
-			name = 'Mode';
-			desc = 'item: automatic quest item. spell: the assigned spell above.';
+		SmartMode = define({ Data.Map('item', { item = '아이템', spell = '주문' });
+			name = '모드';
+			desc = '아이템: 자동 퀘스트 아이템. 주문: 위 지정 주문.';
 		});
 	}
 	local ok, r = pcall(cport.AddVariables, cport, vars)

@@ -11,6 +11,9 @@
 ## 0.12.1 - 2026-12-09
 
 - Add per-module master toggles in the CP panel: Smart gets a new `SmartEnabled` Bool (Smart group, default on; `/cpsmart on|off` writes through). Off clears the crossbar payload and hides CPEQButton through the existing stamp paths (combat defers via `pending`); `SmartExtra` is never rewritten by the toggle, so re-enabling restores the prior behavior. SoftTip's `SoftTipVisible` is relabelled "Enabled" (key/default/behavior unchanged); FishAssist's `FishEnabled` already read as a module master toggle and is unchanged.
+- Panel cleanup (0.13.2): SoftTip and FishAssist CP variable registrations/callbacks removed so only the 스마트 (Smart) and BugFix groups remain in the CP panel; both modules keep working from their own SV settings (SoftTip `visible/x/y/yUser` in CPSoftTipDB; FishAssist settings seeded from legacy SV keys present, slash toggles persist back to SV). Smart labels are Korean (head 스마트; selects use Data.Map for Korean option labels, same stored values). Test counts: Smart passed=959, SoftTip passed=140 (CP section replaced by own-db persistence checks), FishAssist passed=335.
+- Reel-in boost: replay the native reel sound (kit 3407) via `C_Sound.PlaySound` volumeOverride at `reelVolume` (default 2.0 ≈ 200%, range 0–3), triggered on LOOT_READY for confirmed fishing loot with a LOOT_CLOSED late fallback once per loot cycle; `/cpfish reelvol <0-3>` and the single panel var `FishReelVolume` (registered inside the 스마트 group) share one clamped apply path persisted to FishAssist SV. The CVar sound lease is unchanged.
+- Camera session lifecycle: zoom is now maintained from first bobber-lock (baseline recorded once, absolute target) through bite stop, loot and the recast window into the next lock (same target, no re-baseline); restore to baseline only on interrupted stop, recast-window expiry, or toggle off (combat pauses the ticker). FishAssist suite: passed=344.
 
 ## 0.12.0 - 2026-12-09
 

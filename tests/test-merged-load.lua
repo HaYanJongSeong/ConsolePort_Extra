@@ -195,6 +195,7 @@ local DataMock = {
 		local o = { ... }
 		return { ctor = 'Select', val = v, options = o, Get = function(self) return self.val end }
 	end,
+	Map = function(v, opts) return { ctor = 'Map', val = v, options = opts, Get = function(self) return self.val end } end,
 }
 local cpHead, cpMain, cpSort = '', '', 0
 local function DefineMock(v1, v2, startIndex)
@@ -290,7 +291,7 @@ check(T.frames.CPEQButton and T.frames.CPEQButton.attrs.type ~= nil,
 	'merged: CPEQButton stamped (type attr)')
 
 -- ---- CP payloads: one capture per module, own heads, unchanged keys ----
-check(#T.cpCaptures == 3, 'merged: exactly 3 AddVariables registrations (got ' .. #T.cpCaptures .. ')')
+check(#T.cpCaptures == 2, 'merged: exactly 2 AddVariables registrations (Smart + Fish reel; got ' .. #T.cpCaptures .. ')')
 local function findKey(key)
 	for _, vars in ipairs(T.cpCaptures) do if vars[key] then return vars[key] end end
 	return nil
@@ -298,19 +299,26 @@ end
 for _, k in ipairs({ 'SmartEnabled', 'SmartQuestItems', 'SmartCastMode', 'SmartAnchor', 'SmartExtra', 'SmartBindParent',
 	'SmartXhair', 'SmartIcon', 'SmartSpell', 'SmartMode' }) do
 	local e = findKey(k)
-	check(e ~= nil and e.head == 'Smart', 'merged: Smart key registered with head Smart: ' .. k)
+	check(e ~= nil and e.head == '스마트', 'merged: Smart key registered with head Smart: ' .. k)
 end
-for _, k in ipairs({ 'SoftTipVisible', 'SoftTipX', 'SoftTipY', 'SoftTipYUser' }) do
-	local e = findKey(k)
-	check(e ~= nil and e.head == 'SoftTip', 'merged: SoftTip key registered with head SoftTip: ' .. k)
+for _, k in ipairs({ 'SoftTipVisible', 'SoftTipX', 'SoftTipY', 'SoftTipYUser',
+	'FishEnabled', 'FishSound', 'FishCamera', 'FishRecast', 'FishZoomSteps' }) do
+	check(findKey(k) == nil, 'merged: ' .. k .. ' NOT registered (panel cleanup 0.13.2)')
 end
-for _, k in ipairs({ 'FishEnabled', 'FishSound', 'FishCamera', 'FishRecast', 'FishZoomSteps' }) do
-	local e = findKey(k)
-	check(e ~= nil and e.head == 'FishAssist', 'merged: Fish key registered with head FishAssist: ' .. k)
+do
+	local e = findKey('FishReelVolume')
+	check(e ~= nil and e.head == '스마트' and e.main == 'Interface',
+		'merged: FishReelVolume registered inside Smart (스마트) group')
+	for _, vars in ipairs(T.cpCaptures) do
+		for kk, ee in pairs(vars) do
+			check(ee.head ~= 'FishAssist' and ee.head ~= 'SoftTip',
+				'merged: no FishAssist/SoftTip group heads (' .. kk .. ')')
+		end
+	end
 end
 check(T.cpStore.SmartCastMode == 'aim', 'merged: Smart legacy castmode seeded once into registry')
-check(T.cpStore.SoftTipX == 5 and T.cpStore.SoftTipY == 120, 'merged: SoftTip legacy x/y seeded into registry')
-check(T.cpStore.FishZoomSteps == 3, 'merged: Fish legacy zoomSteps seeded into registry')
+check(T.cpStore.SoftTipX == nil and G.CPSoftTip.GetDB().x == 5 and G.CPSoftTip.GetDB().y == 120, 'merged: SoftTip legacy x/y stay own-db only (no registry seeding)')
+check(T.cpStore.FishZoomSteps == nil and returns.FishAssist.GetDB().zoomSteps == 3, 'merged: Fish legacy zoomSteps stays own-SV only (no registry seeding)')
 
 -- ---- slash handlers from every module ----
 for _, k in ipairs({ 'CPEQ', 'CPSMART', 'CPSOFTTIP', 'SOFTTIP', 'CPFISH' }) do
@@ -320,7 +328,7 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.1', 'merged: _G.CPEQ.Version is addon 0.13.1')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.2', 'merged: _G.CPEQ.Version is addon 0.13.2')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')

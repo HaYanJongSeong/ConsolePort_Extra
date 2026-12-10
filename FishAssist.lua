@@ -183,12 +183,12 @@ end
 --------------------------------------------------------------------------
 
 -- Own SavedVariables table: ONLY non-settings data lives here now
--- (log, learnedIDs, zoomMigrated46, cpSettingsSeeded). Settings proper
--- live in the cache below, mirrored from the ConsolePort registry when
--- CP is present (source of truth), else from defaults/legacy SV values.
+-- (log, learnedIDs, zoomMigrated46; settings keys persist here again
+-- since 0.13.2). Settings proper live in the cache below, seeded from
+-- legacy SV keys actually present in adoptDB, else defaults.
 local db = { log = {} }
-local settings = { enabled = true, sound = true, camera = true, recast = true, zoomSteps = 4 }
-local legacySettings = {}
+local settings = { enabled = true, sound = true, camera = true, recast = true, zoomSteps = 4, reelVolume = 2.0 }
+local reelSeed = nil -- SV reelVolume present at adoption (for one-time CP seed)
 local legacyCapturedFor = nil
 
 local logEvent -- forward declaration (defined below)
@@ -196,22 +196,24 @@ local function adoptDB()
 	local existing = rawget(_G, 'ConsolePort_FishAssistDB')
 	if type(existing) == 'table' then db = existing end
 	if legacyCapturedFor ~= db then
-		-- First adoption of this SV table: extract legacy setting values
-		-- into the cache (and remember them for one-time CP seeding), then
-		-- strip the setting keys from the own-SV table for good.
+		-- First adoption of this SV table: seed the cache from legacy setting
+		-- values actually present; absent keys keep the built-in defaults.
 		legacyCapturedFor = db
-		legacySettings = {}
 		for _, f in ipairs({ 'enabled', 'sound', 'camera', 'recast' }) do
 			local v = db[f]
 			if type(v) == 'boolean' then
-				legacySettings[f] = v
 				settings[f] = v
 			end
 		end
 		local zs = tonumber(db['zoomSteps'])
 		if zs ~= nil then
-			legacySettings.zoomSteps = zs
 			settings.zoomSteps = math.floor(zs)
+		end
+		local rv = tonumber(db['reelVolume'])
+		if rv ~= nil then
+			if rv < 0 then rv = 0 elseif rv > 3 then rv = 3 end
+			reelSeed = rv
+			settings.reelVolume = rv
 		end
 		local z = settings.zoomSteps
 		if z < 1 then z = 1 end
@@ -225,11 +227,14 @@ local function adoptDB()
 			logEvent('zoom-migrated', 'from=2 to=4')
 		end
 	end
-	db['enabled'] = nil
-	db['sound'] = nil
-	db['camera'] = nil
-	db['recast'] = nil
-	db['zoomSteps'] = nil
+	-- 0.13.2: settings persist in own SV again (pre-0.2.0 behavior);
+	-- applySettingValue writes cache+db together, adoptDB mirrors back.
+	db.enabled = settings.enabled
+	db.sound = settings.sound
+	db.camera = settings.camera
+	db.recast = settings.recast
+	db.zoomSteps = settings.zoomSteps
+	db.reelVolume = settings.reelVolume
 	if type(db.log) ~= 'table' then db.log = {} end
 	while #db.log > LOG_MAX do table.remove(db.log, 1) end
 	-- Persisted learned fishing IDs (db.learnedIDs[spellID] = true): normalize
@@ -268,6 +273,7 @@ local S = {
 	learnedSpellID = DEFAULT_SPELL_ID, learnedSpellName = nil,
 	soundLease = nil, soundPending = false, soundRestorePending = false,
 	cameraApplied = false, appliedYaw = nil, appliedZoom = 0,
+	camActive = false, camBaseline = nil, camTarget = nil,
 	cameraPending = false, cameraRestorePending = false,
 	routing = 'default', routingPending = false,
 	lootSeenSinceStop = false,
@@ -280,6 +286,7 @@ local S = {
 	macroAttrPending = false, driverRegistered = false, pollHandle = nil,
 	cpReady = false, cpRegistered = false, cpCallbacksRegistered = false,
 	cpDB = nil, cpData = nil, cpDefine = nil,
+	lootGen = 0, reelPlayedGen = -1,
 }
 
 --------------------------------------------------------------------------
@@ -639,18 +646,35 @@ local function setZoomAbsolute(target, phase)
 	return baseline
 end
 
--- Apply this cast's zoom: absolute (baseline + zoomSteps) when the getter
--- works, else the legacy per-step balance. Records S.zoomBaseline.
+-- Apply zoom for the CAMERA SESSION (0.13.2 redesign): the first lock of a
+-- fishing sequence records camBaseline/camTarget once; later locks in the
+-- same session re-apply the SAME absolute target (no re-baseline, no extra
+-- zoom-in). Getter path uses the absolute ticker; the step fallback applies
+-- its steps exactly once per session. Restore (restoreCamera) is the only
+-- place that returns to camBaseline and clears the session.
 local function applyZoom(phase)
 	local base = readZoom()
 	if base ~= nil then
-		S.zoomBaseline = base
-		local tgt = base - settings.zoomSteps
-		if tgt < 0 then tgt = 0 end
-		if tgt > base then tgt = base end
-		setZoomAbsolute(tgt, phase)
+		if not S.camActive then
+			S.camBaseline = base
+			S.camTarget = base - settings.zoomSteps
+			if S.camTarget < 0 then S.camTarget = 0 end
+			if S.camTarget > base then S.camTarget = base end
+			S.camActive = true
+		elseif math.abs(base - S.camTarget) < 0.05 then
+			logEvent('camera-keep', 'reason=recast-lock target=' .. fmtV(S.camTarget))
+		end
+		S.zoomBaseline = S.camBaseline
+		setZoomAbsolute(S.camTarget, phase)
 		return settings.zoomSteps
 	end
+	if S.camActive then
+		logEvent('camera-keep', 'reason=recast-lock fallbackSteps=' .. tostring(S.appliedZoom or 0))
+		return S.appliedZoom or 0
+	end
+	S.camActive = true
+	S.camBaseline = nil
+	S.camTarget = nil
 	S.zoomBaseline = nil
 	logEvent('camera-zoom-fallback-steps', 'phase=' .. tostring(phase) .. ' reason=no-getter')
 	local zoomDone = 0
@@ -670,7 +694,6 @@ local function applyZoom(phase)
 end
 
 local function applyCamera(reason)
-	if S.cameraApplied then return true end
 	if not settings.enabled or not settings.camera then
 		logEvent('camera-skip', 'reason=' .. tostring(reason) .. ' db-off')
 		return false
@@ -699,6 +722,18 @@ local function applyCamera(reason)
 		return false
 	end
 	local delta = computeYawDelta(facing, px, py, bx, by)
+	-- Per-lock yaw: unflip the previous cast's yaw before this cast's zoom/flip.
+	if S.appliedYaw ~= nil and S.appliedYaw ~= 0 then
+		local uflip = globalFn('FlipCameraYaw')
+		if uflip then
+			local okU, rU = pcall(uflip, -S.appliedYaw)
+			if not (okU and rU ~= false) then
+				logEvent('camera-error', 'FlipCameraYaw unflip-prev yaw=' .. tostring(S.appliedYaw)
+					.. ' ret=' .. fmtV(rU))
+			end
+		end
+		S.appliedYaw = nil
+	end
 	if delta == nil then
 		-- Positions/facing unreadable (live 12.x: softinteract position
 		-- may be nil/secret). The bobber is cast in front of the player,
@@ -750,7 +785,7 @@ end
 -- stop of any kind, LOOT_CLOSED, loot opened, session end) restores
 -- exactly the steps/yaw this cast applied; later triggers log a skip.
 local function restoreCamera(reason)
-	if not S.cameraApplied and S.appliedYaw == nil and S.appliedZoom == 0 then
+	if not S.camActive and not S.cameraApplied and S.appliedYaw == nil and S.appliedZoom == 0 then
 		if S.cameraRestoredThisCast then
 			S.cameraRestoredThisCast = false
 			logEvent('camera-restore-skip', 'reason=already-restored')
@@ -794,6 +829,9 @@ local function restoreCamera(reason)
 		end
 	end
 	probeCameraZoom('restore')
+	S.camActive = false
+	S.camBaseline = nil
+	S.camTarget = nil
 	S.cameraApplied = false
 	S.appliedYaw = nil
 	S.appliedZoom = 0
@@ -958,6 +996,7 @@ local function closeCastWindow(reason, detail)
 			.. (detail and (' ' .. detail) or '')
 			.. ' clearOk=' .. tostring(clearOk))
 	end
+	if reason == 'window-timeout' then restoreCamera('window-timeout') end
 	return true
 end
 
@@ -1150,18 +1189,9 @@ local function startSession(reason, opts)
 	S.channeling = true
 	S.bobberGUID = nil
 	S.bobberEntry = nil
-	-- Net-zero guarantee: never discard a previous cast's applied
-	-- zoom/yaw by resetting counters (the cumulative-zoom bug). Restore
-	-- any leftover first; stop/closed triggers normally already did.
-	if S.cameraApplied or S.appliedZoom > 0 or S.appliedYaw ~= nil then
-		restoreCamera('cast-start')
-	end
-	S.cameraApplied = false
-	S.appliedYaw = nil
-	S.appliedZoom = 0
-	S.zoomBaseline = nil
-	S.cameraFallback = false
-	S.cameraRestoredThisCast = false
+	-- Camera session (0.13.2): zoom/yaw state deliberately survives cast
+	-- boundaries; restore happens only on interrupt/window-expiry/toggle.
+	-- A previous cast's yaw is unflipped at the next lock (applyCamera).
 	S.cameraPending = false
 	S.cameraRestorePending = false
 	if opts.skipBaseline then
@@ -1172,6 +1202,7 @@ local function startSession(reason, opts)
 	S.lootSeenSinceStop = false
 	S.fishingLootSeen = false
 	S.lastFishingStopAt = nil
+	S.lootGen = (S.lootGen or 0) + 1 -- reel-boost dedupe generation (per channel start)
 	-- A new channel consumes any open recast window (reel takes over).
 	closeCastWindow('channel-start')
 	logEvent('channel-start', 'reason=' .. tostring(reason)
@@ -1206,13 +1237,17 @@ local function endSession(reason)
 		logEvent('routing-clear-deferred-combat', 'reason=' .. tostring(reason))
 	end
 	stopZoomTicker('session-end')
-	restoreCamera(reason)
+	-- Camera session survives normal stop (bite) + loot/recast window; it is
+	-- restored only on interrupted stop or toggle-off session ends.
+	if reason == 'channel-stop-interrupted' or reason == 'slash-off'
+		or reason == 'setting-off' then
+		restoreCamera(reason)
+	end
 	restoreSound(reason)
 	S.session = false
 	-- bobberGUID/bobberEntry intentionally survive the stop: the
 	-- softinteract-other window release compares against them.
 	S.baselineGUID = nil
-	S.cameraFallback = false
 	refreshRouting(reason)
 	logEvent('session-end', 'reason=' .. tostring(reason) .. ' had=' .. tostring(had))
 end
@@ -1267,7 +1302,6 @@ local function onLootOpened(autoLoot)
 	logEvent('loot-opened', 'auto=' .. tostring(autoLoot)
 		.. ' session=' .. tostring(S.session))
 	S.lootSeenSinceStop = true
-	restoreCamera('loot-opened')
 	if autoLoot == true then
 		-- Client auto-loot already took the slots (and may suppress this
 		-- event entirely in some flows; LOOT_CLOSED carries the chain).
@@ -1338,6 +1372,47 @@ local function onLootOpened(autoLoot)
 	end
 end
 
+-- Reel-in sound boost (0.13.2): the CVar lease cannot exceed 100% (live log
+-- showed both volumes already at 1.0), so replay the native reel sound kit
+-- with a volume override. Signature (wiki API:C_Sound.PlaySound, 12.1.0+):
+-- PlaySound(soundKitID [, uiSoundSubType [, forceNoDuplicates
+-- [, runFinishCallback [, overridePriority [, volumeOverride]]]]])
+-- FISHING_REEL_IN = 3407 (SoundKitConstants SOUNDKIT table).
+local FISHING_REEL_SOUNDKIT = 3407
+local function maybeReelBoost(trigger)
+	if S.reelPlayedGen == S.lootGen then return false end
+	local fishing = false
+	local fn = globalFn('IsFishingLoot')
+	if fn then
+		local ok, r = pcall(fn)
+		if ok and r == true then fishing = true end
+	end
+	if not fishing and (S.fishingLootSeen or S.lootSeenSinceStop
+		or S.lastFishingStopAt ~= nil) then
+		fishing = true -- post-fishing-stop context (loot window after a cast)
+	end
+	if not fishing then
+		logEvent('reel-boost-skip', 'trigger=' .. trigger .. ' reason=not-fishing-loot')
+		return false
+	end
+	S.reelPlayedGen = S.lootGen
+	local vol = settings.reelVolume or 2.0
+	local cs = rawget(_G, 'C_Sound')
+	local play = cs and cs.PlaySound
+	if type(play) == 'function' then
+		local ok = pcall(play, FISHING_REEL_SOUNDKIT, 'Master', true, false, nil, vol)
+		logEvent('reel-boost', 'vol=' .. tostring(vol) .. ' trigger=' .. trigger .. ' ok=' .. tostring(ok))
+	else
+		logEvent('reel-boost-skip', 'trigger=' .. trigger .. ' reason=no-csound')
+	end
+	return true
+end
+
+local function onLootReady()
+	logEvent('loot-ready', 'session=' .. tostring(S.session))
+	maybeReelBoost('loot-ready')
+end
+
 local function onLootClosed()
 	-- The recast chain keys off LOOT_CLOSED alone: with auto-loot the
 	-- client may never emit LOOT_OPENED (live v0.1.1), yet loot was taken
@@ -1346,67 +1421,74 @@ local function onLootClosed()
 	logEvent('loot-closed', 'branch=' .. branch
 		.. ' session=' .. tostring(S.session)
 		.. ' channeling=' .. tostring(S.channeling))
-	-- Camera net-zero safety trigger (works when LOOT_OPENED never fires
-	-- and if a stop event was missed): normally a skip after stop-restore.
-	restoreCamera('loot-closed')
+	-- Reel boost fallback: LOOT_READY never fired for this loot cycle.
+	if branch == 'without-opened' then maybeReelBoost('loot-closed-late') end
+	-- Camera session persists through LOOT_CLOSED (restore only on
+	-- interrupt / window-timeout / toggle, see endSession/closeCastWindow).
 	maybeOpenCastWindow('loot-closed')
 end
 
---------------------------------------------------------------------------
--- ConsolePort settings integration (v0.2.0 pilot). Idioms follow the
--- installed CP sources: AddVariables + Define/Data datapoints
--- (ConsolePort/API.lua, ConsolePort_Cursor/Database.lua),
--- CPAPI.LinkEnv (ConsolePort/Utils/Utils.lua), the db callable
--- accessor db('Settings/<var>') with the saved/default Proxy backed by
--- the ConsolePortSettings SavedVariables table
--- (ConsolePort/Model/Data/Data.lua UpdateDataSource), and
--- db:RegisterSafeCallback('Settings/<var>', fn, owner, ...) handlers
--- receiving (owner, value) or re-reading the accessor (consumers in
--- ConsolePort/Controller/*, ConsolePort_Rings/Controller/Auto.lua).
--- Guarded: with no ConsolePort/AddVariables the addon behaves exactly
--- as before from its own defaults (OptionalDeps).
---------------------------------------------------------------------------
+-- Settings (0.13.2): own-SV only, EXCEPT the single FishReelVolume CP var
+-- below, which is registered inside the Smart (스마트) panel group so the
+-- panel still shows only Smart + BugFix. applySettingValue/applyReelVolume
+-- are the single apply paths keeping cache + ConsolePort_FishAssistDB sync.
+-- Reel volume: cache + own SV are the store; CP is a view/write-through.
+local function clampReelVolume(value)
+	local n = tonumber(value)
+	if not n then return nil end
+	if n < 0 then return 0 elseif n > 3 then return 3 end
+	return n
+end
 
-local CP_VARS = {
-	{ field = 'enabled', key = 'FishEnabled' },
-	{ field = 'sound', key = 'FishSound' },
-	{ field = 'camera', key = 'FishCamera' },
-	{ field = 'recast', key = 'FishRecast' },
-	{ field = 'zoomSteps', key = 'FishZoomSteps' },
-}
-local CP_KEY = {}
-for _, v in ipairs(CP_VARS) do CP_KEY[v.field] = v.key end
-
--- Resolve the CP db object + datapoint constructors (LinkEnv idiom
--- first, GetData fallback for CP versions without CPAPI.LinkEnv).
-local function cpInit()
-	if S.cpReady then return true end
-	local cp = rawget(_G, 'ConsolePort')
-	if type(cp) ~= 'table' or type(cp.AddVariables) ~= 'function' then
+local function writeCPReelVolume(value)
+	if not S.cpReady or not S.cpDB then return false end
+	local ok, r = pcall(S.cpDB, 'Settings/FishReelVolume', value)
+	if not ok then
+		logEvent('cp-reel-write-error', 'ret=' .. fmtV(r))
 		return false
 	end
-	local cpdb, Data, Define
+	return true
+end
+
+local function applyReelVolume(value, source)
+	local n = clampReelVolume(value)
+	if n == nil then return false end
+	if settings.reelVolume == n then return true end
+	settings.reelVolume = n
+	db.reelVolume = n
+	logEvent('setting', 'reelVolume=' .. tostring(n) .. ' source=' .. tostring(source))
+	if source == 'slash' then writeCPReelVolume(n) end
+	return true
+end
+
+-- Minimal CP glue for the ONE FishReelVolume var. DataProvider reads
+-- data.head/data.main directly (ConsolePort_Config DataProvider.lua), so
+-- the datapoint fields are set explicitly to Smart's registered strings
+-- (read back from SmartEnabled when present, else the same literals).
+local function cpInit()
+	if S.cpReady then return true end
+	local cport = rawget(_G, 'ConsolePort')
+	if type(cport) ~= 'table' or type(cport.AddVariables) ~= 'function' then
+		return false
+	end
 	local cpapi = rawget(_G, 'CPAPI')
 	if type(cpapi) == 'table' and type(cpapi.LinkEnv) == 'function' then
 		local ok, def, dat, _env, d = pcall(cpapi.LinkEnv, ADDON_NAME_ARG, ADDON_ENV_ARG or {})
 		if ok and type(dat) == 'table' then
-			Define, Data, cpdb = def, dat, d
+			S.cpDefine, S.cpData, S.cpDB = def, dat, d
 		end
 	end
-	if type(cpdb) ~= 'table' and type(cp.GetData) == 'function' then
-		local ok, d = pcall(function() return cp:GetData() end)
-		if ok then cpdb = d end
+	if type(S.cpDB) ~= 'table' and type(cport.GetData) == 'function' then
+		local ok, d = pcall(function() return cport:GetData() end)
+		if ok then S.cpDB = d end
 	end
-	if type(cpdb) ~= 'table' then return false end
-	if type(Data) ~= 'table' and type(cpdb.Data) == 'table' then Data = cpdb.Data end
-	if type(Data) ~= 'table' then return false end
-	S.cpDB, S.cpData, S.cpDefine = cpdb, Data, Define
+	if type(S.cpDB) ~= 'table' then return false end
+	if type(S.cpData) ~= 'table' and type(S.cpDB.Data) == 'table' then S.cpData = S.cpDB.Data end
+	if type(S.cpData) ~= 'table' then return false end
 	S.cpReady = true
 	return true
 end
 
--- Local Define fallback mirroring CPAPI.Define semantics (head/main/sort
--- stamping) for CP builds where LinkEnv is unavailable.
 local cpHead, cpMain, cpSort = '', '', 0
 local function cpLocalDefine(v1, v2, startIndex)
 	if type(v1) == 'string' then
@@ -1420,52 +1502,81 @@ local function cpLocalDefine(v1, v2, startIndex)
 	return v1
 end
 
-local function registerCPVariables()
+local function registerFishReelVolume()
 	if S.cpRegistered or not S.cpReady then return false end
-	local cp = rawget(_G, 'ConsolePort')
+	local cport = rawget(_G, 'ConsolePort')
 	local Data = S.cpData
-	if not cp or not Data then return false end
+	if not cport or not Data then return false end
 	local define = S.cpDefine or cpLocalDefine
 	local mainLabel = rawget(_G, 'INTERFACE_LABEL')
 	if type(mainLabel) ~= 'string' then mainLabel = 'Interface' end
-	define('FishAssist', mainLabel, 2)
-	local vars = {
-		FishEnabled = define({ Data.Bool(true);
-			name = 'Enable FishAssist';
-			desc = 'Master toggle. The session lasts only while a fishing channel you cast is active.';
-		});
-		FishSound = define({ Data.Bool(true);
-			name = 'Louder Splash Sound';
-			desc = 'Raise master/SFX volume while fishing so the bobber splash is loud. Restored at channel stop.';
-		});
-		FishCamera = define({ Data.Bool(true);
-			name = 'Camera Framing';
-			desc = 'Turn and zoom the camera toward your bobber for this cast (absolute zoom, restored at stop).';
-		});
-		FishRecast = define({ Data.Bool(true);
-			name = 'Recast Window';
-			desc = 'After looting, bind PAD3 to the cast button for 10 seconds so one press recasts. Released on timeout, soft-interacting something else, combat, or toggle off.';
-		});
-		FishZoomSteps = define({ Data.Range(4, 1, 1, 8);
-			name = 'Zoom Steps';
-			desc = 'Camera distance steps in from the per-cast baseline (1-8). Applied on the next cast.';
-		});
-	}
-	local ok, r = pcall(cp.AddVariables, cp, vars)
+	local head, main = '스마트', mainLabel
+	local reg = type(S.cpDB) == 'table' and S.cpDB.Variables
+	local smartEntry = type(reg) == 'table' and reg.SmartEnabled
+	if type(smartEntry) == 'table' then
+		if type(smartEntry.head) == 'string' then head = smartEntry.head end
+		if type(smartEntry.main) == 'string' then main = smartEntry.main end
+	end
+	define('스마트', main, 2)
+	local dp = define({ Data.Range(2.0, 0.1, 0, 3);
+		name = '릴 소리 크기';
+		desc = '낚시 릴(감기) 소리 볼륨 배율입니다 (0~3, 기본 2.0 ≈ 200%). 릴 소리가 날 때 적용됩니다.';
+	})
+	dp.head = head
+	dp.main = main
+	local ok, r = pcall(cport.AddVariables, cport, { FishReelVolume = dp })
 	if ok then
 		S.cpRegistered = true
-		logEvent('cp-registered', 'vars=5 head=FishAssist')
+		logEvent('cp-reel-registered', 'head=' .. head .. ' main=' .. main)
 		return true
 	end
-	logEvent('cp-register-error', 'ret=' .. fmtV(r))
+	logEvent('cp-reel-register-error', 'ret=' .. fmtV(r))
 	return false
 end
 
--- Single apply path for a setting change (slash, CP callback, seeding
--- sync): updates the cache and runs side effects through the existing
--- session/sound/camera/window paths (combat deferral happens inside
--- those paths). Equal values are a no-op, which also dedupes the
--- callback echo of a slash write-through.
+local function registerFishReelCallback()
+	if S.cpCallbacksRegistered or not S.cpReady then return false end
+	local reg = nil
+	if type(S.cpDB.RegisterSafeCallback) == 'function' then
+		reg = 'RegisterSafeCallback'
+	elseif type(S.cpDB.RegisterCallback) == 'function' then
+		reg = 'RegisterCallback'
+	end
+	if not reg then return false end
+	local handler = function(owner, value)
+		local v = value
+		if not readable(v) and S.cpDB then
+			local ok, rv = pcall(S.cpDB, 'Settings/FishReelVolume')
+			if ok then v = rv end
+		end
+		applyReelVolume(v, 'cp-callback')
+	end
+	local ok, r = pcall(S.cpDB[reg], S.cpDB, 'Settings/FishReelVolume', handler, S)
+	if not ok then
+		logEvent('cp-reel-callback-error', 'ret=' .. fmtV(r))
+		return false
+	end
+	S.cpCallbacksRegistered = true
+	return true
+end
+
+local function initFishCP(reason)
+	if not cpInit() then return false end
+	registerFishReelVolume()
+	registerFishReelCallback()
+	if reelSeed ~= nil and not db.cpReelSeeded then
+		local raw = rawget(_G, 'ConsolePortSettings')
+		if type(raw) ~= 'table' or raw.FishReelVolume == nil then
+			writeCPReelVolume(reelSeed)
+		end
+		db.cpReelSeeded = true
+	end
+	local ok, val = pcall(S.cpDB, 'Settings/FishReelVolume')
+	if ok then applyReelVolume(val, 'cp-sync') end
+	logEvent('cp-reel-synced', 'reason=' .. tostring(reason))
+	return true
+end
+
 local function applySettingValue(field, value, source)
 	if field == 'zoomSteps' then
 		local n = num(value)
@@ -1475,12 +1586,14 @@ local function applySettingValue(field, value, source)
 		if n > 8 then n = 8 end
 		if settings.zoomSteps == n then return true end
 		settings.zoomSteps = n
+		db.zoomSteps = n
 		logEvent('setting', 'zoomSteps=' .. n .. ' source=' .. tostring(source))
 		return true
 	end
 	if type(value) ~= 'boolean' then return false end
 	if settings[field] == value then return true end
 	settings[field] = value
+	db[field] = value
 	logEvent('setting', field .. '=' .. tostring(value) .. ' source=' .. tostring(source))
 	if field == 'enabled' and not value then
 		endSession(source == 'slash' and 'slash-off' or 'setting-off')
@@ -1499,110 +1612,6 @@ local function applySettingValue(field, value, source)
 	elseif field == 'recast' and not value then
 		closeCastWindow('recast-off')
 	end
-	return true
-end
-
-local function writeCPSetting(field, value)
-	if not S.cpReady or not S.cpDB then return false end
-	local key = CP_KEY[field]
-	if not key then return false end
-	local ok, r = pcall(S.cpDB, 'Settings/' .. key, value)
-	if not ok then
-		logEvent('cp-write-error', 'var=' .. key .. ' ret=' .. fmtV(r))
-		return false
-	end
-	return true
-end
-
-local function cpHandlerFor(field)
-	return function(owner, value)
-		local v = value
-		if not readable(v) and S.cpDB then
-			local ok, rv = pcall(S.cpDB, 'Settings/' .. CP_KEY[field])
-			if ok then v = rv end
-		end
-		applySettingValue(field, v, 'cp-callback')
-	end
-end
-
-local function registerCPCallbacks()
-	if S.cpCallbacksRegistered or not S.cpReady then return false end
-	local cpdb = S.cpDB
-	local reg = nil
-	if type(cpdb.RegisterSafeCallback) == 'function' then
-		reg = 'RegisterSafeCallback'
-	elseif type(cpdb.RegisterCallback) == 'function' then
-		reg = 'RegisterCallback'
-	end
-	if not reg then
-		logEvent('cp-callback-skip', 'reason=no-register-api')
-		return false
-	end
-	for _, v in ipairs(CP_VARS) do
-		local ok, r = pcall(cpdb[reg], cpdb, 'Settings/' .. v.key, cpHandlerFor(v.field), S)
-		if not ok then
-			logEvent('cp-callback-error', 'var=' .. v.key .. ' ret=' .. fmtV(r))
-		end
-	end
-	S.cpCallbacksRegistered = true
-	logEvent('cp-callbacks', 'count=' .. #CP_VARS .. ' via=' .. reg)
-	return true
-end
-
--- One-time integration: register vars + callbacks, seed legacy own-SV
--- values into the registry where CP has no saved value yet (saved
--- presence = raw ConsolePortSettings table lookup, the Proxy backing
--- store in Data.lua UpdateDataSource), then sync the cache FROM the
--- registry (CP is the source of truth when present). Never reseeds.
-local function initCPIntegration(reason)
-	if not cpInit() then return false end
-	registerCPVariables()
-	registerCPCallbacks()
-	if not db.cpSettingsSeeded then
-		local raw = rawget(_G, 'ConsolePortSettings')
-		local seeded = 0
-		for _, v in ipairs(CP_VARS) do
-			local legacy = legacySettings[v.field]
-			if legacy ~= nil then
-				local saved = (type(raw) == 'table') and raw[v.key] or nil
-				if saved == nil then
-					local val = nil
-					if v.field == 'zoomSteps' then
-						local n = num(legacy)
-						if n then
-							val = math.floor(n)
-							if val < 1 then val = 1 end
-							if val > 8 then val = 8 end
-						end
-					elseif type(legacy) == 'boolean' then
-						val = legacy
-					end
-					if val ~= nil and writeCPSetting(v.field, val) then
-						seeded = seeded + 1
-					end
-				end
-			end
-		end
-		db.cpSettingsSeeded = true
-		logEvent('cp-seeded', 'count=' .. seeded .. ' reason=' .. tostring(reason))
-	end
-	for _, v in ipairs(CP_VARS) do
-		local ok, val = pcall(S.cpDB, 'Settings/' .. v.key)
-		if ok and readable(val) then
-			if v.field == 'zoomSteps' then
-				local n = num(val)
-				if n then
-					n = math.floor(n)
-					if n < 1 then n = 1 end
-					if n > 8 then n = 8 end
-					settings.zoomSteps = n
-				end
-			elseif type(val) == 'boolean' then
-				settings[v.field] = val
-			end
-		end
-	end
-	logEvent('cp-synced', 'reason=' .. tostring(reason))
 	return true
 end
 
@@ -1697,13 +1706,13 @@ local function handleEvent(event, ...)
 	if event == 'ADDON_LOADED' then
 		if args[1] ~= nil and args[1] ~= ADDON_NAME then return end
 		adoptDB()
-		initCPIntegration('addon-loaded')
+		initFishCP('addon-loaded')
 		resolveFishingName()
 		updateCastButtonMacro()
 		ensureDriver()
 	elseif event == 'PLAYER_LOGIN' then
 		adoptDB()
-		initCPIntegration('player-login')
+		initFishCP('player-login')
 		local okc, cid, cname = channelInfoFishing()
 		if okc then
 			if cid then S.learnedSpellID = cid end
@@ -1738,6 +1747,8 @@ local function handleEvent(event, ...)
 			end
 		end
 		considerBobber('soft-interact-event', cand)
+	elseif event == 'LOOT_READY' then
+		onLootReady()
 	elseif event == 'LOOT_OPENED' then
 		onLootOpened(args[1])
 	elseif event == 'LOOT_CLOSED' then
@@ -1828,7 +1839,6 @@ local function slash(msg)
 	local a, b = low:match('^(%S+)%s*(%S*)')
 	if a == 'on' and b == '' then
 		applySettingValue('enabled', true, 'slash')
-		writeCPSetting('enabled', true)
 		logEvent('slash-on', '')
 		if not S.channeling then
 			local okc, cid = channelInfoFishing()
@@ -1841,25 +1851,34 @@ local function slash(msg)
 		end
 	elseif a == 'off' and b == '' then
 		applySettingValue('enabled', false, 'slash')
-		writeCPSetting('enabled', false)
 		logEvent('slash-off', '')
 	elseif a == 'sound' and (b == 'on' or b == 'off') then
 		logEvent('slash-sound-' .. b, '')
 		applySettingValue('sound', b == 'on', 'slash')
-		writeCPSetting('sound', b == 'on')
 	elseif a == 'camera' and (b == 'on' or b == 'off') then
 		logEvent('slash-camera-' .. b, '')
 		applySettingValue('camera', b == 'on', 'slash')
-		writeCPSetting('camera', b == 'on')
 	elseif a == 'recast' and (b == 'on' or b == 'off') then
 		logEvent('slash-recast-' .. b, '')
 		applySettingValue('recast', b == 'on', 'slash')
-		writeCPSetting('recast', b == 'on')
+	elseif a == 'reelvol' then
+		local n = tonumber(b)
+		if b ~= '' and n then
+			applyReelVolume(n, 'slash')
+			logEvent('slash-reelvol', 'value=' .. tostring(settings.reelVolume))
+			local pf = globalFn('print')
+			if pf then pcall(pf, 'reelVolume=' .. tostring(settings.reelVolume)) end
+		else
+			logEvent('slash-reelvol-invalid', 'value=' .. b)
+			local pf = globalFn('print')
+			if pf then
+				pcall(pf, 'Usage: /cpfish reelvol <0-3> (current reelVolume=' .. tostring(settings.reelVolume) .. ')')
+			end
+		end
 	elseif a == 'zoom' then
 		local n = tonumber(b)
 		if b ~= '' and n and n == math.floor(n) and n >= 1 and n <= 8 then
 			applySettingValue('zoomSteps', n, 'slash')
-			writeCPSetting('zoomSteps', n)
 			db.zoomMigrated46 = true -- explicit choice persists across migration
 			logEvent('slash-zoom', 'steps=' .. n)
 			local pf = globalFn('print')
@@ -1875,7 +1894,7 @@ local function slash(msg)
 		local pf = globalFn('print')
 		if pf then
 			pcall(pf, 'Usage: /cpfish | /cpfish on|off | /cpfish sound on|off'
-				.. ' | /cpfish camera on|off | /cpfish recast on|off | /cpfish zoom <1-8>')
+				.. ' | /cpfish camera on|off | /cpfish recast on|off | /cpfish zoom <1-8> | /cpfish reelvol <0-3>')
 		end
 		slashStatus()
 	end
@@ -1948,7 +1967,7 @@ local function createFrames()
 			'ADDON_LOADED', 'PLAYER_LOGIN',
 			'UNIT_SPELLCAST_CHANNEL_START', 'UNIT_SPELLCAST_CHANNEL_STOP',
 			'PLAYER_SOFT_INTERACT_CHANGED',
-			'LOOT_OPENED', 'LOOT_CLOSED',
+			'LOOT_OPENED', 'LOOT_CLOSED', 'LOOT_READY',
 			'PLAYER_REGEN_DISABLED', 'PLAYER_REGEN_ENABLED',
 		}
 		for _, e in ipairs(evs) do regEvent(frames.events, e) end
