@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.7'
+M.Version = '0.13.8'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
@@ -1332,6 +1332,26 @@ end
 -- Movement can cross the radius without firing a zone event. Poll only
 -- while there are associated items, and reuse the event-driven bag snapshot.
 
+-- Coalesced soft-target refresh (0.13.8): bursts of soft-target events in
+-- one frame collapse into a single next-frame refreshIcon/presentation
+-- re-evaluation, so payload/dot/quest-area reflect the new soft target
+-- without polling. Falls back RunNextFrame -> C_Timer.After(0) -> immediate.
+local softRefreshPending = false
+local function queueSoftRefresh()
+	if softRefreshPending then return end
+	softRefreshPending = true
+	local function run()
+		softRefreshPending = false
+		ns.Presentation.refreshIcon()
+	end
+	local rf = rawget(_G, 'RunNextFrame')
+	if type(rf) == 'function' and pcall(rf, run) then return end
+	local timer = rawget(_G, 'C_Timer')
+	if timer and type(timer.After) == 'function' and pcall(timer.After, 0, run) then return end
+	softRefreshPending = false
+	run()
+end
+
 local function startProximityTicker()
 	local timer = rawget(_G, 'C_Timer')
 	if not (timer and type(timer.NewTicker) == 'function') then return end
@@ -1459,6 +1479,13 @@ local function ensureEvents()
 	-- no second (unnamed) event frame is created for the crosshair.
 	RegisterEventSafe(S.events, 'PLAYER_SOFT_ENEMY_CHANGED')
 	RegisterEventSafe(S.events, 'PLAYER_SOFT_INTERACT_CHANGED')
+	-- 0.13.8: guarded by EventValid when C_EventUtils exists; if the client
+	-- lacks PLAYER_SOFT_TARGET_CHANGED the registration is skipped and the
+	-- coalesced soft refresh below simply never fast-paths (ticker-free:
+	-- soft events still arrive via ENEMY/INTERACT).
+	RegisterEventSafe(S.events, 'PLAYER_SOFT_TARGET_CHANGED')
+	RegisterEventSafe(S.events, 'UNIT_INVENTORY_CHANGED')
+	RegisterEventSafe(S.events, 'LEARNED_SPELL_IN_TAB')
 	-- 0.11.3 (P7): re-assert the two approved CVars when ConsolePort (or any
 	-- other writer) changes them. Reuses this same event frame; no new frame.
 	RegisterEventSafe(S.events, 'CVAR_UPDATE')
@@ -1471,6 +1498,7 @@ local function ensureEvents()
 		PLAYER_REGEN_ENABLED = true, QUEST_LOG_UPDATE = true, QUEST_ACCEPTED = true,
 		QUEST_TURNED_IN = true, QUEST_WATCH_LIST_CHANGED = true, QUEST_WATCH_UPDATE = true,
 		QUEST_DATA_LOAD_RESULT = true, UNIT_QUEST_LOG_CHANGED = true,
+		UNIT_INVENTORY_CHANGED = true,
 	}
 	local function handleEvent(_, event, arg1, arg2)
 		if event == 'PLAYER_MOUNT_DISPLAY_CHANGED' then
@@ -1501,8 +1529,17 @@ local function ensureEvents()
 			end
 			return
 		end
+		if event == 'PLAYER_SOFT_TARGET_CHANGED' then
+			queueSoftRefresh()
+			local manager = rawget(_G, 'ConsolePortBarManager')
+			if manager and manager.SetSmartCrossbarPresentation then
+				manager:RefreshCrossbarPresentation()
+			end
+			return
+		end
 		if event == 'PLAYER_SOFT_ENEMY_CHANGED'
 			or event == 'PLAYER_SOFT_INTERACT_CHANGED' then
+			queueSoftRefresh()
 			-- Soft-target readiness is independent of the crosshair setting.
 			local manager = rawget(_G, 'ConsolePortBarManager')
 			if manager and manager.SetSmartCrossbarPresentation then
@@ -1537,12 +1574,14 @@ local function ensureEvents()
 			return
 		end
 		if event == 'ACTIONBAR_UPDATE_STATE' or event == 'SPELLS_CHANGED'
+			or event == 'LEARNED_SPELL_IN_TAB'
 			or event == 'PLAYER_ENTERING_WORLD' or event == 'ACTIONBAR_SLOT_CHANGED'
 			or event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'UPDATE_BINDINGS' then
 			local previousBest = ns.Actions.bestAutoItem()
 			local applied = ns.Candidates.refreshCandidates()
 			local best = ns.Actions.bestAutoItem()
 			if not applied and (event == 'UPDATE_EXTRA_ACTIONBAR' or event == 'PLAYER_ENTERING_WORLD'
+				or event == 'SPELLS_CHANGED' or event == 'LEARNED_SPELL_IN_TAB'
 				or (previousBest and previousBest.key) ~= (best and best.key)
 				or (previousBest and previousBest.meta.source) ~= (best and best.meta.source)) then
 				if inCombat() then S.pending = true

@@ -573,6 +573,10 @@ local function loadMod(opts)
 	-- Spell lookup stubs (ID -> fake name; name -> fake id).
 	local lookup = opts.spellNameLookup or nameFor
 	G.C_Spell = {
+		IsPlayerSpell = function(id)
+			if T.playerSpells then return T.playerSpells[id] == true end
+			return nil
+		end,
 		GetSpellName = function(id) return lookup(id) end,
 		GetSpellInfo = function(x)
 			if type(x) == 'number' then
@@ -3352,7 +3356,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.13.7', 'AC: version is 0.13.7')
+	check(M.Version == '0.13.8', 'AC: version is 0.13.8')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4293,7 +4297,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.13.7', 'Y: code version is 0.13.7')
+	check(M.Version == '0.13.8', 'Y: code version is 0.13.8')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4323,8 +4327,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.13.7',
-		'AI1: file scope completed despite a rejected event (version 0.13.7)')
+	check(M ~= nil and M.Version == '0.13.8',
+		'AI1: file scope completed despite a rejected event (version 0.13.8)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4335,7 +4339,9 @@ do
 	-- 0.13.0: +7 SoftTip-only events on CPSoftTipFrame (DISPLAY_SIZE_CHANGED,
 	-- UI_SCALE_CHANGED, PLAYER_SOFT_FRIEND_CHANGED, PLAYER_TARGET_CHANGED,
 	-- UPDATE_MOUSEOVER_UNIT, UNIT_SPELLCAST_START/STOP) -> 36 registered.
-	local expected = SOURCE:find("'PLAYER_MOUNT_DISPLAY_CHANGED'", 1, true) and 36
+	-- 0.13.8: +UNIT_INVENTORY_CHANGED +LEARNED_SPELL_IN_TAB
+	-- +PLAYER_SOFT_TARGET_CHANGED (guarded registrations) -> 39 registered.
+	local expected = SOURCE:find("'PLAYER_MOUNT_DISPLAY_CHANGED'", 1, true) and 39
 		or (SOURCE:find("'ACTIONBAR_UPDATE_USABLE'", 1, true) and 27 or 26)
 	check(registered == expected,
 		'AI1: the other events are registered (got ' .. tostring(registered) .. ')')
@@ -4350,7 +4356,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.13.7',
+	check(M2 ~= nil and M2.Version == '0.13.8',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4956,6 +4962,101 @@ do
 		and hasCandidate(MD, 'item:40009') ~= nil
 		and hasCandidate(MD, 'item:40009').meta.autoReason == 'unknown-locality-fallback',
 		'AV-d: markerOnly unknown never beats linked localPOI item')
+end
+
+-- AW: stale-payload revalidation + soft-target coalesced refresh (0.13.8)
+do
+	local function said(T, sub)
+		for _, pr in ipairs(T.prints) do
+			if pr:find(sub, 1, true) then return true end
+		end
+		return false
+	end
+	-- (a) assigned bag item removed -> payload clears (auto and manual), no resurrect
+	do
+		local removed = false
+		local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function()
+			G.C_Container = {
+				GetContainerNumSlots = function(bag) return (bag == 0 and not removed) and 1 or 0 end,
+				GetContainerItemID = function() return 36738 end,
+				GetContainerItemQuestInfo = function()
+					return { isQuestItem = true, isActive = true, questID = 12053 }
+				end,
+			}
+			G.C_QuestLog = {
+				IsOnQuest = function() return true end,
+				IsComplete = function() return false end,
+				GetDistanceSqToQuest = function() return 100, true end,
+			}
+			G.C_Item = { GetItemSpell = function() return 'Use', 1 end,
+				IsUsableItem = function() return true end,
+				GetItemCount = function() return removed and 0 or 1 end }
+		end })
+		check(T.button.attrs.item == 'item:36738', 'AW-a: bag quest item assigned at load')
+		M.slash('next')
+		check(M.IsCandidateActive() and T.button.attrs.item == 'item:36738',
+			'AW-a: manual pick stamped')
+		removed = true
+		T.fireEvent('BAG_UPDATE_DELAYED')
+		check(T.button.attrs.item == nil and not M.IsCandidateActive(),
+			'AW-a: item removed from bag clears manual pick + payload')
+		check(said(T, 'stale-clear reason=item-gone'), 'AW-a: item-gone stale-clear logged')
+		T.fireEvent('BAG_UPDATE_DELAYED')
+		check(T.button.attrs.item == nil and not hasCandidate(M, 'item:36738'),
+			'AW-a: removed candidate does not resurrect on next refresh')
+	end
+	-- (b) assigned spell unlearned -> clears to item path; relearn does not resurrect mode
+	do
+		local T, M = loadMod({ noEqb = true, modelOwnerBindings = true })
+		M.slash('spell 12345')
+		check(T.button.attrs.macroSpell1 ~= nil, 'AW-b: spell stamped (known/unknown API)')
+		T.playerSpells = { [12345] = false }
+		T.fireEvent('SPELLS_CHANGED')
+		check(M.GetDB().mode == 'item' and T.button.attrs.macroSpell1 == nil,
+			'AW-b: unlearned spell clears assignment to item path')
+		check(said(T, 'stale-clear reason=spell-gone'), 'AW-b: spell-gone stale-clear logged')
+		T.playerSpells[12345] = true
+		T.fireEvent('SPELLS_CHANGED')
+		check(M.GetDB().mode == 'item',
+			'AW-b: relearning does not resurrect spell mode (db.spell kept, mode stays item)')
+	end
+	-- (c) quest completes while manually picked -> cleared, no stale payload
+	do
+		local T, M = loadMod({ modelOwnerBindings = true, questItem = 'item:777' })
+		M.slash('next')
+		check(T.button.attrs.item == 'item:777' and M.IsCandidateActive(),
+			'AW-c: manual pick stamped before completion')
+		G.C_QuestLog.IsComplete = function() return true end
+		T.fireEvent('QUEST_LOG_UPDATE')
+		check(T.button.attrs.item == nil and not M.IsCandidateActive(),
+			'AW-c: quest-complete clears manual pick + payload')
+		check(said(T, 'stale-clear reason=quest-complete'), 'AW-c: quest-complete stale-clear logged')
+	end
+	-- (e) soft-target burst coalesces to exactly one refresh after flush
+	do
+		local installs = 0
+		local T, M = loadMod({ modelOwnerBindings = true,
+			iconFrames = { 'ConsolePortGroupCrossbar_PAD4' },
+			setup = function(Tx)
+				local yFrame = G.ConsolePortGroupCrossbar_PAD4
+				if yFrame then yFrame.IsVisible = function() return true end end
+				G.ConsolePortBarManager = {
+					SetSmartCrossbarPresentation = function(_, w, read)
+						installs = installs + 1
+						Tx._provider = read
+					end,
+				}
+			end })
+		local afterLoad = installs
+		for _ = 1, 5 do T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED') end
+		check(installs == afterLoad,
+			'AW-e: burst of 5 soft events does not refresh synchronously (coalesced pending)')
+		T.runTimers()
+		check(installs == afterLoad + 1,
+			'AW-e: exactly one coalesced refresh after flush')
+		local kind = T._provider and T._provider()
+		check(kind == 'item', 'AW-e: provider re-reads live payload after soft change')
+	end
 end
 
 -- AS: loot proactively loads cold data for verified active bag associations.

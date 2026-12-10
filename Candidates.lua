@@ -287,8 +287,12 @@ lootRefresh.questArea = {}
 local function collectCandidates()
 	local previous = S.candidateActive and indexedCandidate()
 	local previousKey = previous and (previous.kind .. ':' .. previous.id)
+	local loggedStale = false
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
+	-- Bag snapshot first: same cached table the bag rows below use
+	-- (invalidated by bag events before recollect).
+	S.bagQuestItems = S.bagQuestItems or scanBagQuestItems(C_QuestLog)
 	local ranks, distances, excluded, byItem = {}, {}, {}, {}
 	local blobs = {}
 	local localIDs
@@ -300,6 +304,21 @@ local function collectCandidates()
 	local function addQuestItem(itemID, questID, source, ownedQuestItem)
 		if not itemID then return end
 		local markerOnly = source == 'bag' and not questID
+		-- 0.13.8 stale gate: a questlog/watch/bag item with a provable bag
+		-- count of 0 is gone (consumed/dropped). Only an explicit readable
+		-- count of 0 gates; absent/unreadable count API keeps the candidate.
+		local itemsApi = rawget(_G, 'C_Item')
+		local getCount = itemsApi and itemsApi.GetItemCount
+		if type(getCount) == 'function' then
+			local okC, cnt = pcall(getCount, itemID)
+			if okC and readable(cnt) and type(cnt) == 'number' and cnt <= 0 then
+				if previousKey == 'item:' .. itemID then
+					loggedStale = true
+					say('CPEQ: stale-clear reason=item-gone item=' .. itemID)
+				end
+				return
+			end
+		end
 		-- A native special item or the explicit quest S.fallback is already use
 		-- evidence. Carried bag items additionally need a confirmed use spell.
 		-- Current usability (e.g. target or range) is not eligibility evidence.
@@ -435,7 +454,6 @@ local function collectCandidates()
 		end
 	end
 
-	S.bagQuestItems = S.bagQuestItems or scanBagQuestItems(C_QuestLog)
 	for _, row in ipairs(S.bagQuestItems) do
 		if row.ambiguous then byItem[row.itemID] = false end
 		if not row.ambiguous and (row.questID or not (excluded[row.itemID] or S.bagQuestItems.excluded[row.itemID])) then
@@ -477,6 +495,9 @@ local function collectCandidates()
 		addCandidate(list, seen, 'action', resolveExtraActionId(), { source = 'extra' })
 	end
 
+	if previousKey and not seen[previousKey] and not loggedStale then
+		say('CPEQ: stale-clear reason=item-gone item=' .. tostring(previous and previous.id))
+	end
 	lootRefresh.questArea.byItem = byItem
 	db.candidates = list
 	db.candidateIndex = 1

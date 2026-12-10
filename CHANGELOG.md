@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.8 - 2026-12-11
+
+- Stale-payload revalidation: questlog/watch/bag items with a provable bag count of 0 are dropped at candidate refresh (`stale-clear reason=item-gone`, incl. when the previously pinned candidate vanishes from discovery entirely); an unlearned manual spell clears to the item path on SPELLS_CHANGED/LEARNED_SPELL_IN_TAB (`reason=spell-gone`; relearning does not resurrect spell mode); a manually picked candidate whose quest completed clears instead of stamping (`reason=quest-complete`). Soft-target changes (softenemy/softinteract, plus PLAYER_SOFT_TARGET_CHANGED where the client provides it — guarded registration, ticker-free) coalesce into one next-frame presentation refresh so Y payload/range/quest-area track the new soft target. UNIT_INVENTORY_CHANGED also invalidates the bag snapshot. Smart suite: passed=983.
+
 ## 0.13.7 - 2026-12-10
 
 - Fix auto-candidate ranking: finite quest distance now outranks local-POI-only items (a far same-zone POI previously beat an actually-nearby item), and quest-blob membership (`C_Minimap.IsInsideQuestBlob`, LAB area-cue idiom, pcall/readable-guarded, re-sampled every candidate refresh) is the top tier with reason `in-quest-area`. Tier order: blob-inside (finite distance asc within tier) > finite distance asc > local POI > unknown/markerOnly. Eligibility and manual cycling semantics unchanged. Smart suite: passed=968 (new AV block: far-POI vs near, blob wins, two-blob nearer wins, blob-leaving demotion, manual override, only-candidate fallback, markerOnly never above linked).
