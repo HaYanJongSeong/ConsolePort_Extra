@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.6 - 2026-12-10
+
+- Recast-window interaction priority: while the window is open, a generation-guarded 0.25s poll (plus the PLAYER_SOFT_TARGET_CHANGED fast path where the client provides it — registration is pcall-guarded and the ticker is the backstop) releases the window with `reason=interact-target` when a non-bobber softinteract, a softfriend NPC, or an interactable hard target appears, so X interacts instead of casting. Poll ticker is cancelled on every close path. Reel (channeling) state unchanged.
+
 ## 0.13.5 - 2026-12-10
 
 - Extend the usable probe to both fishing spell IDs: 131474 (castable form) and 131476 (channel/main), each captured as `(usable, insufficientPower)` tri-state. Lock log is now `usable-at-lock id131474=<u>/<p> id131476=<u>/<p>`; the tick log flips only when either ID's usable changes (`autoarm-probe id131474=<u>/<p> id131476=<u>/<p> swimming=.. nearSpot=..`, power included on flip lines). Probe only — auto-arm triggers unchanged. Decisive live pattern: usable false inland → true at waterside independent of swimming.

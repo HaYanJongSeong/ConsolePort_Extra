@@ -287,6 +287,7 @@ local S = {
 	lootSeenSinceStop = false,
 	fishArmedAttr = '0', armedAttrPending = false, armedPendingValue = false,
 	castWindowOpen = false, castWindowGen = 0, castWindowDeadline = nil, pendingArmClear = false,
+	windowPollTicker = nil,
 	fishingLootSeen = false, lastFishingStopAt = nil,
 	cameraFallback = false, cameraRestoredThisCast = false, zoomBaseline = nil,
 	zoomTicker = nil, zoomTickerGen = 0, zoomPendingTarget = nil, zoomPendingPhase = nil,
@@ -1183,13 +1184,85 @@ local function setFishArmed(armed, reason)
 	return false
 end
 
+-- Window interaction-priority poll (0.13.6): while the recast window is
+-- open, PAD3 must stay free for a real interaction target. A 0.25s ticker
+-- (plus the PLAYER_SOFT_TARGET_CHANGED fast path when the client has it)
+-- releases the window when the player aims at something interactable that
+-- is not the bobber. Check order: softinteract (other GUID) -> softfriend
+-- (NPC talk intent; the bobber is a gameobject and never softfriend) ->
+-- hard target UnitIsInteractable. Unreadable/secret values count as absent.
+local closeCastWindow -- forward: defined just below
+local function stopWindowPoll()
+	if S.windowPollTicker then
+		local h = S.windowPollTicker
+		S.windowPollTicker = nil
+		if type(h.Cancel) == 'function' then pcall(h.Cancel, h) end
+	end
+end
+
+local function unitBool(fnName, unit)
+	local f = globalFn(fnName)
+	if type(f) ~= 'function' then return nil end
+	local ok, r = pcall(f, unit)
+	if not ok or not readable(r) then return nil end
+	if r == true then return true end
+	if r == false then return false end
+	return nil
+end
+
+local function unitGUID(unit)
+	local f = globalFn('UnitGUID')
+	if type(f) ~= 'function' then return nil end
+	local ok, g = pcall(f, unit)
+	if not ok or not readable(g) or type(g) ~= 'string' then return nil end
+	return g
+end
+
+local function checkInteractRelease()
+	if not S.castWindowOpen or S.channeling then return nil end
+	if unitBool('UnitExists', 'softinteract') == true then
+		local g = unitGUID('softinteract')
+		if g ~= nil and g ~= S.bobberGUID then return 'softinteract', g end
+	end
+	if unitBool('UnitExists', 'softfriend') == true then
+		return 'softfriend', unitGUID('softfriend')
+	end
+	if unitBool('UnitExists', 'target') == true
+		and unitBool('UnitIsInteractable', 'target') == true then
+		local g = unitGUID('target')
+		if g ~= nil and g ~= S.bobberGUID then return 'target', g end
+	end
+	return nil
+end
+
+local function pollInteractRelease()
+	local source, guid = checkInteractRelease()
+	if source then
+		closeCastWindow('interact-target', 'source=' .. source .. ' guid=' .. tostring(guid))
+	end
+end
+
+local function startWindowPoll(gen)
+	if S.windowPollTicker then return end
+	local timer = rawget(_G, 'C_Timer')
+	if type(timer) ~= 'table' or type(timer.NewTicker) ~= 'function' then return end
+	local ok, h = pcall(timer.NewTicker, 0.25, function()
+		if gen ~= S.castWindowGen or not S.castWindowOpen then
+			stopWindowPoll()
+			return
+		end
+		pollInteractRelease()
+	end)
+	if ok then S.windowPollTicker = h end
+end
+
 -- Recast window: fisharmed='1' exists ONLY here. Opens at LOOT_CLOSED
 -- after fishing loot; closes on the first of channel-start (press
 -- consumed), RECENT_WINDOW timeout, soft-interact to something that is
 -- not our bobber, combat lockdown, or session end / toggle off. Closing
 -- sets fisharmed='0' and clears bindings out of combat. Session, sound
 -- lease and camera lifecycle are independent (channel lifetime).
-local function closeCastWindow(reason, detail)
+closeCastWindow = function(reason, detail)
 	if not S.castWindowOpen then return false end
 	if reason == 'combat-lockdown' then
 		-- Suspend, don't close: the snippet lockdown branch owns PAD3 during
@@ -1200,6 +1273,7 @@ local function closeCastWindow(reason, detail)
 	end
 	S.castWindowOpen = false
 	S.castWindowGen = S.castWindowGen + 1
+	stopWindowPoll()
 	local cleared = setFishArmed(false, 'window-close-' .. tostring(reason))
 	if not cleared then
 		-- Clear failed (in combat / no owner): retry first thing on regen.
@@ -1403,6 +1477,7 @@ local function openCastWindow(reason)
 		closeCastWindow('window-timeout')
 	end
 	pcall(timer.After, RECENT_WINDOW, tick)
+	startWindowPoll(gen)
 end
 
 --------------------------------------------------------------------------
@@ -2007,6 +2082,8 @@ local function handleEvent(event, ...)
 			end
 		end
 		considerBobber('soft-interact-event', cand)
+	elseif event == 'PLAYER_SOFT_TARGET_CHANGED' then
+		pollInteractRelease()
 	elseif event == 'LOOT_READY' then
 		onLootReady()
 	elseif event == 'LOOT_OPENED' then
@@ -2255,7 +2332,7 @@ local function createFrames()
 		local evs = {
 			'ADDON_LOADED', 'PLAYER_LOGIN',
 			'UNIT_SPELLCAST_CHANNEL_START', 'UNIT_SPELLCAST_CHANNEL_STOP',
-			'PLAYER_SOFT_INTERACT_CHANGED',
+			'PLAYER_SOFT_INTERACT_CHANGED', 'PLAYER_SOFT_TARGET_CHANGED',
 			'LOOT_OPENED', 'LOOT_CLOSED', 'LOOT_READY',
 			'PLAYER_REGEN_DISABLED', 'PLAYER_REGEN_ENABLED',
 		}

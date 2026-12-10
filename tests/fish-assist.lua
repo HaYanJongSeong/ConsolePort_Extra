@@ -52,7 +52,7 @@ local GLOBALS_TO_CLEAR = {
 	'UnitHasLootInteraction', 'UnitIsInInteractRange', 'UnitIsGameObject',
 	'ConsolePort', 'CPAPI', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	'IsFishingLoot', 'GetNumLootItems', 'GetLootSlotInfo', 'LootSlot', 'CloseLoot',
-	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'GetInventoryItemID', 'C_Sound', 'IsSwimming', 'IsUsableSpell',
+	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'GetInventoryItemID', 'C_Sound', 'IsSwimming', 'IsUsableSpell', 'UnitExists', 'UnitIsInteractable',
 }
 
 local ALLOWED_NEW_GLOBALS = {
@@ -162,8 +162,21 @@ local function loadMod(opts)
 	end
 	G.UnitGUID = function(unit)
 		if unit == 'softinteract' then return T.softGUID end
+		if unit == 'softfriend' then return T.softFriendGUID end
+		if unit == 'target' then return T.targetGUID end
 		if unit == 'player' then return 'Player-1-ABC' end
 		return nil
+	end
+	G.UnitExists = function(unit)
+		if T.existsUnits and T.existsUnits[unit] ~= nil then return T.existsUnits[unit] end
+		if unit == 'softinteract' then return T.softGUID ~= nil end
+		if unit == 'softfriend' then return T.softFriendGUID ~= nil end
+		if unit == 'target' then return T.targetGUID ~= nil end
+		return false
+	end
+	G.UnitIsInteractable = function(unit)
+		if unit == 'target' then return T.targetInteractable or false end
+		return false
 	end
 	G.UnitPosition = function(unit)
 		local p = T.positions[unit]
@@ -2129,6 +2142,101 @@ do
 	T.tick()
 	check(countEvent(M, 'autoarm-probe') == 2 and logHas(T, 'id131476=nil/'),
 		'Y3: secret usable value samples as nil and logs the flip')
+end
+
+-- Y4: window interaction priority (0.13.6) -- poll + fast-path release
+do
+	local function countEvent(Mx, ev)
+		local n = 0
+		for _, e in ipairs(Mx.GetLog()) do if e.event == ev then n = n + 1 end end
+		return n
+	end
+	local function stopNormal(T)
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	end
+	local function lockBobber(T, guid)
+		T.softGUID = guid
+		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', guid)
+	end
+	local function windowPollTicker(T)
+		for _, h in ipairs(T.tickers) do
+			if h.interval == 0.25 then return h end
+		end
+		return nil
+	end
+	-- (a) softfriend appears during window -> released before press (poll path)
+	local T, M = loadMod({ cp = true })
+	local bob = goGUID(35591, 'wp1')
+	startFishing(T, 131476)
+	lockBobber(T, bob)
+	stopNormal(T)
+	check(M.GetState().castWindowOpen and bindingTo(T, 'ConsolePortFishAssistCast'),
+		'Y4-a: window bound to cast after stop')
+	T.softFriendGUID = goGUID(11, 'npc1')
+	local clearsBefore = T.clearBindings
+	T.tick()
+	check(not M.GetState().castWindowOpen and logHas(T, 'reason=interact-target')
+		and logHas(T, 'source=softfriend'),
+		'Y4-a: softfriend poll releases window before any press')
+	check(M.GetState().routing == 'default' and T.clearBindings > clearsBefore,
+		'Y4-a: cast binding cleared on release (PAD3 back to default/interact)')
+	-- (f) poll ticker cancelled after close: further ticks do nothing
+	local pollH = windowPollTicker(T)
+	check(pollH ~= nil and pollH.cancelled == true, 'Y4-f: window poll ticker cancelled on close')
+	local releasesBefore = countEvent(M, 'cast-bind-release')
+	T.tick()
+	check(countEvent(M, 'cast-bind-release') == releasesBefore,
+		'Y4-f: no further release checks after close (ticker stopped)')
+	-- fast path: PLAYER_SOFT_TARGET_CHANGED releases immediately (no tick)
+	local TF, MF = loadMod({ cp = true })
+	startFishing(TF, 131476)
+	lockBobber(TF, goGUID(35591, 'wp2'))
+	stopNormal(TF)
+	TF.softFriendGUID = goGUID(11, 'npc2')
+	TF.fireEvent('PLAYER_SOFT_TARGET_CHANGED')
+	check(not MF.GetState().castWindowOpen and logHas(TF, 'source=softfriend'),
+		'Y4-a2: PLAYER_SOFT_TARGET_CHANGED fast path releases window')
+	-- (b) softinteract other GUID via poll (no event fired)
+	local T2, M2 = loadMod({ cp = true })
+	startFishing(T2, 131476)
+	lockBobber(T2, goGUID(35591, 'wp3'))
+	stopNormal(T2)
+	T2.softGUID = goGUID(35591, 'other-object')
+	T2.tick()
+	check(not M2.GetState().castWindowOpen and logHas(T2, 'source=softinteract'),
+		'Y4-b: other softinteract GUID releases via poll')
+	-- (c) softinteract == bobberGUID stays open
+	local T3, M3 = loadMod({ cp = true })
+	local bob3 = goGUID(35591, 'wp4')
+	startFishing(T3, 131476)
+	lockBobber(T3, bob3)
+	stopNormal(T3)
+	T3.softGUID = bob3
+	T3.tick()
+	check(M3.GetState().castWindowOpen, 'Y4-c: softinteract == bobber GUID stays open')
+	-- (d) hard target: enemy (not interactable) stays; interactable NPC releases
+	local T4, M4 = loadMod({ cp = true })
+	startFishing(T4, 131476)
+	lockBobber(T4, goGUID(35591, 'wp5'))
+	stopNormal(T4)
+	T4.targetGUID = goGUID(12, 'enemy1')
+	T4.targetInteractable = false
+	T4.tick()
+	check(M4.GetState().castWindowOpen, 'Y4-d: hard-target enemy (not interactable) stays open')
+	T4.targetInteractable = true
+	T4.tick()
+	check(not M4.GetState().castWindowOpen and logHas(T4, 'source=target'),
+		'Y4-d: hard-target interactable releases window')
+	-- (e) secret GUID: unreadable counts as absent, no release, no error
+	local T5, M5 = loadMod({ cp = true })
+	startFishing(T5, 131476)
+	lockBobber(T5, goGUID(35591, 'wp6'))
+	stopNormal(T5)
+	T5.secrets[SECRET] = true
+	T5.softGUID = SECRET
+	T5.tick()
+	check(M5.GetState().castWindowOpen and countEvent(M5, 'error') == 0,
+		'Y4-e: secret softinteract GUID -> no release, no error')
 end
 
 -- Z: no stray globals in any scenario
