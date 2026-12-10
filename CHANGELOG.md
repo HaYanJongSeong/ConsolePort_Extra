@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.4 - 2026-12-10
+
+- Auto-arm gains a swimming signal: with FishAutoArm on, the sound lease also pre-arms while `IsSwimming("player")` is true (no remembered spot needed) and disarms with `reason=left-water` when leaving the water away from any spot. Remembered-spot arming/hysteresis unchanged.
+- Usable probe logging (probe only, no behavior gate): `C_Spell.IsSpellUsable(learnedFishingID or 131476)` sampled in the auto-arm tick (change-only `autoarm-probe usable=.. swimming=.. nearSpot=..`) and once per bobber lock (`usable-at-lock=..`) to prove/disprove a water gate from live logs.
+
 ## 0.13.3 - 2026-12-10
 
 - Fix recast-window resurrection: the window now stores an absolute deadline; combat lockdown suspends (not closes) the window, expiry during combat records a pending arm clear retried first on regen (logged `cast-bind-clear reason=regen-retry`), and regen only rebinds while still before the deadline — past it the window closes instead of resurrecting indefinitely.

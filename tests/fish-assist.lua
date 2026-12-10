@@ -52,7 +52,7 @@ local GLOBALS_TO_CLEAR = {
 	'UnitHasLootInteraction', 'UnitIsInInteractRange', 'UnitIsGameObject',
 	'ConsolePort', 'CPAPI', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	'IsFishingLoot', 'GetNumLootItems', 'GetLootSlotInfo', 'LootSlot', 'CloseLoot',
-	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'GetInventoryItemID', 'C_Sound',
+	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'GetInventoryItemID', 'C_Sound', 'IsSwimming', 'IsUsableSpell',
 }
 
 local ALLOWED_NEW_GLOBALS = {
@@ -228,7 +228,11 @@ local function loadMod(opts)
 		if type(x) == 'number' then return SPELL_NAMES[x] end
 		return x, nil, nil, nil, nil, nil, nil
 	end
+	if not opts.noSwimAPI then
+		G.IsSwimming = function() return T.isSwimming or false end
+	end
 	G.C_Spell = {
+		IsSpellUsable = not opts.noUsableAPI and function() return T.usableSpell end or nil,
 		GetSpellInfo = function(x)
 			if type(x) == 'number' then
 				if SPELL_NAMES[x] then return { name = SPELL_NAMES[x], spellID = x } end
@@ -2014,6 +2018,76 @@ do
 	TT.tick()
 	check(TT.cvars.Sound_SFXVolume == '0.4' and countEvent(MT, 'sound-restore') == 2,
 		'Y-B: leaving spot restores lease exactly once')
+end
+
+-- Y2: swimming auto-arm source + usable probe (0.13.4)
+do
+	local function countEvent(Mx, ev)
+		local n = 0
+		for _, e in ipairs(Mx.GetLog()) do if e.event == ev then n = n + 1 end end
+		return n
+	end
+	local function stopNormal(T)
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	end
+	local function lockBobber(T, guid)
+		T.softGUID = guid
+		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', guid)
+	end
+	-- (a) swimming arms at unknown location (pole+OOC), exits water disarms.
+	local T, M = loadMod({ cp = true })
+	T.fireSlash('autoarm on')
+	T.isSwimming = true
+	T.usableSpell = true
+	T.tick()
+	check(M.GetState().autoArmed == true and logHas(T, 'reason=swimming'),
+		'Y2-a: swimming arms at unknown location')
+	check(T.cvars.Sound_SFXVolume == '1', 'Y2-a: swim arm pre-applies sound lease')
+	check(countEvent(M, 'autoarm-probe') == 1 and logHas(T, 'usable=true'),
+		'Y2-c: usable flip to true logged once (autoarm-probe)')
+	T.tick()
+	check(countEvent(M, 'autoarm-probe') == 1, 'Y2-c: steady usable value does not re-log')
+	T.usableSpell = false
+	T.tick()
+	check(countEvent(M, 'autoarm-probe') == 2 and logHas(T, 'usable=false'),
+		'Y2-c: usable flip to false logged once more')
+	T.isSwimming = false
+	T.tick()
+	check(M.GetState().autoArmed == false and logHas(T, 'reason=left-water'),
+		'Y2-a: exiting water disarms (left-water)')
+	check(T.cvars.Sound_SFXVolume == '0.4', 'Y2-a: lease restored after leaving water')
+	-- (d) usable-at-lock logged on bobber lock (known-fishable moment)
+	local T2, M2 = loadMod({ cp = true })
+	T2.usableSpell = true
+	startFishing(T2, 131476)
+	lockBobber(T2, goGUID(35591, 'lk1'))
+	check(logHas(T2, 'usable-at-lock') and logHas(T2, 'usable=true'),
+		'Y2-d: usable-at-lock logged at bobber lock')
+	-- (e) IsSwimming absent: spot path unaffected, swim source inert.
+	local T3, M3 = loadMod({ cp = true, noSwimAPI = true })
+	T3.positions.player = { 300, 300, 0, 1000 }
+	startFishing(T3, 131476)
+	lockBobber(T3, goGUID(35591, 'lk2')) -- records spot at player pos
+	stopNormal(T3)
+	T3.fireSlash('autoarm on')
+	T3.tick()
+	check(M3.GetState().autoArmed == true,
+		'Y2-e: spot arm still works with IsSwimming absent')
+	T3.positions.player = { 340, 300, 0, 1000 }
+	T3.tick()
+	check(M3.GetState().autoArmed == false and logHas(T3, 'reason=left-spot'),
+		'Y2-e: absent swim API disarms via left-spot, no crash/no swim arm')
+	-- (b) spot arm with swimming false (remembered-spot source still works).
+	local T4, M4 = loadMod({ cp = true })
+	T4.positions.player = { 400, 400, 0, 1000 }
+	startFishing(T4, 131476)
+	lockBobber(T4, goGUID(35591, 'lk3'))
+	stopNormal(T4)
+	T4.isSwimming = false
+	T4.fireSlash('autoarm on')
+	T4.tick()
+	check(M4.GetState().autoArmed == true and logHas(T4, 'reason=in-spot'),
+		'Y2-b: remembered-spot arm still works with swimming=false')
 end
 
 -- Z: no stray globals in any scenario

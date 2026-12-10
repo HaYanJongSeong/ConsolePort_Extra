@@ -278,7 +278,8 @@ local S = {
 	baselineGUID = nil, bobberGUID = nil, bobberEntry = nil,
 	learnedSpellID = DEFAULT_SPELL_ID, learnedSpellName = nil,
 	soundLease = nil, soundPending = false, soundRestorePending = false,
-	leaseSources = {}, autoArmed = false, autoTicker = nil,
+	leaseSources = {}, autoArmed = false, autoTicker = nil, autoViaSwim = false,
+	lastProbeUsable = nil,
 	cameraApplied = false, appliedYaw = nil, appliedZoom = 0,
 	camActive = false, camBaseline = nil, camTarget = nil,
 	cameraPending = false, cameraRestorePending = false,
@@ -594,43 +595,88 @@ end
 local function disarmAuto(reason)
 	if not S.autoArmed then return false end
 	S.autoArmed = false
+	S.autoViaSwim = false
 	releaseLease('autoarm', 'autoarm-off')
 	logEvent('autoarm-off', 'reason=' .. tostring(reason))
 	return true
 end
 
+-- Swim/usable probes (0.13.4): IsSwimming is the only in-liquid boolean in
+-- the pinned client tree; whether C_Spell.IsSpellUsable(131476) is itself
+-- water-gated is undocumented, so changes are logged for live correlation
+-- (autoarm-probe on change only; usable-at-lock once per lock).
+local function sampleSwimming()
+	local f = globalFn('IsSwimming')
+	if type(f) ~= 'function' then return nil end
+	local ok, r = pcall(f, 'player')
+	if not ok or not readable(r) or type(r) ~= 'boolean' then return nil end
+	return r
+end
+
+local function sampleUsable()
+	local id = S.learnedSpellID or 131476
+	local fn = nil
+	local cs = rawget(_G, 'C_Spell')
+	if type(cs) == 'table' and type(cs.IsSpellUsable) == 'function' then
+		fn = cs.IsSpellUsable
+	end
+	if not fn then fn = globalFn('IsUsableSpell') end
+	if type(fn) ~= 'function' then return nil end
+	local ok, r = pcall(fn, id)
+	if not ok or not readable(r) then return nil end
+	if r == true then return true end
+	if r == false then return false end
+	return nil
+end
+
 local function autoTick()
 	if not settings.autoArm then return end
+	local swim = sampleSwimming()
+	local x, y, mapID, posOk
 	local upos = globalFn('UnitPosition')
-	if not upos then return end
-	local ok, x, y, _z, mapID = pcall(upos, 'player')
-	if not (ok and readable(x) and readable(y) and readable(mapID)
-		and type(mapID) == 'number' and type(x) == 'number' and type(y) == 'number') then
-		return -- unreadable position: hold state, no flapping
-	end
-	local spots = db.spots
-	if type(spots) ~= 'table' then spots = {} end
-	local within15, within20 = false, false
-	for _, sp in ipairs(spots) do
-		if sp.mapID == mapID then
-			local dx, dy = x - sp.x, y - sp.y
-			local d2 = dx * dx + dy * dy
-			if d2 <= 225 then within15 = true end
-			if d2 <= 400 then within20 = true end
+	if upos then
+		local ok, rx, ry, _z, rmap = pcall(upos, 'player')
+		if ok and readable(rx) and readable(ry) and readable(rmap)
+			and type(rmap) == 'number' and type(rx) == 'number' and type(ry) == 'number' then
+			posOk, x, y, mapID = true, rx, ry, rmap
 		end
+	end
+	local within15, within20 = false, false
+	if posOk then
+		local spots = db.spots
+		if type(spots) ~= 'table' then spots = {} end
+		for _, sp in ipairs(spots) do
+			if sp.mapID == mapID then
+				local dx, dy = x - sp.x, y - sp.y
+				local d2 = dx * dx + dy * dy
+				if d2 <= 225 then within15 = true end
+				if d2 <= 400 then within20 = true end
+			end
+		end
+	end
+	local usable = sampleUsable()
+	if usable ~= S.lastProbeUsable then
+		S.lastProbeUsable = usable
+		logEvent('autoarm-probe', 'usable=' .. tostring(usable)
+			.. ' swimming=' .. tostring(swim) .. ' nearSpot=' .. tostring(within15))
 	end
 	if not S.autoArmed then
 		if not (S.session and S.channeling) and not inCombat()
-			and poleEquipped() and within15 then
+			and poleEquipped() and (within15 or swim == true) then
 			S.autoArmed = true
+			S.autoViaSwim = (swim == true)
 			acquireLease('autoarm', 'autoarm-on')
-			logEvent('autoarm-on', 'reason=in-spot')
+			logEvent('autoarm-on', 'reason=' .. (within15 and swim == true
+				and 'in-spot+swimming' or (swim == true and 'swimming' or 'in-spot')))
 		end
 	else
+		if swim == true then S.autoViaSwim = true end
 		local reason
 		if inCombat() then reason = 'combat'
 		elseif not poleEquipped() then reason = 'pole-gone'
-		elseif not within20 then reason = 'left-spot' end
+		elseif posOk and not within20 and swim ~= true then
+			reason = S.autoViaSwim and 'left-water' or 'left-spot'
+		end
 		if reason then disarmAuto(reason) end
 	end
 end
@@ -1055,6 +1101,9 @@ local function considerBobber(source, guidOverride)
 		.. ' source=' .. tostring(source) .. ' ' .. softSample())
 	recordSpot()
 	applyCamera('bobber-lock')
+	local lockUsable = sampleUsable()
+	S.lastProbeUsable = lockUsable
+	logEvent('usable-at-lock', 'usable=' .. tostring(lockUsable))
 	return true
 end
 
