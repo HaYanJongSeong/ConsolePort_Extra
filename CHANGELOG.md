@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.7 - 2026-12-10
+
+- Fix auto-candidate ranking: finite quest distance now outranks local-POI-only items (a far same-zone POI previously beat an actually-nearby item), and quest-blob membership (`C_Minimap.IsInsideQuestBlob`, LAB area-cue idiom, pcall/readable-guarded, re-sampled every candidate refresh) is the top tier with reason `in-quest-area`. Tier order: blob-inside (finite distance asc within tier) > finite distance asc > local POI > unknown/markerOnly. Eligibility and manual cycling semantics unchanged. Smart suite: passed=968 (new AV block: far-POI vs near, blob wins, two-blob nearer wins, blob-leaving demotion, manual override, only-candidate fallback, markerOnly never above linked).
+
 ## 0.13.6 - 2026-12-10
 
 - Recast-window interaction priority: while the window is open, a generation-guarded 0.25s poll (plus the PLAYER_SOFT_TARGET_CHANGED fast path where the client provides it — registration is pcall-guarded and the ticker is the backstop) releases the window with `reason=interact-target` when a non-bobber softinteract, a softfriend NPC, or an interactable hard target appears, so X interacts instead of casting. Poll ticker is cancelled on every close path. Reel (channeling) state unchanged.

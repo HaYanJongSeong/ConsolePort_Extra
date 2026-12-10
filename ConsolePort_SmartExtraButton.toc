@@ -1,6 +1,6 @@
 ## Interface: 120105, 120107, 16001
 ## Title: ConsolePort Extra
-## Version: 0.13.6
+## Version: 0.13.7
 ## Notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist modules; folder ConsolePort_SmartExtraButton). Smart module (Core/Candidates/Actions/Presentation/Crosshair): CPEQButton quest item / assigned AoE spell / native extra action two-press sequence (/cpsmart, /cpeq), module master toggle SmartEnabled (/cpsmart on|off), quest-item toggle SmartQuestItems. Crosshair module: the merged SoftTip crosshair+tooltip supplement (/cpsofttip), effective when SmartXhair and SoftTipVisible are both on. FishAssist module: fishing session assist (/cpfish). Settings stay where they were (Smart*/SoftTip*/Fish* ConsolePort groups; CPEQDB character, CPSoftTipDB + ConsolePort_FishAssistDB account). This addon writes NO SAVED key bindings. Old standalone folders ConsolePort_SoftTip and ConsolePort_FishAssist must be disabled (ConsolePort_BugFix stays a separate companion addon).
 ## SavedVariablesPerCharacter: CPEQDB
 ## SavedVariables: CPSoftTipDB, ConsolePort_FishAssistDB

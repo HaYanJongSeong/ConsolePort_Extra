@@ -253,11 +253,31 @@ end
 
 -- Proximity ranks eligible items; it does not decide eligibility.
 local NEARBY_QUEST_DISTANCE_SQ = 1000 * 1000
+
+-- Quest-blob membership (LAB area-cue idiom, LibActionButton
+-- CrossbarFlag: pcall + readable guards, boolean result only).
+local function questInsideBlob(questID)
+	if not questID then return false end
+	local cm = rawget(_G, 'C_Minimap')
+	local fn = cm and cm.IsInsideQuestBlob
+	if type(fn) ~= 'function' then return false end
+	local ok, v = pcall(fn, questID)
+	return ok and readable(v) and v == true
+end
+
+-- Ranking tiers (0.13.7): autoEligible first (unchanged), then
+--   1. inside the quest blob (blob-inside beats everything linked)
+--   2. finite quest distance ascending (nil = farthest)
+--   3. local POI without blob/finite distance
+--   4. markerOnly (unknown-locality bag markers) last among equals
+-- Finite distance now outranks localPOI: a far same-zone POI must not beat
+-- an actually-nearby item. Blob is re-sampled on every collectCandidates
+-- (per-scan cache only), so the proximity ticker sees players leave blobs.
 local function rankBefore(a, b)
 	if a.autoEligible ~= b.autoEligible then return a.autoEligible end
-	if a.localPOI ~= b.localPOI then return a.localPOI end
-	if a.nearby ~= b.nearby then return a.nearby end
+	if a.blob ~= b.blob then return a.blob end
 	if a.distance ~= b.distance then return (a.distance or math.huge) < (b.distance or math.huge) end
+	if a.localPOI ~= b.localPOI then return a.localPOI end
 	if a.markerOnly ~= b.markerOnly then return not a.markerOnly end
 	return a.order < b.order
 end
@@ -270,6 +290,7 @@ local function collectCandidates()
 	local list, seen = {}, {}
 	local C_QuestLog = rawget(_G, 'C_QuestLog')
 	local ranks, distances, excluded, byItem = {}, {}, {}, {}
+	local blobs = {}
 	local localIDs
 	local function questItem(index, questID)
 		local itemID, hiddenID = itemIdFromQuestInfo(index, questID, C_QuestLog)
@@ -324,7 +345,11 @@ local function collectCandidates()
 		local location = distances[questID]
 		local distance = location and location.distance
 		local offContinent = location and location.offContinent
+		if questID and blobs[questID] == nil then
+			blobs[questID] = questInsideBlob(questID)
+		end
 		local rank = { localPOI = not offContinent and localIDs[questID] == true, distance = distance,
+			blob = questID and blobs[questID] or false,
 			nearby = distance ~= nil and distance <= NEARBY_QUEST_DISTANCE_SQ,
 			markerOnly = markerOnly,
 			order = prior and prior.order or #list + 1 }
@@ -332,10 +357,11 @@ local function collectCandidates()
 		local reason = markerOnly and 'unknown-locality-fallback' or not questID and 'no-quest-id'
 			or not active and 'quest-not-active' or completed and 'quest-complete'
 			or not hasUseSpell and 'no-use-spell'
-			or rank.localPOI and 'local-poi' or rank.nearby and 'nearby'
+			or rank.blob and 'in-quest-area' or rank.nearby and 'nearby' or rank.localPOI and 'local-poi'
 			or distance and 'distant-fallback' or offContinent and 'off-continent-fallback'
 			or 'unknown-locality-fallback'
-		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible, autoReason = reason }
+		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible, autoReason = reason,
+			inBlob = rank.blob or false }
 		if not prior then
 			addCandidate(list, seen, 'item', itemID, meta)
 			ranks[key] = rank

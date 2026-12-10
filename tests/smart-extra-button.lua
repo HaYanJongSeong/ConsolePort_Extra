@@ -814,7 +814,7 @@ local function loadMod(opts)
 		G.HasExtraActionBar = opts.legacyHasExtraActionBar
 	end
 	if opts.itemUsable then
-		G.C_Item = G.C_Item or {}
+	G.C_Item = G.C_Item or {}
 		function G.C_Item.IsUsableItem(id)
 			T.candidateCalls.usable = T.candidateCalls.usable or {}
 			T.candidateCalls.usable[id] = true
@@ -863,6 +863,7 @@ local function loadMod(opts)
 		}
 		G.GetQuestLogSpecialItemInfo = function() return T.questItem end
 	end
+	G.C_Minimap = { IsInsideQuestBlob = function(id) return T.blobQuests and T.blobQuests[id] or false end }
 	G.C_Item = G.C_Item or {}
 	G.C_Item.IsUsableItem = G.C_Item.IsUsableItem or function() return true end
 	if opts.setup then opts.setup(T) end
@@ -1365,7 +1366,7 @@ do
 	end
 	G.C_QuestLog.GetDistanceSqToQuest = function(id) return distances[id], id ~= 1004 end
 	T.fireEvent('ZONE_CHANGED_NEW_AREA')
-	check(auto(103), 'P-auto: confirmed local quest beats the first and nearer nonlocal items')
+	check(auto(102), 'P-auto: finite nearer distance (20) beats far local POI (200) under 0.13.7 tiers')
 	mapID = 78
 	T.fireEvent('ZONE_CHANGED_INDOORS')
 	check(auto(102), 'P-auto: valid nearer distance wins without local POIs; off-continent ignored')
@@ -1375,7 +1376,7 @@ do
 	check(manual == 'item:103', 'P-auto: explicit cycling selects the next ranked item')
 	mapID = 77
 	T.fireEvent('QUEST_LOG_UPDATE')
-	check(M.GetCandidate().key == manual and M.GetCandidateIndex() == 1
+	check(M.GetCandidate().key == manual and M.GetCandidateIndex() == 2
 		and attrs.macroItem1 == useSoft('item:103'), 'P-auto: explicit kind:id survives re-ranking')
 	G.GetQuestLogSpecialItemInfo = function(i) if i ~= 3 then return 'item:' .. (100 + i) end end
 	T.fireEvent('QUEST_LOG_UPDATE')
@@ -3351,7 +3352,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.13.6', 'AC: version is 0.13.6')
+	check(M.Version == '0.13.7', 'AC: version is 0.13.7')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4292,7 +4293,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.13.6', 'Y: code version is 0.13.6')
+	check(M.Version == '0.13.7', 'Y: code version is 0.13.7')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4322,8 +4323,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.13.6',
-		'AI1: file scope completed despite a rejected event (version 0.13.6)')
+	check(M ~= nil and M.Version == '0.13.7',
+		'AI1: file scope completed despite a rejected event (version 0.13.7)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4349,7 +4350,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.13.6',
+	check(M2 ~= nil and M2.Version == '0.13.7',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4641,7 +4642,7 @@ do
 	G.C_Map = { GetBestMapForUnit = function() return 88 end }
 	G.C_QuestLog.GetQuestsOnMap = function() return { { questID = 703, mapID = 88, isQuestStart = false } } end
 	T.fireEvent('ZONE_CHANGED_NEW_AREA')
-	check(a.item == 'item:503', 'AN: exact current-map objective qualifies without a distance')
+	check(a.item == 'item:501', 'AN: finite far distance beats current-map POI without distance (0.13.7 tiers)')
 	complete[703] = true
 	T.fireEvent('QUEST_LOG_UPDATE')
 	check(a.item == 'item:501' and not hasCandidate(M, 'item:503'), 'AN: completed bag-only quest clears')
@@ -4852,6 +4853,109 @@ do
 	marker = hasCandidate(M, 'item:36738')
 	check(marker and marker.meta.questID == 12053 and marker.meta.source == 'bag' and #M.GetCandidates() == 2,
 		'AR: a verified stack retains its association over the no-ID duplicate')
+end
+
+-- AV: ranking tiers (0.13.7) -- blob > finite distance > localPOI > markerOnly
+do
+	local function setupRank(T)
+		T.distances = {}
+		T.poiQuests = {}
+		T.blobQuests = {}
+		G.C_QuestLog = {
+			GetNumQuestLogEntries = function() return 2 end,
+			GetInfo = function(i) return { questID = 20000 + i, questLogIndex = i } end,
+			GetQuestIDForLogIndex = function(i) return 20000 + i end,
+			IsOnQuest = function() return true end,
+			IsComplete = function() return false end,
+			GetQuestsOnMap = function()
+				local rows = {}
+				for qid in pairs(T.poiQuests) do
+					rows[#rows + 1] = { questID = qid, mapID = 88, isQuestStart = false }
+				end
+				return rows
+			end,
+			GetDistanceSqToQuest = function(id)
+				local d = T.distances[id]
+				if d ~= nil then return d, true end
+				return nil, false
+			end,
+		}
+		G.GetQuestLogSpecialItemInfo = function(i)
+			return i == 1 and 'item:40001' or 'item:40002'
+		end
+		G.C_Map = { GetBestMapForUnit = function() return 88 end }
+		G.C_Item = { GetItemSpell = function() return 'Use', 1 end,
+			IsUsableItem = function() return true end }
+		G.C_Container = {
+			GetContainerNumSlots = function() return 0 end,
+			GetContainerItemID = function() return nil end,
+			GetContainerItemQuestInfo = function() return {} end,
+		}
+	end
+	-- (a) far localPOI (nil dist) vs near finite no-POI -> near wins
+	local T, M = loadMod({ noEqb = true, modelOwnerBindings = true, setup = setupRank })
+	T.distances = { [20002] = 10000 }
+	T.poiQuests = { [20001] = true }
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.item == 'item:40002'
+		and hasCandidate(M, 'item:40002').meta.autoReason == 'nearby',
+		'AV-a: finite near (100yd) beats far localPOI with nil distance')
+	-- (b) blob item nil-dist beats far localPOI AND beats near finite
+	T.blobQuests[20001] = true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.item == 'item:40001'
+		and hasCandidate(M, 'item:40001').meta.autoReason == 'in-quest-area'
+		and hasCandidate(M, 'item:40001').meta.inBlob == true,
+		'AV-b: blob-inside nil-distance beats finite near and localPOI')
+	-- (c) two blob items: nearer finite wins
+	T.distances = { [20001] = 40000, [20002] = 100 }
+	T.blobQuests[20002] = true
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.item == 'item:40002',
+		'AV-c: nearer of two blob items wins (finite distance within tier)')
+	-- blob+nil (20001) vs finite-near non-blob (20002): blob tier wins
+	T.blobQuests[20002] = false
+	T.distances = { [20001] = nil, [20002] = 100 }
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.item == 'item:40001',
+		'AV-c: blob+nil-dist beats non-blob finite near')
+	-- (g) blob leaving demotes on refresh
+	T.blobQuests[20001] = false
+	T.blobQuests[20002] = false
+	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.item == 'item:40002',
+		'AV-g: blob leaving (re-read on refresh) demotes to finite-near winner')
+	-- (f) manual selection overrides ranking
+	check(M.GetCandidateIndex() == 1, 'AV-f: indexed candidate is ranking winner before manual cycle')
+	M.slash('next')
+	check(T.button.attrs.item == 'item:40001' and M.IsCandidateActive(),
+		'AV-f: manual next overrides ranking pick')
+	-- (e) only-candidate far item still auto-assigned (fallback preserved)
+	local T5, M5 = loadMod({ noEqb = true, modelOwnerBindings = true, setup = setupRank })
+	G.C_QuestLog.GetNumQuestLogEntries = function() return 1 end
+	T5.distances = { [20001] = 4000000 }
+	T5.fireEvent('QUEST_LOG_UPDATE')
+	check(T5.button.attrs.item == 'item:40001'
+		and hasCandidate(M5, 'item:40001').meta.autoReason == 'distant-fallback',
+		'AV-e: only far candidate still auto-assigned (distant fallback)')
+	-- (d) markerOnly bag unknown never beats a linked tier
+	local TD, MD = loadMod({ noEqb = true, modelOwnerBindings = true, setup = function(Tx)
+		setupRank(Tx)
+		G.C_Container = {
+			GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
+			GetContainerItemID = function() return 40009 end,
+			GetContainerItemQuestInfo = function()
+				return { isQuestItem = true, isActive = true }
+			end,
+		}
+	end })
+	TD.distances = {}
+	TD.poiQuests = { [20001] = true }
+	TD.fireEvent('BAG_UPDATE_DELAYED')
+	check(TD.button.attrs.item == 'item:40001'
+		and hasCandidate(MD, 'item:40009') ~= nil
+		and hasCandidate(MD, 'item:40009').meta.autoReason == 'unknown-locality-fallback',
+		'AV-d: markerOnly unknown never beats linked localPOI item')
 end
 
 -- AS: loot proactively loads cold data for verified active bag associations.

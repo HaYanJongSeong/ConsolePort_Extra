@@ -13,7 +13,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 
 로드 순서: Core → Candidates → Actions → Presentation → Crosshair → FishAssist. 모듈 간 호출은 `ns.<Module>.<fn>`으로 호출 시점에 해석한다(전역 `ConsolePortExtraSmartNS`).
 
-현재 버전: **0.13.6** (창 상호작용 우선순위). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.6, SoftTip 0.6.9, FishAssist 0.2.0.
+현재 버전: **0.13.7** (퀘스트 랭킹 티어 수정). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.7, SoftTip 0.6.9, FishAssist 0.2.0.
 
 **구 애드온 정리(배포 시 부모가 처리):** 독립 폴더 `ConsolePort_SoftTip`, `ConsolePort_FishAssist`는 이 병합본으로 대체되므로 **사용 안 함**으로 둔다(두 벌 동시 로드 금지 — 같은 SV/프레임 이름이 충돌한다). `ConsolePort_BugFix`는 별도 동반 애드온으로 그대로 둔다.
 
@@ -48,6 +48,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 - 매크로는 자동 생성(없을 때만), 바인딩은 사용자가 게임 UI에서 지정: `CPEQ_Y`(`/click CPEQButton`), `CPEQ_Clear`(`/cleartarget`).
 - 십자선은 SoftTip 모듈이 소유하고 Smart는 `CPSoftTip` API로 공유한다(병합본에서는 SoftTip이 항상 같은 애드온 안에 있다). SoftTip이 꺼져 있으면 자체 `CPEQCrosshairFrame`을 쓴다.
 - 1번 누름 `soft`(기본): 수동 hostile 타깃 → softenemy → softinteract → bare cast. `aim`: 조준 시작만. 전투 중 변경은 `pending`으로 미뤄 전투 종료 시 반영.
+- 자동 후보 랭킹 (0.13.7): ① 퀘스트 블롭 안(`C_Minimap.IsInsideQuestBlob`) ② 유한 거리 오름차순 ③ 로컬 POI ④ 알 수 없는 위치(마커 포함). 먼 로컬 POI 아이템보다 실제로 가까운 아이템이 우선하며, 블롭 안 아이템은 거리와 무관하게 이긴다. 블롭 상태는 매 수집마다 다시 읽어 이동하면 다음 틱에 강등된다. 수동 순환(`/cpsmart next`)은 랭킹과 무관하게 선택을 유지한다.
 
 ## SoftTip 모듈
 
