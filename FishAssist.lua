@@ -187,15 +187,20 @@ end
 -- since 0.13.2). Settings proper live in the cache below, seeded from
 -- legacy SV keys actually present in adoptDB, else defaults.
 local db = { log = {} }
+_G.ConsolePort_FishAssistDB = db -- 0.13.10: guarantee the SV global exists from module load on
 local settings = { enabled = true, sound = true, camera = true, recast = true, zoomSteps = 4, reelVolume = 2.0, autoArm = false }
 local reelSeed = nil -- SV reelVolume present at adoption (for one-time CP seed)
 local autoArmSeed = nil -- SV autoArm present at adoption (for one-time CP seed)
 local legacyCapturedFor = nil
+local dbReadyLogged = false
 
 local logEvent -- forward declaration (defined below)
 local function adoptDB()
 	local existing = rawget(_G, 'ConsolePort_FishAssistDB')
 	if type(existing) == 'table' then db = existing end
+	-- 0.13.10: assign FIRST, before any capture/mirror work that could error
+	-- on a fresh profile (Deck SV was absent despite the module loading).
+	_G.ConsolePort_FishAssistDB = db
 	if legacyCapturedFor ~= db then
 		-- First adoption of this SV table: seed the cache from legacy setting
 		-- values actually present; absent keys keep the built-in defaults.
@@ -257,6 +262,11 @@ local function adoptDB()
 	end
 	db.learnedIDs = clean
 	_G.ConsolePort_FishAssistDB = db
+	if not dbReadyLogged then
+		dbReadyLogged = true
+		logEvent('db-ready', 'spots=' .. tostring(type(db.spots) == 'table' and #db.spots or 0)
+			.. ' zoomSteps=' .. tostring(settings.zoomSteps))
+	end
 end
 
 logEvent = function(event, detail)
@@ -1264,13 +1274,10 @@ end
 -- lease and camera lifecycle are independent (channel lifetime).
 closeCastWindow = function(reason, detail)
 	if not S.castWindowOpen then return false end
-	if reason == 'combat-lockdown' then
-		-- Suspend, don't close: the snippet lockdown branch owns PAD3 during
-		-- combat; the deadline keeps running (expiry tick still fires) and
-		-- regen rebinds only if still within it (see PLAYER_REGEN_ENABLED).
-		logEvent('cast-bind-suspend', 'reason=combat-lockdown deadline=' .. fmtV(S.castWindowDeadline))
-		return true
-	end
+	-- 0.13.10: combat-lockdown is a FULL close (was a suspend in 0.13.3):
+	-- the snippet lockdown branch owns PAD3 during combat, and the window
+	-- must never resurrect after combat into post-combat X presses. The
+	-- pendingArmClear retry on regen still applies (attr clear only).
 	S.castWindowOpen = false
 	S.castWindowGen = S.castWindowGen + 1
 	stopWindowPoll()
@@ -1576,6 +1583,10 @@ end
 local function maybeOpenCastWindow(reason)
 	if not settings.enabled or not settings.recast then
 		logEvent('cast-window-skip', 'reason=db-off ' .. tostring(reason))
+		return false
+	end
+	if inCombat() then
+		logEvent('cast-window-skip', 'reason=combat ' .. tostring(reason))
 		return false
 	end
 	if S.channeling then

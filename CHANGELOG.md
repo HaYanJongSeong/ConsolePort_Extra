@@ -652,3 +652,8 @@ button not clickable" are covered.
   nothing (`iconSlot=missing`).
 - A leftover `AddOns/ConsolePort_ExtraQuestButton/` folder from the previous
   name loads a second copy; remove it manually after approval.
+
+## 0.13.10
+
+- FishAssist: combat start fully closes the recast window (no post-combat resurrection); window refuses to open in combat.
+- FishAssist: SavedVariables global is assigned at load so the diagnostic log persists on fresh profiles (Deck).
