@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.9 - 2026-12-13
+
+- Hide LimitedLuaResources capacity-changed notice lines from chat display (global and per-addon variants): a one-time, pcall-guarded `ChatFrame_MessageEventHandler` secure hook installed at PLAYER_LOGIN drops only informational `capacity changed to …` lines (CHAT_MSG_SYSTEM); anything containing `exceed` and all other/non-string messages pass untouched. Display-only filter — no CVar writes and no log-file suppression claim.
+
 ## 0.13.8 - 2026-12-11
 
 - Stale-payload revalidation: questlog/watch/bag items with a provable bag count of 0 are dropped at candidate refresh (`stale-clear reason=item-gone`, incl. when the previously pinned candidate vanishes from discovery entirely); an unlearned manual spell clears to the item path on SPELLS_CHANGED/LEARNED_SPELL_IN_TAB (`reason=spell-gone`; relearning does not resurrect spell mode); a manually picked candidate whose quest completed clears instead of stamping (`reason=quest-complete`). Soft-target changes (softenemy/softinteract, plus PLAYER_SOFT_TARGET_CHANGED where the client provides it — guarded registration, ticker-free) coalesce into one next-frame presentation refresh so Y payload/range/quest-area track the new soft target. UNIT_INVENTORY_CHANGED also invalidates the bag snapshot. Smart suite: passed=983.

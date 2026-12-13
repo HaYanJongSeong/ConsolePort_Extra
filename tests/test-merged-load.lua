@@ -181,7 +181,34 @@ G.UnitIsGameObject = function() return false end
 G.UnitCanAttack = function() return false end
 G.UnitIsEnemy = function() return false end
 G.GetMouseFocus = function() return nil end
-G.hooksecurefunc = function() end
+T.hookCounts = {}
+G.hooksecurefunc = function(a, b, c)
+	if type(a) == 'string' and type(b) == 'function' then
+		T.hookCounts[a] = (T.hookCounts[a] or 0) + 1
+		local orig = G[a]
+		G[a] = function(...)
+			local hr = b(...)
+			if hr == true then return true end
+			if orig then return orig(...) end
+		end
+		return true
+	end
+	if type(a) == 'table' and type(b) == 'string' and type(c) == 'function' then
+		local orig = a[b]
+		a[b] = function(self, ...)
+			local r = orig and orig(self, ...)
+			c(self, ...)
+			return r
+		end
+		return true
+	end
+	return false
+end
+G.ChatFrame_MessageEventHandler = function(frame, event, arg1)
+	T.chatLog = T.chatLog or {}
+	T.chatLog[#T.chatLog + 1] = arg1
+	return nil
+end
 G.INTERFACE_LABEL = 'Interface'
 G.SlashCmdList = {}
 
@@ -330,7 +357,7 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.8', 'merged: _G.CPEQ.Version is addon 0.13.8')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.9', 'merged: _G.CPEQ.Version is addon 0.13.9')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')
@@ -365,6 +392,42 @@ end
 check(G.CPSoftTip ~= nil and G.CPSoftTip.AcquiredOwners ~= nil
 	and G.CPSoftTip.AcquiredOwners['ConsolePort_SmartExtraButton'] == true,
 	'merged: Crosshair module holds Smart claim (payload published through shared crosshair)')
+
+-- ---- chat capacity-notice filter (0.13.9): installed at PLAYER_LOGIN ----
+do
+	local frame = { name = 'ChatFrame1' }
+	local function dispatch(text)
+		return G.ChatFrame_MessageEventHandler(frame, 'CHAT_MSG_SYSTEM', text)
+	end
+	local function logged(text)
+		for _, v in ipairs(T.chatLog or {}) do if v == text then return true end end
+		return false
+	end
+	check((T.hookCounts['ChatFrame_MessageEventHandler'] or 0) == 1,
+		'merged: capacity filter hook installed once at login')
+	local globalLine = 'LimitedLuaResources: Global capacity for FontString changed to 50000'
+	check(dispatch(globalLine) == true and not logged(globalLine),
+		'merged: global capacity-changed line filtered')
+	local addonLine = 'LimitedLuaResources: Addon capacity for Font changed to 300'
+	check(dispatch(addonLine) == true and not logged(addonLine),
+		'merged: per-addon capacity-changed line filtered')
+	local bareAddonLine = 'Addon capacity for Font changed to 300'
+	check(dispatch(bareAddonLine) == true and not logged(bareAddonLine),
+		'merged: bare addon capacity line filtered')
+	local exceedLine = 'LimitedLuaResources: Global capacity for FontString exceeded (50000)'
+	check(dispatch(exceedLine) ~= true and logged(exceedLine),
+		'merged: capacity-exceeded warning passes through')
+	local normalLine = 'Somebody says hello'
+	check(dispatch(normalLine) ~= true and logged(normalLine),
+		'merged: normal chat passes through')
+	check(dispatch(42) ~= true and logged(42),
+		'merged: non-string message passes through untouched')
+	fireAll('PLAYER_LOGIN')
+	check((T.hookCounts['ChatFrame_MessageEventHandler'] or 0) == 1,
+		'merged: second login does not double-install the filter hook')
+	check(dispatch(globalLine) == true and not logged(globalLine),
+		'merged: filter still active after second login')
+end
 
 realPrint(('RESULT passed=%d failed=%d'):format(passed, failed))
 if failed > 0 then os.exit(1) end

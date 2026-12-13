@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.8'
+M.Version = '0.13.9'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
@@ -1332,6 +1332,41 @@ end
 -- Movement can cross the radius without firing a zone event. Poll only
 -- while there are associated items, and reuse the event-driven bag snapshot.
 
+-- LimitedLuaResources capacity notices (chat display filter, 0.13.9):
+-- the client prints informational "[N]otice" lines at login when it grows
+-- Font/FontString capacity. They are not errors. Filter ONLY capacity-
+-- changed lines at the CHAT_MSG_SYSTEM handler (returning true suppresses
+-- display); anything containing 'exceed' and all other messages pass.
+-- Display-only: no CVar writes, and saved chat logs are unaffected claims
+-- are intentionally not made (the filter acts before AddMessage).
+local chatFilterInstalled = false
+local function isCapacityNotice(text)
+	if type(text) ~= 'string' then return false end
+	if text:find('exceed', 1, true) then return false end
+	if text:find('LimitedLuaResources:', 1, true)
+		and text:find('capacity', 1, true) and text:find('changed to', 1, true) then
+		return true
+	end
+	if text:match('^Addon capacity ') and text:find('changed to', 1, true) then
+		return true
+	end
+	return false
+end
+
+local function installChatFilter()
+	if chatFilterInstalled then return true end
+	local hook = rawget(_G, 'hooksecurefunc')
+	if type(hook) ~= 'function' then return false end
+	local ok = pcall(hook, 'ChatFrame_MessageEventHandler', function(_, event, arg1)
+		if event == 'CHAT_MSG_SYSTEM' and isCapacityNotice(arg1) then
+			return true -- handled: suppress display of this notice line only
+		end
+		return nil
+	end)
+	if ok then chatFilterInstalled = true end
+	return ok
+end
+
 -- Coalesced soft-target refresh (0.13.8): bursts of soft-target events in
 -- one frame collapse into a single next-frame refreshIcon/presentation
 -- re-evaluation, so payload/dot/quest-area reflect the new soft target
@@ -1618,6 +1653,7 @@ local function ensureEvents()
 			return
 		end
 		if event == 'PLAYER_LOGIN' then
+			installChatFilter()
 			-- Re-assert after a fresh login in case load order differs.
 			-- (Retry CP integration in case ConsolePort appeared late;
 			-- seeding stays one-time and sync dedupes against the cache.)
