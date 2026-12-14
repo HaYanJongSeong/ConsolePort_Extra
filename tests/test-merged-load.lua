@@ -352,8 +352,8 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.12', 'merged: _G.CPEQ.Version is addon 0.13.12')
-check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.13', 'merged: _G.CPEQ.Version is addon 0.13.13')
+check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.10', 'merged: CPSoftTip.Version keeps module 0.6.10')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')
 check(type(G.CPSoftTip.AcquireCrosshair) == 'function', 'merged: SoftTip public API present for Smart sharing')

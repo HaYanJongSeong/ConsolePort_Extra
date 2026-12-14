@@ -746,7 +746,7 @@ do
   check(line:find("cursorActive=unknown", 1, true)
     and line:find("unitMatch=unknown", 1, true),
     "arbitration: restricted or throwing reads are unknown")
-  globalTooltip.IsOwned, globalTooltip.IsVisible, globalTooltip.GetUnit = nil, nil, nil
+  globalTooltip.IsOwned, globalTooltip.GetUnit = nil, nil
   _G.UnitGUID, _G.ConsolePort = nil, nil
   clearUnits()
 end
@@ -868,6 +868,86 @@ do
   uninstallMockCP()
 end
 
+-- Wild pets do not require a patched targeting handler.
+do
+  clearUnits()
+  local cursor, focus, level = false, {}, 7
+  WorldFrame = focus
+  GetMouseFoci = function() return {focus} end
+  ConsolePort = { IsCursorActive = function() return cursor end }
+  ConsolePortTargetingHandler = nil
+  UnitIsWildBattlePet = function(unit) return unitNames[unit] ~= "NPC" end
+  UnitBattlePetLevel = function() return level end
+  local _, f, t = loadAddon({})
+  function t:AddLine(text) self.lines = self.lines + 1; self[self.lines] = text end
+  local function tick() f.scripts.OnUpdate(f, 0.3) end
+  inCombat = false
+  existsUnits.softinteract, unitNames.softinteract = true, "토끼"
+  login(f)
+  check(t.shown and t[1] == "토끼" and t[2] == "야생 전투 애완동물 · 레벨 7" and not t.unitSet,
+    "wild: stock CP without failure signal")
+  local motion, kind, species, owned, calls = true, 5, 42, "보유: 1/3", 0
+  function WorldFrame:IsMouseMotionFocus() return motion end
+  focus = nil
+  UnitBattlePetType = function() return kind end
+  BATTLE_PET_NAME_5 = "동물"
+  UnitBattlePetSpeciesID = function() return species end
+  C_PetJournal = {GetOwnedBattlePetString = function(id)
+    calls = calls + 1
+    assert(id == species)
+    return owned
+  end}
+  fire(f, "UPDATE_MOUSEOVER_UNIT")
+  check(t.shown and t[2] == "야생 전투 애완동물 · 레벨 7 · 동물" and t[3] == owned,
+    "wild: localized type and ownership with empty focus and world motion")
+  tick(); tick(); check(calls == 1, "wild: journal cached while active")
+  cursor = true; tick(); check(not t.shown, "wild: cursor overrides world motion")
+  cursor, motion = false, false; tick(); check(not t.shown, "wild: no motion focus")
+  motion, kind, species = true, SECRET, SECRET
+  tick(); check(t.shown and t.lines == 2 and t[2] == "야생 전투 애완동물 · 레벨 7" and calls == 1,
+    "wild: secret IDs keep base without journal access")
+  kind, species, owned = nil, 43, SECRET
+  tick(); check(t.shown and t.lines == 2, "wild: nil type and secret ownership keep base")
+  species, owned = 44, nil
+  tick(); check(t.shown and t.lines == 2, "wild: nil ownership keeps base")
+  C_PetJournal.GetOwnedBattlePetString = function() error("restricted") end
+  UnitBattlePetType = function() error("restricted") end
+  species = 45
+  tick(); check(t.shown and t.lines == 2, "wild: throwing optional reads keep base")
+  UnitBattlePetType, UnitBattlePetSpeciesID, C_PetJournal, BATTLE_PET_NAME_5 = nil, nil, nil, nil
+  focus = WorldFrame
+  for _, key in ipairs({"BattlePetTooltip", "FloatingBattlePetTooltip", "ConsolePortPopupMenuTooltip"}) do
+    _G[key] = newFrame("Frame")
+    tick(); check(not t.shown, "wild: yield to " .. key)
+    _G[key] = nil
+    tick(); check(t.shown, "wild: retry after " .. key)
+  end
+  globalTooltip:Show(); check(not t.shown, "wild: global takeover")
+  globalTooltip:Hide(); tick(); check(t.shown, "wild: global release")
+  existsUnits.mouseover, unitNames.mouseover = true, "NPC"
+  tick(); check(not t.shown, "wild: unrelated hover blocks soft pet")
+  unitNames.mouseover = "다람쥐"
+  tick(); check(t.shown and t[1] == "다람쥐", "wild: mouseover wins")
+  level = SECRET; tick(); check(not t.shown, "wild: protected level")
+  level = 8; tick(); check(t.shown, "wild: protected level recovers")
+  secretTokens.mouseover = true; tick(); check(not t.shown, "wild: protected hover")
+  clearUnits()
+  existsUnits.softfriend, unitNames.softfriend = true, "고양이"
+  tick(); check(t.shown and t[1] == "고양이", "wild: switch to friend")
+  slash("off"); tick(); check(not t.shown, "wild: setting off")
+  slash("on"); tick(); check(t.shown, "wild: setting on")
+  local readLevel = UnitBattlePetLevel
+  UnitBattlePetLevel = function() error("restricted") end
+  tick(); check(not t.shown, "wild: throwing API")
+  UnitBattlePetLevel = readLevel
+  cursor = true; tick(); check(not t.shown, "wild: cursor")
+  cursor, focus = false, UIParent; tick(); check(not t.shown, "wild: UI focus")
+  focus, inCombat = WorldFrame, true; tick(); check(not t.shown, "wild: combat")
+  inCombat = false; tick(); check(t.shown, "wild: combat ends")
+  clearUnits(); tick(); check(not t.shown, "wild: despawn")
+  WorldFrame, GetMouseFoci, ConsolePort, UnitIsWildBattlePet, UnitBattlePetLevel = nil, nil, nil, nil, nil
+end
+
 -- V) version: toc ## Version == code Version == _G.CPSoftTip.Version --------
 do
   local f = io.open(scriptDir .. "/../ConsolePort_SmartExtraButton.toc", "r")
@@ -881,12 +961,12 @@ do
   end
   check(tocVer ~= nil, "V: toc declares ## Version")
   local nsV = loadAddon({})
-   check(nsV.Version == "0.6.9", "V: code version is 0.6.9")
+   check(nsV.Version == "0.6.10", "V: code version is 0.6.10")
   check(_G.CPSoftTip ~= nil and _G.CPSoftTip.Version == nsV.Version,
     "V: _G.CPSoftTip.Version exposes the code version")
   -- Merged addon (0.12.0): toc ## Version is the addon-level version;
-  -- the SoftTip module keeps its own VERSION (0.6.9) for its status print.
-  check(tocVer == "0.13.12",
+  -- the SoftTip module keeps its own VERSION (0.6.10) for its status print.
+  check(tocVer == "0.13.13",
     ("V: merged toc Version is the addon version (%s)"):format(tostring(tocVer)))
   local before = #printed
   slash("status")

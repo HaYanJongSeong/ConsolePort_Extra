@@ -262,7 +262,7 @@ M.GetCrosshair = function() return crosshairFrame end
 M.SetCrosshairEnabled = setCrosshairEnabled
 M.SetCrosshairY = setCrosshairY
 
-local VERSION = '0.6.9'
+local VERSION = '0.6.10'
 local ADDON_NAME = ADDON_NAME_ARG or "ConsolePort_SmartExtraButton" -- merged addon folder (0.12.0); claim key below unchanged
 _G.CPSoftTip = ns
 ns.Version = VERSION -- public field: readable in-game as _G.CPSoftTip.Version
@@ -299,6 +299,7 @@ local SOFT_CVARS = {
 }
 -- ConsolePort tooltips that may already describe the soft target. Read-only.
 local CP_TOOLTIPS = {
+  "BattlePetTooltip", "FloatingBattlePetTooltip", "PetBattlePrimaryUnitTooltip",
   "ConsolePortPopupMenuTooltip",
   "ConsolePortLootButtonTooltip",
   "ConsolePortCredits",
@@ -318,7 +319,7 @@ local adopted = false
 local adoptedFromDisk = false
 -- Settings live in CPSoftTipDB only (0.13.2: no CP registry vars for SoftTip;
 -- slash + defaults are the only writers, db is the SV table itself).
-local activeAttempt, consumedAttempt
+local activeAttempt, consumedAttempt, activePet
 local globalTipWatched, globalOwnerWatched = false, false
 local lastState
 local pollElapsed = 0
@@ -582,7 +583,7 @@ local function ReadTooltipGUID(token)
 end
 
 local function ClearTooltipIdentity()
-  activeAttempt = nil
+  activeAttempt, activePet = nil, nil
 end
 
 local function SuppressTooltip()
@@ -612,9 +613,100 @@ local function MayShowFallback()
   return true
 end
 
+local function OptionalPetID(fn, token)
+  if type(fn) ~= "function" then return end
+  local ok, id = pcall(fn, token)
+  if ok and not Secret(id) and type(id) == "number" and id > 0 then return id end
+end
+
+local function PetOwnership(species)
+  return C_PetJournal.GetOwnedBattlePetString(species)
+end
+
+-- Only a verified wild pet bypasses the native failure handshake. Never
+-- substitute a soft unit for an existing (even unrelated) mouseover.
+local function ReadWildPet()
+  local combat = InCombatLockdown()
+  if Secret(combat) then return false end
+  if combat then return end
+  local token = "mouseover"
+  local hover = PublicBool(UnitExists(token))
+  if hover == nil then return false end
+  if hover then
+    local wild = PublicBool(UnitIsWildBattlePet(token))
+    if wild == nil then return false end
+    if not wild then return end
+  else
+    token = nil
+    for _, candidate in ipairs({"softinteract", "softfriend"}) do
+      local exists = PublicBool(UnitExists(candidate))
+      if exists == nil then return false end
+      if exists then
+        local wild = PublicBool(UnitIsWildBattlePet(candidate))
+        if wild == nil then return false end
+        if wild then token = candidate; break end
+      end
+    end
+    if not token then return end
+  end
+  -- false means a pet claim is blocked, not an ordinary native attempt.
+  if PublicBool(ConsolePort:IsCursorActive()) ~= false then return false end
+  local focus = GetMouseFoci()
+  if Secret(focus) or not WorldFrame or type(focus) ~= "table" then return false end
+  if #focus == 0 then
+    if PublicBool(WorldFrame:IsMouseMotionFocus()) ~= true then return false end
+  elseif #focus ~= 1 or Secret(focus[1]) or focus[1] ~= WorldFrame then
+    return false
+  end
+  local name = UnitName(token)
+  if Secret(name) or type(name) ~= "string" or name == "" then return false end
+  local level = UnitBattlePetLevel and UnitBattlePetLevel(token)
+  if Secret(level) then return false end
+  local text = "야생 전투 애완동물"
+  if type(level) == "number" and level > 0 then text = text .. " · 레벨 " .. level end
+  return token, name, text
+end
+
+local function ShowWildPet(token, name, base)
+  local text = base
+  local typeID = OptionalPetID(UnitBattlePetType, token)
+  local label = typeID and rawget(_G, "BATTLE_PET_NAME_" .. typeID)
+  if not Secret(label) and type(label) == "string" and label ~= "" then text = text .. " · " .. label end
+  local species = OptionalPetID(UnitBattlePetSpeciesID, token)
+  -- Cache even unavailable ownership until the displayed pet changes or hides.
+  local identity = name .. "\n" .. text .. "\n" .. (species or "")
+  if activePet == token and activeAttempt == identity and tip:IsShown() then return end
+  SuppressTooltip()
+  tip:ClearLines()
+  GameTooltip_SetDefaultAnchor(tip, UIParent)
+  tip:AddLine(name)
+  tip:AddLine(text, 1, 1, 1)
+  if species and C_PetJournal then
+    local ok, owned = pcall(PetOwnership, species)
+    if ok and not Secret(owned) and type(owned) == "string" and owned ~= "" then
+      tip:AddLine(owned, 1, 1, 1)
+    end
+  end
+  local unit, currentName, currentText = ReadWildPet()
+  if token ~= unit or name ~= currentName or base ~= currentText or not MayShowFallback() then
+    SuppressTooltip()
+    return
+  end
+  activePet, activeAttempt = token, identity
+  tip:Show()
+end
+
 local function UpdateTooltip()
   local ok, id = pcall(ReadNativeFailure)
   local safe, allowed = pcall(MayShowFallback)
+  if safe and allowed and type(UnitIsWildBattlePet) == "function" then
+    local read, token, name, text = pcall(ReadWildPet)
+    if not read or token ~= nil then
+      if ok and id then consumedAttempt = id end
+      if not read or not token or not pcall(ShowWildPet, token, name, text) then SuppressTooltip() end
+      return
+    end
+  end
   if not ok or not id or not safe or not allowed then
     if ok and id then consumedAttempt = id end
     SuppressTooltip()
@@ -903,6 +995,7 @@ local function SlashHandler(msg)
     local _, _, mouseover = TooltipToken()
     local displaying = activeAttempt ~= nil and tip:IsShown()
     local token, source = displaying and "mouseover" or nil, displaying and "native-failure" or "none"
+    if displaying and activePet then token, source = activePet, "wild-pet" end
     print(("CPSoftTip status: version=%s | ownCrosshair=%s | crosshairOwners=%d | anchorY=%.1f (%s) | explicitOffset=%s (%.1f) | cpTooltip=%s | visible=%s | tooltipUnit=%s | source=%s | fallback=%s | mouseover=%s | replaces=%s[%s]"):format(
       tostring(ns.Version),
       tostring(db and db.visible == true), OwnerCount(), base, tostring(mode),

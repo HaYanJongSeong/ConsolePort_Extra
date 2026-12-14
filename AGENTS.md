@@ -1,7 +1,7 @@
 # Agent notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist)
 
 One addon, folder `ConsolePort_SmartExtraButton` (unchanged so the installed
-enable state carries over), toc Title **ConsolePort Extra**, version **0.13.12**.
+enable state carries over), toc Title **ConsolePort Extra**, version **0.13.13**.
 Since 0.12.0 the former standalone addons are modules in one folder; since
 0.13.0 the Smart module is split by feature seam and SoftTip is merged into
 the Crosshair module. Toc load order: `Core.lua`, `Candidates.lua`,
