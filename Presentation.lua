@@ -533,6 +533,8 @@ function lootRefresh.readSmartCrossbarPayload()
 	return kind, id, texture, 'unknown'
 end
 
+local PurgeCPEQButtonDispatchers;
+
 local function refreshSmartCrossbar()
 	local manager = rawget(_G, 'ConsolePortBarManager')
 	local hasSeam = manager and manager.SetSmartCrossbarPresentation
@@ -548,6 +550,7 @@ local function refreshSmartCrossbar()
 	if hasSeam then
 		manager:SetSmartCrossbarPresentation(widget, lootRefresh.readSmartCrossbarPayload)
 	end
+	PurgeCPEQButtonDispatchers()
 	return true
 end
 
@@ -639,6 +642,28 @@ local function applyWiring()
 	end
 end
 
+-- 12.1.7 secrets: CPEQButton template OnLoad registers it with Blizzard's
+-- action dispatchers, and mixin Update can re-register it after action
+-- changes (its no-action branch also clears eventsRegistered); its
+-- OnEvent -> Update -> SetCooldown path rejects secret cooldown values
+-- on this addon-created secure button. Purge idempotently (same pattern
+-- as LAB); Smart updates CPEQButton itself.
+function PurgeCPEQButtonDispatchers()
+	local button = S.button;
+	if not button then return end;
+	local central = ActionBarActionEventsFrame and ActionBarActionEventsFrame.frames;
+	local registered = central and central[button];
+	if registered then central[button] = nil; end
+	local frames = ActionBarButtonEventsFrame and ActionBarButtonEventsFrame.frames;
+	if frames and (registered or button.eventsRegistered ~= true) then
+		frames[button] = nil;
+		for i = #frames, 1, -1 do
+			if frames[i] == button then table.remove(frames, i) end;
+		end
+	end
+	button.eventsRegistered = true;
+end
+
 local function ensureButton()
 	if S.button then return S.button end
 	if inCombat() then S.pending = true; return nil end
@@ -648,6 +673,22 @@ local function ensureButton()
 	S.button = CreateFrame('Button', BUTTON_NAME, UIParent,
 		'SecureActionButtonTemplate,SecureHandlerBaseTemplate,'
 		.. 'SecureHandlerStateTemplate,SecureHandlerAttributeTemplate')
+	-- 12.1.7 secrets: template OnLoad registers CPEQButton with Blizzard's
+	-- action dispatchers (upstream CP purgeFromDispatchers pattern). Its
+	-- OnEvent -> Update -> SetCooldown path rejects secret cooldown values
+	-- on this addon-created secure button; Smart updates CPEQButton itself,
+	-- so remove it from both dispatchers and block re-registration.
+	if ActionBarActionEventsFrame and ActionBarActionEventsFrame.frames then
+		ActionBarActionEventsFrame.frames[S.button] = nil
+	end
+	if ActionBarButtonEventsFrame and ActionBarButtonEventsFrame.frames then
+		local frames = ActionBarButtonEventsFrame.frames
+		frames[S.button] = nil
+		for i = #frames, 1, -1 do
+			if frames[i] == S.button then table.remove(frames, i) end
+		end
+	end
+	S.button.eventsRegistered = true
 	-- 0.11.0: SecureHandlerAttributeTemplate is REQUIRED -- without it the
 	-- '_onattributechanged' ATTRIBUTE_HANDLER snippet is never executed.
 	-- SecureHandlerStateTemplate matches the ExtraQuestButton template list and
@@ -680,6 +721,7 @@ local function ensureButton()
 	-- real state and registers the key.
 	ns.Actions.updateBinding()
 	if S.lastSnippet == nil and S.button.Show then pcall(S.button.Show, S.button) end
+	PurgeCPEQButtonDispatchers()
 	S.pending = false
 	S.pendingBind = false
 	return S.button

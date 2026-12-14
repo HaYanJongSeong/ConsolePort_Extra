@@ -936,8 +936,8 @@ do
 	T2.fireEvent('LOOT_CLOSED')
 	check((T2.clicks.ConsolePortFishAssistCast or 0) == 0 and T2.apiCallCount == 0,
 		'K: no cast attempt (API or click) in combat')
-	check(logHas(T2, 'reason=already-open'),
-		'K: combat loot-closed dedupes against stop-opened window')
+	check(logHas(T2, 'reason=combat') and M2.GetState().castWindowOpen,
+		'K: combat loot-closed refused while in combat (skip reason=combat)')
 	T2.combat = false
 	T2.fireEvent('PLAYER_REGEN_ENABLED')
 	check(T2.apiCallCount == 0 and T2.castClickCount == 0,
@@ -950,15 +950,15 @@ do
 	startFishing(T3)
 	T3.combat = true
 	T3.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131474, false)
-	check(M3.GetState().castWindowOpen
+	check(not M3.GetState().castWindowOpen
 		and T3.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0'
 		and not bindingTo(T3, 'ConsolePortFishAssistCast'),
-		'K: stop in combat opens window but armed/bind deferred')
+		'K: stop in combat does NOT open window (0.13.10 combat refusal)')
 	T3.combat = false
 	T3.fireEvent('PLAYER_REGEN_ENABLED')
-	check(T3.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '1'
-		and bindingTo(T3, 'ConsolePortFishAssistCast'),
-		'K: deferred window armed+bound on REGEN_ENABLED')
+	check(T3.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0'
+		and not M3.GetState().castWindowOpen,
+		'K: no deferred window appears on regen after combat refusal')
 end
 
 --------------------------------------------------------------------------
@@ -1288,6 +1288,7 @@ do
 		local calls = {}
 		local fake = { attrs = { fishkey = 'PAD3', fisharmed = armed } }
 		function fake:GetAttribute(k) return self.attrs[k] end
+		function fake:SetAttribute(k, v) self.attrs[k] = v end
 		function fake:SetBinding(prio, key, cmd) calls[#calls + 1] = 'binding:' .. tostring(cmd) end
 		function fake:SetBindingClick(prio, key, btn, mouse)
 			calls[#calls + 1] = 'click:' .. tostring(btn) .. ':' .. tostring(mouse)
@@ -1296,6 +1297,9 @@ do
 		local fn, err = loadchunk('local self, newstate = ...\n' .. src)
 		if not fn then error('snippet compile: ' .. tostring(err)) end
 		fn(fake, st)
+		if st == 'lockdown' then
+			check(fake.attrs.fisharmed == '0', 'R-state: lockdown disarms before return to idle')
+		end
 		return calls
 	end
 	local T0 = loadMod()
@@ -1328,10 +1332,8 @@ do
 	check(logHas(T, 'session-end') and logHas(T, 'reason=channel-stop-normal'),
 		'R: session-end reason=channel-stop-normal logged')
 	check(logHas(T, 'cast-window-open'), 'R: window-open logged at stop')
-
-	-- Window open from stop, then combat lockdown SUSPENDS it (0.13.3): the
-	-- snippet lockdown branch owns PAD3 during combat and the deadline keeps
-	-- running; regen before the deadline rebinds and a press is consumed.
+	-- Window open from stop, then combat lockdown FULLY closes it (0.13.10;
+	-- was a suspend in 0.13.3 which let casts bleed into post-combat X).
 	local T2, M2 = loadMod()
 	local owner2 = T2.frames.ConsolePortFishAssistOwner
 	startFishing(T2, 131476)
@@ -1339,19 +1341,18 @@ do
 	check(owner2.attrs.fisharmed == '1', 'R2: window armed after stop')
 	T2.combat = true
 	T2.fireEvent('PLAYER_REGEN_DISABLED')
-	check(M2.GetState().castWindowOpen
-		and logHas(T2, 'cast-bind-suspend') and logHas(T2, 'reason=combat-lockdown'),
-		'R2: combat lockdown suspends window (deadline kept, release NOT logged as close)')
-	check(owner2.attrs.fisharmed == '1',
-		'R2: attr untouched during suspension (still 1)')
+	check(not M2.GetState().castWindowOpen
+		and logHas(T2, 'reason=combat-lockdown'),
+		'R2: combat lockdown fully closes window (release logged)')
+	check(owner2.attrs.fisharmed == '1' and M2.GetState().pendingArmClear == true,
+		'R2: attr clear pending in combat (still 1, pendingArmClear set)')
 	T2.combat = false
+	local clearsR2 = T2.clearBindings
 	T2.fireEvent('PLAYER_REGEN_ENABLED')
-	check(owner2.attrs.fisharmed == '1' and bindingTo(T2, 'ConsolePortFishAssistCast'),
-		'R2: regen before deadline rebinds cast button')
-	pressCast(T2, 131476)
-	check(T2.macroExecOk == true and M2.GetState().channeling,
-		'R2: press after regen consumed (channeling)')
-	check(not M2.GetState().session == false, 'R2: session live after consumed press')
+	check(owner2.attrs.fisharmed == '0' and M2.GetState().routing == 'default'
+		and T2.clearBindings > clearsR2,
+		'R2: regen retries clear, routing default (no rebind ever after combat-close)')
+	check(not M2.GetState().session, 'R2: dormant after regen')
 
 	-- Channel starts in combat: detected normally, fisharmed untouched.
 	local T3, M3 = loadMod()
@@ -2237,6 +2238,53 @@ do
 	T5.tick()
 	check(M5.GetState().castWindowOpen and countEvent(M5, 'error') == 0,
 		'Y4-e: secret softinteract GUID -> no release, no error')
+end
+
+-- Z2: release is terminal, including a hardware click that fails to cast.
+for _, reason in ipairs({'combat', 'timeout', 'target', 'secret', 'failed-click'}) do
+	local T, M = loadMod({ cp = true, macroNoChannel = true })
+	startFishing(T, 131476)
+	T.softGUID = goGUID(35591, 'z2')
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+	local owner = T.frames.ConsolePortFishAssistOwner
+	local function released()
+		return not M.GetState().castWindowOpen and M.GetState().routing == 'default'
+			and owner.attrs.fisharmed == '0'
+	end
+	check(M.GetState().castWindowOpen and owner.attrs.fisharmed == '1',
+		'Z2: armed before ' .. reason)
+	if reason == 'combat' then
+		T.combat = true
+		T.fireEvent('PLAYER_REGEN_DISABLED')
+		T.combat = false
+		T.fireEvent('PLAYER_REGEN_ENABLED')
+	elseif reason == 'timeout' then
+		T.now = T.now + 11
+		T.runTimers()
+	elseif reason == 'target' then
+		T.softFriendGUID = goGUID(11, 'npc')
+		T.fireEvent('PLAYER_SOFT_TARGET_CHANGED')
+		T.softFriendGUID = nil
+	elseif reason == 'secret' then
+		T.secrets[SECRET] = true
+		T.softGUID = SECRET
+		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', SECRET)
+		local errored = false
+		for _, entry in ipairs(M.GetLog()) do
+			if entry.event == 'error' then errored = true end
+		end
+		check(not errored, 'Z2: secret event handled without error')
+	else
+		T.channel = nil
+		T.frames.ConsolePortFishAssistCast:Click()
+		check(T.castClickCount == 1 and T.macroExecOk and not T.channel,
+			'Z2: one physical click executes macro but starts no channel')
+	end
+	check(released(), 'Z2: immediately released after ' .. reason)
+	T.softGUID = nil
+	T.fireEvent('LOOT_CLOSED')
+	check(released(), 'Z2: unrelated LOOT_CLOSED cannot rearm after ' .. reason)
 end
 
 -- Z: no stray globals in any scenario

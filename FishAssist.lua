@@ -27,7 +27,7 @@
 --      (any kind) / LOOT_CLOSED, whichever comes first.
 --   5. Session == channeling lifetime: the addon is active ONLY between
 --      the user's manual fishing cast and that channel ending. The state
---      driver "[channeling:<tok>] reel; [combat] lockdown; idle" plus
+--      driver "[combat] lockdown; [channeling:<tok>] reel; idle" plus
 --      the _onstate snippet bind PAD3 to the NATIVE INTERACTTARGET
 --      command (real soft-interact) in reel, clear in lockdown, and bind
 --      PAD3 to the secure cast button ONLY in idle while the short
@@ -48,8 +48,8 @@
 --      after fishing loot (RECENT_WINDOW=10s), so an immediate press
 --      after looting lands on the cast binding:
 --      fisharmed='1' so one physical PAD3 press clicks the secure cast
---      button and recasts. The window closes on the first of channel
---      start (press consumed), timeout, soft-interact to something that
+--      button and recasts. The window closes on the first of PostClick,
+--      channel start, timeout, soft-interact to something that
 --      is not our bobber, combat lockdown, or session end / toggle off.
 --      Session/sound/camera all end at channel stop (any kind); the
 --      window binding is independent of session state.
@@ -101,6 +101,7 @@ local key = self:GetAttribute('fishkey') or 'PAD3'
 if newstate == 'reel' then
 	self:SetBinding(true, key, 'INTERACTTARGET')
 elseif newstate == 'lockdown' then
+	self:SetAttribute('fisharmed', '0')
 	self:ClearBindings()
 elseif self:GetAttribute('fisharmed') == '1' then
 	self:SetBindingClick(true, key, 'ConsolePortFishAssistCast', 'LeftButton')
@@ -125,18 +126,21 @@ local function isSecret(v)
 	local f = globalFn('issecretvalue')
 	if not f then return false end
 	local ok, r = pcall(f, v)
-	return ok and r == true
+	return not ok or r == true
 end
 
-local function readable(v)
-	if v == nil then return false end
+local function accessible(v)
 	if isSecret(v) then return false end
 	local f = globalFn('canaccessvalue')
 	if f then
 		local ok, r = pcall(f, v)
-		if ok and r == false then return false end
+		if not ok or r ~= true then return false end
 	end
 	return true
+end
+
+local function readable(v)
+	return accessible(v) and v ~= nil
 end
 
 local function num(v)
@@ -145,8 +149,8 @@ local function num(v)
 end
 
 local function fmtV(v)
+	if not accessible(v) then return '<secret>' end
 	if v == nil then return 'nil' end
-	if not readable(v) then return '<secret>' end
 	return tostring(v)
 end
 
@@ -298,7 +302,7 @@ local S = {
 	fishArmedAttr = '0', armedAttrPending = false, armedPendingValue = false,
 	castWindowOpen = false, castWindowGen = 0, castWindowDeadline = nil, pendingArmClear = false,
 	windowPollTicker = nil,
-	fishingLootSeen = false, lastFishingStopAt = nil,
+	fishingLootSeen = false, lastFishingStopAt = nil, stopHandled = false,
 	cameraFallback = false, cameraRestoredThisCast = false, zoomBaseline = nil,
 	zoomTicker = nil, zoomTickerGen = 0, zoomPendingTarget = nil, zoomPendingPhase = nil,
 	castPath = nil, castClickAt = nil, lastCastMacro = nil,
@@ -1073,7 +1077,7 @@ end
 --------------------------------------------------------------------------
 
 local function parseEntry(guid)
-	if type(guid) ~= 'string' then return nil end
+	if not readable(guid) or type(guid) ~= 'string' then return nil end
 	local segs = {}
 	for s in guid:gmatch('[^-]+') do segs[#segs + 1] = s end
 	if #segs == 0 then return nil end
@@ -1090,7 +1094,8 @@ local function currentSoftGUID()
 	local f = globalFn('UnitGUID')
 	if not f then return nil end
 	local ok, g = pcall(f, 'softinteract')
-	if ok and readable(g) and type(g) == 'string' then return g end
+	if not ok or not accessible(g) then return nil, true end
+	if type(g) == 'string' then return g end
 	return nil
 end
 
@@ -1152,7 +1157,7 @@ end
 --------------------------------------------------------------------------
 --------------------------------------------------------------------------
 -- Secure routing. PRIMARY (FishNChill pattern): the state driver
--- "[channeling:<tok>] reel; [combat] lockdown; idle" plus the _onstate
+-- "[combat] lockdown; [channeling:<tok>] reel; idle" plus the _onstate
 -- snippet own PAD3 in reel/lockdown. The recast window is the one place
 -- Lua must also bind out of combat: flipping the fisharmed attribute
 -- while already idle does not re-run the snippet (it fires on state
@@ -1273,12 +1278,15 @@ end
 -- sets fisharmed='0' and clears bindings out of combat. Session, sound
 -- lease and camera lifecycle are independent (channel lifetime).
 closeCastWindow = function(reason, detail)
+	S.fishingLootSeen = false
+	S.lastFishingStopAt = nil
 	if not S.castWindowOpen then return false end
 	-- 0.13.10: combat-lockdown is a FULL close (was a suspend in 0.13.3):
 	-- the snippet lockdown branch owns PAD3 during combat, and the window
 	-- must never resurrect after combat into post-combat X presses. The
 	-- pendingArmClear retry on regen still applies (attr clear only).
 	S.castWindowOpen = false
+	S.castWindowDeadline = nil
 	S.castWindowGen = S.castWindowGen + 1
 	stopWindowPoll()
 	local cleared = setFishArmed(false, 'window-close-' .. tostring(reason))
@@ -1298,8 +1306,8 @@ closeCastWindow = function(reason, detail)
 		end
 	end
 	S.routing = 'default'
-	if reason == 'channel-start' then
-		logEvent('cast-bind-consumed', 'reason=channel-start clearOk=' .. tostring(clearOk))
+	if reason == 'channel-start' or reason == 'cast-press' then
+		logEvent('cast-bind-consumed', 'reason=' .. reason .. ' clearOk=' .. tostring(clearOk))
 	else
 		logEvent('cast-bind-release', 'reason=' .. tostring(reason)
 			.. (detail and (' ' .. detail) or '')
@@ -1358,7 +1366,7 @@ local function ensureDriver()
 	local token
 	local nm = resolveFishingName()
 	if nm and not nm:find('%s') then token = nm else token = tostring(S.learnedSpellID or DEFAULT_SPELL_ID) end
-	local cond = '[channeling:' .. token .. '] reel; [combat] lockdown; idle'
+	local cond = '[combat] lockdown; [channeling:' .. token .. '] reel; idle'
 	local ok, r = pcall(reg, frames.owner, 'fishstate', cond)
 	if ok then
 		S.driverRegistered = true
@@ -1512,6 +1520,7 @@ local function startSession(reason, opts)
 		S.baselineGUID = currentSoftGUID()
 	end
 	S.lootSeenSinceStop = false
+	S.stopHandled = false
 	S.fishingLootSeen = false
 	S.lastFishingStopAt = nil
 	S.lootGen = (S.lootGen or 0) + 1 -- reel-boost dedupe generation (per channel start)
@@ -1571,16 +1580,15 @@ end
 -- LOOT_CLOSED via maybeOpenCastWindow below.
 --------------------------------------------------------------------------
 
--- Recast window opener (single call site: LOOT_CLOSED). No-press recast
+-- Recast window opener (normal stop or confirmed fishing loot). No-press recast
 -- is proven impossible in 12.1.7 (direct API and programmatic button
 -- clicks from insecure handlers are silently blocked; every shipped
 -- addon requires a physical press), so the only recast path is the
 -- user's own PAD3 press while this short window is open: the snippet
 -- (idle+fisharmed) or the Lua window bind clicks the secure cast button
--- on that press. Opens only after fishing loot (confirmed at
--- LOOT_OPENED, or the post-fishing-stop context when auto-loot
--- suppressed the opened event).
-local function maybeOpenCastWindow(reason)
+-- on that press. A stop is evidence only in its own handler, never
+-- authorization for an unrelated LOOT_CLOSED.
+local function maybeOpenCastWindow(reason, confirmed)
 	if not settings.enabled or not settings.recast then
 		logEvent('cast-window-skip', 'reason=db-off ' .. tostring(reason))
 		return false
@@ -1598,16 +1606,16 @@ local function maybeOpenCastWindow(reason)
 		return false
 	end
 	local ctx = nil
-	if S.fishingLootSeen then
-		ctx = 'fishing-loot-opened'
-	elseif S.lastFishingStopAt ~= nil then
+	if reason == 'channel-stop' then
 		ctx = 'post-fishing-stop'
+	elseif confirmed and not S.stopHandled then
+		ctx = 'fishing-loot-opened'
 	end
 	if not ctx then
 		logEvent('cast-window-skip', 'reason=no-fishing-loot ' .. tostring(reason))
 		return false
 	end
-	openCastWindow('loot-closed')
+	openCastWindow(reason)
 	logEvent('cast-window-ctx', 'ctx=' .. ctx)
 	return true
 end
@@ -1625,7 +1633,7 @@ local function onLootOpened(autoLoot)
 		local af = globalFn('IsFishingLoot')
 		local aok, ar = false, nil
 		if af then aok, ar = pcall(af) end
-		S.fishingLootSeen = (aok and ar == true)
+		S.fishingLootSeen = aok and readable(ar) and ar == true and not inCombat()
 		logEvent('loot-autoloot', 'arg=true client already took slots; skip taking'
 			.. ' fishing=' .. tostring(S.fishingLootSeen))
 		return
@@ -1642,7 +1650,7 @@ local function onLootOpened(autoLoot)
 	else
 		logEvent('loot-check', 'IsFishingLoot missing')
 	end
-	S.fishingLootSeen = isFish
+	S.fishingLootSeen = isFish and not inCombat()
 	if not isFish then
 		logEvent('loot-ignore', 'reason=not-fishing-loot')
 		return
@@ -1703,8 +1711,8 @@ local function maybeReelBoost(trigger)
 		local ok, r = pcall(fn)
 		if ok and r == true then fishing = true end
 	end
-	if not fishing and (S.fishingLootSeen or S.lootSeenSinceStop
-		or S.lastFishingStopAt ~= nil) then
+	if not fishing and (S.fishingLootSeen or (S.lastFishingStopAt ~= nil
+		and nowT() - S.lastFishingStopAt < RECENT_WINDOW)) then
 		fishing = true -- post-fishing-stop context (loot window after a cast)
 	end
 	if not fishing then
@@ -1741,7 +1749,11 @@ local function onLootClosed()
 	if branch == 'without-opened' then maybeReelBoost('loot-closed-late') end
 	-- Camera session persists through LOOT_CLOSED (restore only on
 	-- interrupt / window-timeout / toggle, see endSession/closeCastWindow).
-	maybeOpenCastWindow('loot-closed')
+	local confirmed = S.fishingLootSeen
+	S.fishingLootSeen = false
+	S.lootSeenSinceStop = false
+	S.lastFishingStopAt = nil
+	maybeOpenCastWindow('loot-closed', confirmed)
 end
 
 -- Settings (0.13.2): own-SV only, EXCEPT the single FishReelVolume CP var
@@ -2024,20 +2036,17 @@ local function handleChannelStop(args, n)
 	end
 	S.channeling = false
 	stopPoll()
-	-- Session == channeling lifetime: ANY stop kind ends the session
-	-- (sound lease + camera restored inside endSession, PAD3 back to
-	-- the untouched default). Recast, if any, is a pending action
-	-- started later by LOOT_CLOSED while dormant.
+	-- Late loot from this cast cannot authorize another window.
+	S.stopHandled = true
+	S.fishingLootSeen = false
 	if interrupted == true then
 		logEvent('channel-stop', 'interrupted=true spellID=' .. fmtV(sid))
 		endSession('channel-stop-interrupted')
 	else
 		logEvent('channel-stop', 'interrupted=' .. tostring(interrupted)
 			.. ' spellID=' .. fmtV(sid))
-		-- Post-fishing-stop context for the LOOT_CLOSED window gate
-		-- (auto-loot may suppress LOOT_OPENED entirely).
+		-- Short-lived sound context only; never a recast token.
 		S.lastFishingStopAt = nowT()
-		S.fishingLootSeen = false
 		endSession('channel-stop-normal')
 		-- Arm the recast window NOW (not only at LOOT_CLOSED) so a press
 		-- immediately after loot lands on the cast binding; LOOT_CLOSED
@@ -2077,7 +2086,11 @@ local function handleEvent(event, ...)
 		local cand = nil
 		for i = 1, n do
 			local a = args[i]
-			if type(a) == 'string' and a:find('-', 1, true) then cand = a break end
+			if not accessible(a) then
+				if S.castWindowOpen then closeCastWindow('softinteract-unreadable') end
+				return
+			end
+			if not cand and type(a) == 'string' and a:find('-', 1, true) then cand = a end
 		end
 		-- Soft-target release: while the cast window is open and we are
 		-- not channeling, soft-interacting something that is not our
@@ -2086,7 +2099,12 @@ local function handleEvent(event, ...)
 		if S.castWindowOpen and not S.channeling then
 			local newGuid = cand
 			if not (readable(newGuid) and type(newGuid) == 'string') then
-				newGuid = currentSoftGUID()
+				local blocked
+				newGuid, blocked = currentSoftGUID()
+				if blocked then
+					closeCastWindow('softinteract-unreadable')
+					return
+				end
 			end
 			if newGuid ~= nil and newGuid ~= S.bobberGUID then
 				closeCastWindow('softinteract-other', 'guid=' .. newGuid)
@@ -2321,8 +2339,9 @@ local function createFrames()
 		frameCall(frames.cast, 'SetAttribute', 'type', 'macro')
 		frameCall(frames.cast, 'SetAttribute', 'macrotext',
 			'/cast ' .. (resolveFishingName() or 'Fishing'))
-		-- Physical-press evidence: PostClick is read-only logging only.
+		-- Consume only after the secure macro runs, even if no channel starts.
 		frameCall(frames.cast, 'SetScript', 'PostClick', function()
+			if S.castWindowOpen then closeCastWindow('cast-press') end
 			local okM, gotM = frameCall(frames.cast, 'GetAttribute', 'macrotext')
 			logEvent('cast-press', 'spell=' .. fmtV(S.learnedSpellID)
 				.. ' macrotext=' .. fmtV(okM and gotM or nil))

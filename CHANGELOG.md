@@ -657,3 +657,9 @@ button not clickable" are covered.
 
 - FishAssist: combat start fully closes the recast window (no post-combat resurrection); window refuses to open in combat.
 - FishAssist: SavedVariables global is assigned at load so the diagnostic log persists on fresh profiles (Deck).
+
+## 0.13.11
+
+- 낚시가 끝나면 10초 안에 X로 한 번만 재투척할 수 있습니다. 시도가 실패해도 일반 상호작용으로 돌아갑니다.
+- 전투나 다른 대상 때문에 닫힌 재투척 창은 전리품을 닫아도 다시 열리지 않습니다. 보호된 대상 정보는 문자열로 처리하지 않습니다.
+- 덱의 쿨타임 이벤트 중복 등록 방지 수정을 통합했습니다.
