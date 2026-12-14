@@ -194,6 +194,24 @@ function lootRefresh.questArea.stamp(itemID, meta)
 	lootRefresh.questArea.applied = questID and meta and meta.questID == questID
 		and {id = itemID, questID = questID} or nil
 end
+-- Known-spell revalidation (0.13.8): true=known, false=provably gone,
+-- nil=unknown/API absent. Only an explicit false clears the assignment.
+local function spellStillKnown(id)
+	if not id then return nil end
+	local fns = {}
+	local cs = rawget(_G, 'C_Spell')
+	if type(cs) == 'table' and type(cs.IsPlayerSpell) == 'function' then
+		fns[#fns + 1] = cs.IsPlayerSpell
+	end
+	local g = rawget(_G, 'IsPlayerSpell')
+	if type(g) == 'function' then fns[#fns + 1] = g end
+	for _, fn in ipairs(fns) do
+		local ok, r = pcall(fn, id)
+		if ok and readable(r) then return r == true end
+	end
+	return nil
+end
+
 local function applyFallbackState()
 	if not S.button then return end
 	if inCombat() then S.pending = true; return end
@@ -219,6 +237,14 @@ local function applyFallbackState()
 		applyActionState(S.actionId)
 		return
 	end
+	-- Revoke the previous click before installing the new fallback, even
+	-- when another item or spell is ready to take its place.
+	S.button:SetAttribute('macrotext', nil)
+	if hasSpell and spellStillKnown(db.spell.id) == false then
+		say('CPEQ: stale-clear reason=spell-gone spell=' .. tostring(db.spell.name))
+		db.mode, hasSpell = 'item', false
+		S.button:SetAttribute('step', 1)
+	end
 	S.button:SetAttribute('mode', db.mode or 'item')
 	S.useAction = false
 	S.button:SetAttribute('useAction', false)
@@ -240,11 +266,11 @@ local function applyFallbackState()
 	setTargetAttributes(hasItem and S.currentItem or nil,
 		hasSpell and db.spell.id or nil)
 	if hasSpell then
+		stampSpell(db.spell.id, db.spell.name)
 		S.fallback = 'spell'
 	elseif hasItem then
 		S.fallback = 'item'
 	else
-		S.button:SetAttribute('macrotext', nil)
 		S.fallback = 'none'
 	end
 end
@@ -283,16 +309,15 @@ end
 -- db.mode / db.spell are never written here (only the S.button 'mode' attribute).
 stampCandidate = function(c, keepStep)
 	if not S.button or not c then return end
-	-- Only a positively completed quest (readable IsComplete==true at scan
-	-- time) clears a manual pick; 'quest-not-active' from unreadable
-	-- IsOnQuest is treated as active by discovery and must not clear.
-	if c.kind == 'item' and c.meta and c.meta.autoReason == 'quest-complete' then
+	if inCombat() then S.pending = true; return end
+	if db.enabled == false then applyFallbackState(); return end
+	-- Unknown quest state is not evidence that a manual pick is stale.
+	if c.kind == 'item' and c.meta and (c.meta.inactive or c.meta.autoReason == 'quest-complete') then
 		S.candidateActive = false
-		say('CPEQ: stale-clear reason=quest-complete item=' .. tostring(c.id))
+		say('CPEQ: stale-clear reason=' .. c.meta.autoReason .. ' item=' .. tostring(c.id))
 		refreshItemMacro()
 		return
 	end
-	if inCombat() then S.pending = true; return end
 	if c.kind == 'item' and db.questItems == false then refreshItemMacro(); return end
 	local step = keepStep and S.button:GetAttribute('step') or 1
 	if c.kind == 'action' then
@@ -498,24 +523,6 @@ M.DeferUpdateBinding = deferUpdateBinding
 -- Factor the secure wiring so it can be re-applied on regen WITHOUT wrapping
 -- twice (which would stack two PRE preBodies and corrupt the step sequence).
 
--- Known-spell revalidation (0.13.8): true=known, false=provably gone,
--- nil=unknown/API absent. Only an explicit false clears the assignment.
-local function spellStillKnown(id)
-	if not id then return nil end
-	local fns = {}
-	local cs = rawget(_G, 'C_Spell')
-	if type(cs) == 'table' and type(cs.IsPlayerSpell) == 'function' then
-		fns[#fns + 1] = cs.IsPlayerSpell
-	end
-	local g = rawget(_G, 'IsPlayerSpell')
-	if type(g) == 'function' then fns[#fns + 1] = g end
-	for _, fn in ipairs(fns) do
-		local ok, r = pcall(fn, id)
-		if ok and readable(r) then return r == true end
-	end
-	return nil
-end
-
 local function stampCurrent()
 	if not S.button or inCombat() then return end
 	if db.enabled == false then applyFallbackState(); return end
@@ -524,19 +531,6 @@ local function stampCurrent()
 		if c and (c.kind ~= 'item' or db.questItems ~= false) then stampCandidate(c); return end
 	end
 	refreshItemMacro()
-	-- In the action S.fallback state the item/spell macros are intentionally
-	-- absent: PRE must not be given anything to switch back to.
-	if S.useAction then return end
-	if db.mode == 'spell' and db.spell then
-		if spellStillKnown(db.spell.id) == false then
-			-- 0.13.8: unlearned spell clears to the item path already stamped
-			-- above; db.spell is kept so relearning restamps on SPELLS_CHANGED.
-			say('CPEQ: stale-clear reason=spell-gone spell=' .. tostring(db.spell.name))
-			db.mode = 'item'
-		else
-			stampSpell(db.spell.id, db.spell.name)
-		end
-	end
 end
 
 local function setSpell(input, quiet)

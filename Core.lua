@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.11'
+M.Version = '0.13.12'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
@@ -236,12 +236,13 @@ end
 
 local PRE = table.concat({
 	"self:SetAttribute('debugClicks', (tonumber(self:GetAttribute('debugClicks')) or 0) + 1)",
-	"if self:GetAttribute('useAction') then return end",
+	"if self:GetAttribute('state-visible') == 'hide' then self:SetAttribute('type', nil); self:SetAttribute('macrotext', nil); return end",
+	"if self:GetAttribute('useAction') then self:SetAttribute('type', 'action'); return end",
 	"local mode = self:GetAttribute('mode') or 'item'",
 	"local s = self:GetAttribute('step') or 1",
 	"local key = (mode == 'spell' and 'macroSpell' or 'macroItem') .. s",
 	"local macro = self:GetAttribute(key)",
-	"if not macro then return end",
+	"if not macro then self:SetAttribute('macrotext', nil); return end",
 	"if mode == 'item' and self:GetAttribute('hasSecondary') then",
 	"  local alt = self:GetAttribute('macroItemSecondary')",
 	"  if alt then macro = macro .. '\\n' .. alt end",
@@ -638,12 +639,11 @@ end
 -- so changing db.anchor re-stamps both the spell and the item macro.
 
 local function readable(v)
-	if v == nil then return false end
 	local isSecret = rawget(_G, 'issecretvalue')
 	local canAccess = rawget(_G, 'canaccessvalue')
 	if type(isSecret) == 'function' and isSecret(v) then return false end
 	if type(canAccess) == 'function' and not canAccess(v) then return false end
-	return true
+	return v ~= nil
 end
 
 -- Fixed arity for the 0–2 argument client readers.
@@ -1332,39 +1332,22 @@ end
 -- Movement can cross the radius without firing a zone event. Poll only
 -- while there are associated items, and reuse the event-driven bag snapshot.
 
--- LimitedLuaResources capacity notices (chat display filter, 0.13.9):
--- the client prints informational "[N]otice" lines at login when it grows
--- Font/FontString capacity. They are not errors. Filter ONLY capacity-
--- changed lines at the CHAT_MSG_SYSTEM handler (returning true suppresses
--- display); anything containing 'exceed' and all other messages pass.
--- Display-only: no CVar writes, and saved chat logs are unaffected claims
--- are intentionally not made (the filter acts before AddMessage).
+-- Only CHAT_MSG_SYSTEM delivery can be filtered, not client log notices.
 local chatFilterInstalled = false
-local function isCapacityNotice(text)
+local function filterCapacityNotice(_, _, text)
+	if issecretvalue and issecretvalue(text) then return false end
 	if type(text) ~= 'string' then return false end
-	if text:find('exceed', 1, true) then return false end
-	if text:find('LimitedLuaResources:', 1, true)
-		and text:find('capacity', 1, true) and text:find('changed to', 1, true) then
-		return true
-	end
-	if text:match('^Addon capacity ') and text:find('changed to', 1, true) then
-		return true
-	end
-	return false
+	local line = text:gsub('^LimitedLuaResources: ', '')
+	return line:match('^Global capacity for Font%a* changed to %d+$') ~= nil
+		or line:match('^Addon capacity for Font%a* changed to %d+$') ~= nil
 end
 
 local function installChatFilter()
-	if chatFilterInstalled then return true end
-	local hook = rawget(_G, 'hooksecurefunc')
-	if type(hook) ~= 'function' then return false end
-	local ok = pcall(hook, 'ChatFrame_MessageEventHandler', function(_, event, arg1)
-		if event == 'CHAT_MSG_SYSTEM' and isCapacityNotice(arg1) then
-			return true -- handled: suppress display of this notice line only
-		end
-		return nil
-	end)
-	if ok then chatFilterInstalled = true end
-	return ok
+	if chatFilterInstalled then return end
+	local add = ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter or ChatFrame_AddMessageEventFilter
+	if type(add) == 'function' then
+		chatFilterInstalled = pcall(add, 'CHAT_MSG_SYSTEM', filterCapacityNotice)
+	end
 end
 
 -- Coalesced soft-target refresh (0.13.8): bursts of soft-target events in
@@ -1497,6 +1480,7 @@ local function ensureEvents()
 	RegisterEventSafe(S.events, 'ACTIONBAR_UPDATE_STATE')
 	RegisterEventSafe(S.events, 'SPELLS_CHANGED')
 	RegisterEventSafe(S.events, 'PLAYER_ENTERING_WORLD')
+	RegisterEventSafe(S.events, 'PET_BATTLE_CLOSE')
 	-- 0.10.0 auto-candidate refresh. QUEST_LOG_UPDATE is kept (it was already
 	-- here) but the watch/spell/action/bag paths below are the precise ones;
 	-- every one of them only re-reads read-only client APIs.
@@ -1529,7 +1513,7 @@ local function ensureEvents()
 	RegisterEventSafe(S.events, 'ACTIONBAR_UPDATE_COOLDOWN')
 	RegisterEventSafe(S.events, 'ACTIONBAR_UPDATE_USABLE')
 	local bagRefreshEvents = {
-		BAG_UPDATE_DELAYED = true, PLAYER_LOGIN = true, PLAYER_ENTERING_WORLD = true,
+		BAG_UPDATE_DELAYED = true, PET_BATTLE_CLOSE = true, PLAYER_LOGIN = true, PLAYER_ENTERING_WORLD = true,
 		PLAYER_REGEN_ENABLED = true, QUEST_LOG_UPDATE = true, QUEST_ACCEPTED = true,
 		QUEST_TURNED_IN = true, QUEST_WATCH_LIST_CHANGED = true, QUEST_WATCH_UPDATE = true,
 		QUEST_DATA_LOAD_RESULT = true, UNIT_QUEST_LOG_CHANGED = true,

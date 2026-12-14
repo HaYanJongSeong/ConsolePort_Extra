@@ -380,7 +380,7 @@ local function collectCandidates()
 			or distance and 'distant-fallback' or offContinent and 'off-continent-fallback'
 			or 'unknown-locality-fallback'
 		local meta = { questID = questID, source = source, autoEligible = rank.autoEligible, autoReason = reason,
-			inBlob = rank.blob or false }
+			inBlob = rank.blob or false, inactive = readable(onQuest) and onQuest == false }
 		if not prior then
 			addCandidate(list, seen, 'item', itemID, meta)
 			ranks[key] = rank
@@ -552,10 +552,7 @@ local function applyRefreshedCandidate(previous)
 	elseif c then
 		ns.Actions.stampCandidate(c, not S.pending and previous and previous.key == c.key)
 	else
-		ns.Actions.refreshItemMacro()
-		if not S.useAction and db.mode == 'spell' and db.spell then
-			ns.Actions.stampSpell(db.spell.id, db.spell.name)
-		end
+		ns.Actions.stampCurrent()
 		if S.button then S.button:SetAttribute('step', 1) end
 		ns.Presentation.refreshIcon()
 	end

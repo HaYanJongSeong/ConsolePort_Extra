@@ -183,16 +183,6 @@ G.UnitIsEnemy = function() return false end
 G.GetMouseFocus = function() return nil end
 T.hookCounts = {}
 G.hooksecurefunc = function(a, b, c)
-	if type(a) == 'string' and type(b) == 'function' then
-		T.hookCounts[a] = (T.hookCounts[a] or 0) + 1
-		local orig = G[a]
-		G[a] = function(...)
-			local hr = b(...)
-			if hr == true then return true end
-			if orig then return orig(...) end
-		end
-		return true
-	end
 	if type(a) == 'table' and type(b) == 'string' and type(c) == 'function' then
 		local orig = a[b]
 		a[b] = function(self, ...)
@@ -204,7 +194,12 @@ G.hooksecurefunc = function(a, b, c)
 	end
 	return false
 end
+G.ChatFrameUtil = { AddMessageEventFilter = function(event, filter)
+	T.hookCounts[event] = (T.hookCounts[event] or 0) + 1
+	T[event] = filter
+end }
 G.ChatFrame_MessageEventHandler = function(frame, event, arg1)
+	if T[event] and T[event](frame, event, arg1) then return true end
 	T.chatLog = T.chatLog or {}
 	T.chatLog[#T.chatLog + 1] = arg1
 	return nil
@@ -357,7 +352,7 @@ check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
 -- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.11', 'merged: _G.CPEQ.Version is addon 0.13.11')
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.12', 'merged: _G.CPEQ.Version is addon 0.13.12')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.9', 'merged: CPSoftTip.Version keeps module 0.6.9')
 check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
 	'merged: FishAssist module return keeps 0.2.0')
@@ -393,6 +388,34 @@ check(G.CPSoftTip ~= nil and G.CPSoftTip.AcquiredOwners ~= nil
 	and G.CPSoftTip.AcquiredOwners['ConsolePort_SmartExtraButton'] == true,
 	'merged: Crosshair module holds Smart claim (payload published through shared crosshair)')
 
+do
+	local b = {macrotext = 'old', type = 'macro'}
+	function b:GetAttribute(k) return self[k] end
+	function b:SetAttribute(k,v) self[k] = v end
+	local click = assert((loadstring or load)('local self = ...; ' .. G.CPEQ.PRE))
+	click(b)
+	check(not b.macrotext, 'invalid click clears stale macro')
+	b['state-visible'], b.macroItem1, b.macrotext = 'hide', 'new', 'old'
+	click(b)
+	check(not b.type and not b.macrotext, 'hidden button cannot run a macro')
+	b['state-visible'] = 'show'
+	click(b)
+	check(b.type == 'macro' and b.macrotext == 'new', 'macro resumes after pet battle')
+	b['state-visible'], b.useAction, b.type = 'hide', true, 'action'
+	click(b)
+	check(not b.type, 'hidden action is inert')
+	b['state-visible'] = 'show'
+	click(b)
+	check(b.type == 'action', 'action resumes after pet battle')
+end
+
+do
+	local original, calls = env.Candidates.refreshCandidates, 0
+	env.Candidates.refreshCandidates = function(...) calls = calls + 1; return original(...) end
+	check(fireAll('PET_BATTLE_CLOSE') == 0 and calls == 1, 'pet battle close refreshes candidates')
+	env.Candidates.refreshCandidates = original
+end
+
 -- ---- chat capacity-notice filter (0.13.9): installed at PLAYER_LOGIN ----
 do
 	local frame = { name = 'ChatFrame1' }
@@ -403,7 +426,7 @@ do
 		for _, v in ipairs(T.chatLog or {}) do if v == text then return true end end
 		return false
 	end
-	check((T.hookCounts['ChatFrame_MessageEventHandler'] or 0) == 1,
+	check((T.hookCounts['CHAT_MSG_SYSTEM'] or 0) == 1,
 		'merged: capacity filter hook installed once at login')
 	local globalLine = 'LimitedLuaResources: Global capacity for FontString changed to 50000'
 	check(dispatch(globalLine) == true and not logged(globalLine),
@@ -423,7 +446,7 @@ do
 	check(dispatch(42) ~= true and logged(42),
 		'merged: non-string message passes through untouched')
 	fireAll('PLAYER_LOGIN')
-	check((T.hookCounts['ChatFrame_MessageEventHandler'] or 0) == 1,
+	check((T.hookCounts['CHAT_MSG_SYSTEM'] or 0) == 1,
 		'merged: second login does not double-install the filter hook')
 	check(dispatch(globalLine) == true and not logged(globalLine),
 		'merged: filter still active after second login')

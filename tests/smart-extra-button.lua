@@ -3356,7 +3356,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.13.11', 'AC: version is 0.13.11')
+	check(M.Version == '0.13.12', 'AC: version is 0.13.12')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4297,7 +4297,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.13.11', 'Y: code version is 0.13.11')
+	check(M.Version == '0.13.12', 'Y: code version is 0.13.12')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4327,8 +4327,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.13.11',
-		'AI1: file scope completed despite a rejected event (version 0.13.11)')
+	check(M ~= nil and M.Version == '0.13.12',
+		'AI1: file scope completed despite a rejected event (version 0.13.12)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4340,8 +4340,8 @@ do
 	-- UI_SCALE_CHANGED, PLAYER_SOFT_FRIEND_CHANGED, PLAYER_TARGET_CHANGED,
 	-- UPDATE_MOUSEOVER_UNIT, UNIT_SPELLCAST_START/STOP) -> 36 registered.
 	-- 0.13.8: +UNIT_INVENTORY_CHANGED +LEARNED_SPELL_IN_TAB
-	-- +PLAYER_SOFT_TARGET_CHANGED (guarded registrations) -> 39 registered.
-	local expected = SOURCE:find("'PLAYER_MOUNT_DISPLAY_CHANGED'", 1, true) and 39
+	-- +PLAYER_SOFT_TARGET_CHANGED (guarded registrations) -> 40 registered.
+	local expected = SOURCE:find("'PLAYER_MOUNT_DISPLAY_CHANGED'", 1, true) and 40
 		or (SOURCE:find("'ACTIONBAR_UPDATE_USABLE'", 1, true) and 27 or 26)
 	check(registered == expected,
 		'AI1: the other events are registered (got ' .. tostring(registered) .. ')')
@@ -4356,7 +4356,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.13.11',
+	check(M2 ~= nil and M2.Version == '0.13.12',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -4790,8 +4790,15 @@ do
 	distance, continent = 1000001, true
 	T.fireEvent('QUEST_LOG_UPDATE')
 	checkAuto('item:36738', 'distant-fallback', 'valid distance wins over unknown')
+	T.button:Click()
+	G.C_Map = nil
+	G.C_QuestLog.GetNumQuestWatches = function() return 1 end
+	G.C_QuestLog.GetQuestIDForQuestWatchIndex = function() return 12053 end
+	G.C_QuestLog.GetLogIndexForQuestID = function() return 1 end
 	competitor = 'near'
 	T.fireEvent('QUEST_LOG_UPDATE')
+	check(T.button.attrs.macrotext == nil and T.button.attrs.step == 1,
+		'AQ: nearer untracked item without map API replaces watched click and resets targeting')
 	checkAuto('item:36739', 'distant-fallback', 'nearby unusable candidate wins over the far candidate')
 	competitor, usable, distance, continent = false, nil, nil, nil
 	T.fireEvent('QUEST_LOG_UPDATE')
@@ -5010,10 +5017,13 @@ do
 		local T, M = loadMod({ noEqb = true, modelOwnerBindings = true })
 		M.slash('spell 12345')
 		check(T.button.attrs.macroSpell1 ~= nil, 'AW-b: spell stamped (known/unknown API)')
+		T.button:Click()
 		T.playerSpells = { [12345] = false }
 		T.fireEvent('SPELLS_CHANGED')
 		check(M.GetDB().mode == 'item' and T.button.attrs.macroSpell1 == nil,
 			'AW-b: unlearned spell clears assignment to item path')
+		check(T.button.attrs.spell == nil and T.button.attrs.mode == 'item' and T.button.attrs.macrotext == nil
+			and not T.button.overrides.PAD4, 'AW-b: unlearned spell revokes click and releases Y immediately')
 		check(said(T, 'stale-clear reason=spell-gone'), 'AW-b: spell-gone stale-clear logged')
 		T.playerSpells[12345] = true
 		T.fireEvent('SPELLS_CHANGED')
@@ -5031,6 +5041,23 @@ do
 		check(T.button.attrs.item == nil and not M.IsCandidateActive(),
 			'AW-c: quest-complete clears manual pick + payload')
 		check(said(T, 'stale-clear reason=quest-complete'), 'AW-c: quest-complete stale-clear logged')
+	end
+	-- (d) A disabled or abandoned manual pick cannot re-arm via a log refresh.
+	do
+		local T, M = loadMod({ modelOwnerBindings = true, questItem = 'item:777' })
+		M.NextCandidate()
+		M.SetEnabled(false, true)
+		T.fireEvent('QUEST_LOG_UPDATE')
+		T.button:Click()
+		check(not T.button.attrs.item and not T.button.attrs.macroItem1 and not T.button.attrs.macrotext,
+			'AW-d: disabled manual pick stays inert on refresh')
+		M.SetEnabled(true, true)
+		T.button:Click()
+		check(T.button.attrs.macrotext ~= nil, 'AW-d: valid pick restored')
+		G.C_QuestLog.IsOnQuest = function() return false end
+		T.fireEvent('QUEST_LOG_UPDATE')
+		check(not M.IsCandidateActive() and not T.button.attrs.item and not T.button.attrs.macrotext,
+			'AW-d: explicit abandonment clears manual pick even with lingering log link')
 	end
 	-- (e) soft-target burst coalesces to exactly one refresh after flush
 	do

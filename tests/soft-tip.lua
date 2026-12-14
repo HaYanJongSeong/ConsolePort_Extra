@@ -637,6 +637,13 @@ do
     tick()
     check(not tipA.shown and tipA.unitSet == 2, label)
   end
+  local access = _G.canaccessvalue
+  _G.canaccessvalue = function(value)
+    if value == id then error("attempt inaccessible") end
+    return true
+  end
+  rejected(nativeGUID, "throwing native attempt guard fails closed")
+  _G.canaccessvalue = access
   rejected(SECRET, "secret GUID fails closed")
   rejected("Unreadable", "inaccessible GUID fails closed")
   rejected(false, "throwing GUID read fails closed")
@@ -879,7 +886,7 @@ do
     "V: _G.CPSoftTip.Version exposes the code version")
   -- Merged addon (0.12.0): toc ## Version is the addon-level version;
   -- the SoftTip module keeps its own VERSION (0.6.9) for its status print.
-  check(tocVer == "0.13.11",
+  check(tocVer == "0.13.12",
     ("V: merged toc Version is the addon version (%s)"):format(tostring(tocVer)))
   local before = #printed
   slash("status")

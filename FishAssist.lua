@@ -1205,7 +1205,7 @@ end
 -- releases the window when the player aims at something interactable that
 -- is not the bobber. Check order: softinteract (other GUID) -> softfriend
 -- (NPC talk intent; the bobber is a gameobject and never softfriend) ->
--- hard target UnitIsInteractable. Unreadable/secret values count as absent.
+-- hard target UnitIsInteractable. Only a verified bobber may retain a known interaction.
 local closeCastWindow -- forward: defined just below
 local function stopWindowPoll()
 	if S.windowPollTicker then
@@ -1237,7 +1237,7 @@ local function checkInteractRelease()
 	if not S.castWindowOpen or S.channeling then return nil end
 	if unitBool('UnitExists', 'softinteract') == true then
 		local g = unitGUID('softinteract')
-		if g ~= nil and g ~= S.bobberGUID then return 'softinteract', g end
+		if not g or g ~= S.bobberGUID then return 'softinteract', g end
 	end
 	if unitBool('UnitExists', 'softfriend') == true then
 		return 'softfriend', unitGUID('softfriend')
@@ -1245,7 +1245,7 @@ local function checkInteractRelease()
 	if unitBool('UnitExists', 'target') == true
 		and unitBool('UnitIsInteractable', 'target') == true then
 		local g = unitGUID('target')
-		if g ~= nil and g ~= S.bobberGUID then return 'target', g end
+		if not g or g ~= S.bobberGUID then return 'target', g end
 	end
 	return nil
 end
@@ -1471,18 +1471,24 @@ local function openCastWindow(reason)
 	local gen = S.castWindowGen
 	local openedAt = nowT()
 	S.castWindowDeadline = openedAt + RECENT_WINDOW
+	-- A target may already be present before the first poll or change event.
+	pollInteractRelease()
+	if not S.castWindowOpen then return end
 	setFishArmed(true, reason)
 	logEvent('cast-window-open', 'reason=' .. tostring(reason) .. ' secs=' .. RECENT_WINDOW)
 	refreshRouting('cast-window-open')
 	local timer = rawget(_G, 'C_Timer')
-	if type(timer) ~= 'table' or type(timer.After) ~= 'function' then return end
+	if type(timer) ~= 'table' or type(timer.After) ~= 'function' then
+		closeCastWindow('timer-unavailable')
+		return
+	end
 	local tick
 	tick = function()
 		if gen ~= S.castWindowGen or not S.castWindowOpen then return end
 		local deadline = S.castWindowDeadline or (openedAt + RECENT_WINDOW)
 		local now = nowT()
 		if now < deadline then
-			pcall(timer.After, deadline - now, tick)
+			if not pcall(timer.After, deadline - now, tick) then closeCastWindow('timer-error') end
 			return
 		end
 		if S.channeling then
@@ -1491,7 +1497,10 @@ local function openCastWindow(reason)
 		end
 		closeCastWindow('window-timeout')
 	end
-	pcall(timer.After, RECENT_WINDOW, tick)
+	if not pcall(timer.After, RECENT_WINDOW, tick) then
+		closeCastWindow('timer-error')
+		return
+	end
 	startWindowPoll(gen)
 end
 
@@ -1939,6 +1948,7 @@ local function applySettingValue(field, value, source)
 		n = math.floor(n)
 		if n < 1 then n = 1 end
 		if n > 8 then n = 8 end
+		db.zoomMigrated46 = true -- explicit choice, including 2 on a fresh profile
 		if settings.zoomSteps == n then return true end
 		settings.zoomSteps = n
 		db.zoomSteps = n
@@ -1985,7 +1995,7 @@ local function channelEventSpell(args, n)
 end
 
 local function handleChannelStart(args, n)
-	if args[1] ~= 'player' then return end
+	if not readable(args[1]) or args[1] ~= 'player' then return end
 	local sid = channelEventSpell(args, n)
 	local fishing, learnID = false, nil
 	local sidNum = num(sid)
@@ -2021,12 +2031,12 @@ local function handleChannelStart(args, n)
 end
 
 local function handleChannelStop(args, n)
-	if args[1] ~= 'player' then return end
+	if not readable(args[1]) or args[1] ~= 'player' then return end
 	if not S.session and not S.channeling then return end
-	local interrupted = nil
-	for i = 2, n do
-		if type(args[i]) == 'boolean' then interrupted = args[i] end
-	end
+	-- Retail sends interruptedBy (GUID), then castBarID, not a boolean flag.
+	local by = args[4]
+	local interrupted = not accessible(by) or by == true
+		or (type(by) == 'string' and by ~= '' and by ~= '0000000000000000')
 	local sid = channelEventSpell(args, n)
 	local sidNum = num(sid)
 	if sidNum ~= nil and not isFishingID(sidNum)
@@ -2111,7 +2121,8 @@ local function handleEvent(event, ...)
 			end
 		end
 		considerBobber('soft-interact-event', cand)
-	elseif event == 'PLAYER_SOFT_TARGET_CHANGED' then
+	elseif event == 'PLAYER_SOFT_TARGET_CHANGED' or event == 'PLAYER_SOFT_FRIEND_CHANGED'
+		or event == 'PLAYER_TARGET_CHANGED' then
 		pollInteractRelease()
 	elseif event == 'LOOT_READY' then
 		onLootReady()
@@ -2363,6 +2374,7 @@ local function createFrames()
 			'ADDON_LOADED', 'PLAYER_LOGIN',
 			'UNIT_SPELLCAST_CHANNEL_START', 'UNIT_SPELLCAST_CHANNEL_STOP',
 			'PLAYER_SOFT_INTERACT_CHANGED', 'PLAYER_SOFT_TARGET_CHANGED',
+			'PLAYER_SOFT_FRIEND_CHANGED', 'PLAYER_TARGET_CHANGED',
 			'LOOT_OPENED', 'LOOT_CLOSED', 'LOOT_READY',
 			'PLAYER_REGEN_DISABLED', 'PLAYER_REGEN_ENABLED',
 		}

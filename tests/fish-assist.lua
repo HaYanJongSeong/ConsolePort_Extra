@@ -1680,6 +1680,10 @@ do
 		'U-e: invalid zoom prints usage')
 	check(logHas(T4, 'slash-zoom-invalid'), 'U-e: invalid zoom logged')
 
+	local fresh, mod = loadMod({})
+	fresh.fireSlash('zoom 2')
+	local _, reloaded = loadMod({ dbSeed = mod.GetDB() })
+	check(reloaded.GetDB().zoomSteps == 2, 'fresh explicit zoom 2 survives reload')
 	-- (f) zoomSteps migration: saved 2 -> 4 once; explicit choice persists.
 	local T5, M5 = loadMod({ dbSeed = { zoomSteps = 2, log = {} } })
 	check(M5.GetDB().zoomSteps == 4 and M5.GetDB().zoomMigrated46 == true,
@@ -2228,7 +2232,7 @@ do
 	T4.tick()
 	check(not M4.GetState().castWindowOpen and logHas(T4, 'source=target'),
 		'Y4-d: hard-target interactable releases window')
-	-- (e) secret GUID: unreadable counts as absent, no release, no error
+	-- (e) secret GUID: a known interaction cannot be verified as the bobber
 	local T5, M5 = loadMod({ cp = true })
 	startFishing(T5, 131476)
 	lockBobber(T5, goGUID(35591, 'wp6'))
@@ -2236,8 +2240,31 @@ do
 	T5.secrets[SECRET] = true
 	T5.softGUID = SECRET
 	T5.tick()
-	check(M5.GetState().castWindowOpen and countEvent(M5, 'error') == 0,
-		'Y4-e: secret softinteract GUID -> no release, no error')
+	check(not M5.GetState().castWindowOpen and countEvent(M5, 'error') == 0,
+		'Y4-e: secret softinteract GUID releases without error')
+	for _, mode in ipairs({'existing', 'friend-event', 'target-event', 'secret-stop', 'guid-stop', 'timer-error'}) do
+		local t, m = loadMod({})
+		startFishing(t, 131476)
+		lockBobber(t, goGUID(35591, 'wp7'))
+		if mode == 'existing' then t.softFriendGUID = 'Creature-1' end
+		if mode == 'timer-error' then C_Timer.After = function() error('timer unavailable') end end
+		if mode == 'guid-stop' then
+			t.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, 'Creature-1-2-3-4-5-6', 99)
+		elseif mode == 'secret-stop' then
+			t.secrets[SECRET] = true
+			t.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, SECRET)
+		else stopNormal(t) end
+		if mode == 'friend-event' then
+			t.softFriendGUID = 'Creature-2'
+			t.fireEvent('PLAYER_SOFT_FRIEND_CHANGED')
+		elseif mode == 'target-event' then
+			t.targetGUID, t.targetInteractable = 'Creature-3', true
+			t.fireEvent('PLAYER_TARGET_CHANGED')
+		end
+		check(not m.GetState().castWindowOpen and m.GetState().routing == 'default'
+			and t.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0'
+			and countEvent(m, 'error') == 0, mode .. ': X free without waiting for poll')
+	end
 end
 
 -- Z2: release is terminal, including a hardware click that fails to cast.

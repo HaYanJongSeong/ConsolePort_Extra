@@ -344,23 +344,21 @@ ns.Tooltip = tip
 -- Secret() checks issecretvalue first and canaccessvalue next, each only when
 -- that function exists (same guard as ConsolePort_BugFix readable()).
 local function Secret(value)
-  if value == nil then return false end
   local isSecret = rawget(_G, "issecretvalue")
   if type(isSecret) == "function" then
     local ok, secret = pcall(isSecret, value)
-    if ok and secret == true then return true end
+    if not ok or secret ~= false then return true end
   end
   local canAccess = rawget(_G, "canaccessvalue")
   if type(canAccess) == "function" then
     local ok, access = pcall(canAccess, value)
-    if ok and access == false then return true end
+    if not ok or access ~= true then return true end
   end
   return false
 end
 
 local function PublicBool(value)
-  if value == nil then return nil end
-  if Secret(value) then return nil end
+  if Secret(value) or value == nil then return nil end
   return value and true or false
 end
 
@@ -369,16 +367,16 @@ end
 local function HasUnit(token)
   local ok, exists = pcall(UnitExists, token)
   if not ok then return false end
-  if exists and not Secret(exists) then return true end
+  if not Secret(exists) and exists then return true end
   local okName, name = pcall(UnitName, token)
-  if not okName or name == nil or Secret(name) then return false end
+  if not okName or Secret(name) or name == nil then return false end
   return name ~= "" and name ~= UNKNOWNOBJECT
 end
 
 -- A token is usable only when UnitExists answers without error and without nil.
 local function TokenSupported(token)
   local ok, exists = pcall(UnitExists, token)
-  return ok and exists ~= nil and not Secret(exists)
+  return ok and not Secret(exists) and exists ~= nil
 end
 
 -- Crosshair reaction color still follows the soft target. This is intentionally
@@ -394,7 +392,7 @@ end
 -- Legacy candidate resolver for diagnostic comparisons only.
 local function TooltipToken()
   local ok, exists = pcall(UnitExists, "mouseover")
-  local mouseover = ok and exists and not Secret(exists)
+  local mouseover = ok and not Secret(exists) and exists
   if mouseover then return "mouseover", "mouseover", true end
   for _, token in ipairs(FALLBACK_TOKENS) do
     if TokenSupported(token) and HasUnit(token) then return token, token, false end
@@ -450,7 +448,7 @@ local function GlobalTipShown()
   local gtFrame = rawget(_G, "GameTooltip")
   if type(gtFrame) ~= "table" or type(gtFrame.IsShown) ~= "function" then return false end
   local ok, shown = pcall(gtFrame.IsShown, gtFrame)
-  if not ok or shown == nil or Secret(shown) then return false end
+  if not ok or Secret(shown) or shown == nil then return false end
   return shown == true
 end
 ns.GlobalTipShown = GlobalTipShown
@@ -481,7 +479,7 @@ end
 
 local function ReadCVar(name)
   local ok, value = pcall(GetCVar, name)
-  if not ok or value == nil or Secret(value) then return nil end
+  if not ok or Secret(value) or value == nil then return nil end
   return tostring(value)
 end
 
@@ -594,7 +592,7 @@ end
 
 local function ReadNativeFailure()
   local handler = _G.ConsolePortTargetingHandler
-  if not handler then return end
+  if not handler or type(handler.GetReticleTooltipFailure) ~= "function" then return end
   local id, guid = handler:GetReticleTooltipFailure()
   if Secret(id) or Secret(guid) or type(id) ~= "number" or type(guid) ~= "string" then return end
   if ReadTooltipGUID("mouseover") == guid then return id end
@@ -602,14 +600,14 @@ end
 
 local function MayShowFallback()
   if db.visible ~= true or not globalTipWatched then return false end
-  if GameTooltip:IsShown() ~= false or GameTooltip:IsVisible() ~= false then return false end
+  if PublicBool(GameTooltip:IsShown()) ~= false or PublicBool(GameTooltip:IsVisible()) ~= false then return false end
   for _, name in ipairs(CP_TOOLTIPS) do
     local f = _G[name]
-    if f and f:IsShown() ~= false then return false end
+    if f and PublicBool(f:IsShown()) ~= false then return false end
   end
   for i = 1, 8 do
     local f = _G["ConsolePortTempAbilityTooltip" .. i]
-    if f and f:IsShown() ~= false then return false end
+    if f and PublicBool(f:IsShown()) ~= false then return false end
   end
   return true
 end
@@ -632,7 +630,8 @@ local function UpdateTooltip()
     -- Same anchor rule as the live in-game tooltip (Edit Mode container / corner).
     GameTooltip_SetDefaultAnchor(tip, UIParent)
     -- Blizzard's TooltipDataHandler SetUnit delegate can explicitly fail.
-    return tip:SetUnit("mouseover") ~= false
+    local result = tip:SetUnit("mouseover")
+    return not Secret(result) and result ~= false
   end)
   if not ok or not populated then
     tip:Hide()
@@ -699,7 +698,7 @@ end
 -- registration/callbacks/seed-sync were removed; applySettingValue below
 -- is the single apply path for slash writes into the SV-backed db table.
 local function normalizeCPValue(field, value)
-  if value == nil or Secret(value) then return nil end
+  if Secret(value) or value == nil then return nil end
   if field == "visible" or field == "yUser" then
     if type(value) == "boolean" then return value end
     return nil
@@ -830,8 +829,7 @@ local function EventValid(event)
   end)
   if not ok or not api then return true end
   local ok2, valid = pcall(api, event)
-  if not ok2 or valid == nil then return true end
-  if Secret(valid) then return true end
+  if not ok2 or Secret(valid) or valid == nil then return true end
   return valid ~= false
 end
 
