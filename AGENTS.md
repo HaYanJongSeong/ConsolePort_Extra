@@ -1,7 +1,7 @@
 # Agent notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist)
 
 One addon, folder `ConsolePort_SmartExtraButton` (unchanged so the installed
-enable state carries over), toc Title **ConsolePort Extra**, version **0.13.13**.
+enable state carries over), toc Title **ConsolePort Extra**, version **0.13.18**.
 Since 0.12.0 the former standalone addons are modules in one folder; since
 0.13.0 the Smart module is split by feature seam and SoftTip is merged into
 the Crosshair module. Toc load order: `Core.lua`, `Candidates.lua`,
@@ -30,8 +30,8 @@ Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
   LinkEnv receives that same name in all three modules; each module still
   calls `define('<Head>', ...)` immediately before its own vars, so the
   shared CP Define head/main/sort state cannot cross-contaminate groups.
-- Versions: Smart `_G.CPEQ.Version` = addon version (0.12.0, matched by the
-  toc). SoftTip `VERSION` (0.6.9) and FishAssist `VERSION` (0.2.0) stay as
+- Versions: Smart `_G.CPEQ.Version` = addon version (0.13.18, matched by the
+  toc). SoftTip `VERSION` (0.6.10) and FishAssist `VERSION` (0.2.2) stay as
   per-module versions for their own status prints and public fields
   (`_G.CPSoftTip.Version`, FishAssist module return).
 - SoftTip textures load from `assets/crosshairDefault.blp` /
@@ -87,21 +87,18 @@ Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
 
 ### FishAssist (`FishAssist.lua`)
 
-- Dormant except during a manual fishing channel (+ short recast window):
-  sound lease, bobber camera framing/zoom, PAD3 secure-snippet routing to
-  the native interact or the cast button (`ConsolePortFishAssistCast`,
-  type='macro' "/cast Fishing"). No synthetic keystrokes, no saved bindings.
-- Settings (0.13.2: no CP registration except the single `FishReelVolume`):
-  enabled/sound/camera/recast/zoomSteps live in own SV (seeded from legacy
-  keys present at adoption, slash persists back); reelVolume additionally
-  registers in the Smart (스마트) CP group with explicit head/main fields
-  mirroring Smart's, sharing one clamped apply path with `/cpfish reelvol`.
-  Reel boost replays sound kit 3407 via PlaySound volumeOverride on
-  LOOT_READY (LOOT_CLOSED-late fallback, once per loot cycle); the CVar
-  lease is unchanged. Camera zoom is a SESSION: baseline/target recorded at
-  first lock, kept through bite stop/loot/recast window/next lock, restored
-  only on interrupted stop, window expiry, or toggle off.
-- Fishing spell 131476 plus dynamically learned IDs persisted in its SV.
+- X(PAD3)는 기본 상호작용(`INTERACTTARGET`)이다. 일반 낚시(`131476` 등)가
+  끝나면 낚싯대를 장착한 상태에서 60초 동안 다음 X 한 번만 보안 버튼
+  `ConsolePortFishAssistCast`로 보낸다. `PostClick`이 실패한 시전도 소비한다.
+- 대양의 소용돌이의 공허 구멍 낚시(`1224771`)는 회수와 다음 던지기 모두
+  상호작용이다. 시작 또는 종료에서 주문이 확인되면 재투척 창을 열지 않는다.
+  늦은 `LOOT_CLOSED`로도 재무장하지 않는다. 지역이나 찌 GUID로 판별하지 않는다.
+  `UnitChannelInfo`의 주문 ID는 8번째 반환값이다. 저장된 바인딩 변경·입력 합성 금지.
+- `camera`는 찌 방향 수평 회전만 담당한다. 거리 조회·자동 확대·자동 복원은 하지
+  않는다. 좌표가 없으면 회전도 생략한다. 낚시 중 수동으로 바꾼 거리를 유지한다.
+- 설정과 학습 ID는 `ConsolePort_FishAssistDB`에 저장한다. `FishReelVolume`과
+  `FishAutoArm`만 스마트 그룹과 동기화한다. 음량 보정과 릴 소리(3407)는 별개다.
+  `LOOT_READY` 또는 지연된 `LOOT_CLOSED`에서 릴 소리를 한 번만 재생한다.
 
 ## Hard constraints (all modules)
 
@@ -157,7 +154,7 @@ Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
 ### Release checklist
 
 1. Match toc/Lua versions per module policy above; changelog entry; suites
-   green with `failed=0`; review the diff; keep hidden backups out of Git.
+   green with `failed=0`; review the diff; do not create backup copies (git history is the record; user rule 2026-12-19).
 2. Deploy only runtime files: toc, the three luas, `assets/`, `Bindings.xml`.
    Disable old `ConsolePort_SoftTip` and `ConsolePort_FishAssist` folders
    (parent-approved step) — do not delete them without explicit approval.

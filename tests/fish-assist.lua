@@ -48,7 +48,7 @@ local GLOBALS_TO_CLEAR = {
 	'GetPlayerFacing', 'FlipCameraYaw', 'CameraZoomIn', 'CameraZoomOut', 'GetCameraZoom',
 	'RegisterStateDriver', 'UnregisterStateDriver',
 	'SetOverrideBindingClick', 'SetOverrideBinding', 'ClearOverrideBindings', 'SecureHandlerWrapScript',
-	'GetSpellInfo', 'C_Spell', 'CastSpellByID', 'PROFESSIONS_FISHING',
+	'GetSpellInfo', 'C_Spell', 'CastSpellByID', 'PROFESSIONS_FISHING', 'IsPlayerSpell',
 	'UnitHasLootInteraction', 'UnitIsInInteractRange', 'UnitIsGameObject',
 	'ConsolePort', 'CPAPI', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	'IsFishingLoot', 'GetNumLootItems', 'GetLootSlotInfo', 'LootSlot', 'CloseLoot',
@@ -66,7 +66,7 @@ local ALLOWED_NEW_GLOBALS = {
 
 local SPELL_NAMES = {
 	[131476] = 'Fishing', [131474] = 'Fishing', [131490] = 'Fishing',
-	[377895] = 'Make Fishing Pole', [1224771] = 'Fishing',
+	[377895] = 'Make Fishing Pole', [1224771] = '공허 구멍 낚시',
 	[999002] = 'Fishing', -- unknown ID learnable only via spell-info name (P-b2)
 	[888001] = 'Cooking', -- unknown non-fishing ID (P-c)
 }
@@ -84,7 +84,7 @@ local function loadMod(opts)
 		now = 100, prints = {}, events = {}, unitEvents = {},
 		frames = {}, createdList = {}, clicks = {}, clickLog = {},
 		setCVarCalls = {}, flips = {}, zoomIn = {}, zoomOut = {},
-		zoomValue = opts.zoomStart or 10,
+		zoomValue = opts.zoomStart or 10, zoomReads = 0,
 		bindingClicks = {}, clearBindings = 0, stateDrivers = {}, overrideBindings = {},
 		cvars = { Sound_SFXVolume = '0.4', Sound_MasterVolume = '0.5' },
 		channel = nil, softGUID = nil, facing = 0,
@@ -152,7 +152,7 @@ local function loadMod(opts)
 	end
 	G.UnitChannelInfo = function(unit)
 		if unit == 'player' and T.channel then
-			return T.channel.name, nil, nil, nil, 0, 0, false, 1, false, T.channel.spellID
+			return T.channel.name, nil, nil, 0, 0, false, false, T.channel.spellID, false, 0, 77
 		end
 		return nil
 	end
@@ -192,21 +192,17 @@ local function loadMod(opts)
 	-- Distance semantics (live-proven): getter = yards; ZoomIn(x) moves
 	-- closer (distance -= x, clamped at 0), ZoomOut(x) moves away (+= x).
 	G.CameraZoomIn = function(amount)
-		T.zoomIn[#T.zoomIn + 1] = amount
-		if opts.zoomInDisabled then return true end -- timeout test: never moves
-		if opts.zoomInNoopFirst and #T.zoomIn == 1 then
-			return true -- first ZoomIn call silently no-ops (ticker test)
-		end
+		T.zoomIn[#T.zoomIn + 1] = amount or 1
 		T.zoomValue = math.max(0, T.zoomValue - (tonumber(amount) or 1))
 		return true
 	end
 	G.CameraZoomOut = function(amount)
-		T.zoomOut[#T.zoomOut + 1] = amount
+		T.zoomOut[#T.zoomOut + 1] = amount or 1
 		T.zoomValue = T.zoomValue + (tonumber(amount) or 1)
 		return true
 	end
 	if not opts.noCameraZoomGetter then
-		G.GetCameraZoom = function() return T.zoomValue end
+		G.GetCameraZoom = function() T.zoomReads = T.zoomReads + 1; return T.zoomValue end
 	end
 	G.UnitHasLootInteraction = function() return T.softHasLoot or false end
 	G.UnitIsInInteractRange = function() return T.softInRange or false end
@@ -499,14 +495,6 @@ local function bindingTo(T, btn)
 	return false
 end
 
--- Advance fake time and fire every live ticker (poll + zoom) n times.
-local function tickZoom(T, n)
-	for _ = 1, n or 20 do
-		T.now = T.now + 0.05
-		T.tick()
-	end
-end
-
 local function startFishing(T, spellID)
 	T.channel = { name = 'Fishing', spellID = spellID or 131474 }
 	T.fireEvent('UNIT_SPELLCAST_CHANNEL_START', 'player', 77, spellID or 131474)
@@ -566,15 +554,17 @@ do
 		and T.events.PLAYER_SOFT_INTERACT_CHANGED and T.events.LOOT_OPENED
 		and T.events.LOOT_CLOSED and T.events.PLAYER_REGEN_DISABLED
 		and T.events.PLAYER_REGEN_ENABLED, 'A: all events registered')
+	check(not T.events.PLAYER_SOFT_TARGET_CHANGED and not T.events.PLAYER_SOFT_FRIEND_CHANGED
+		and not T.events.PLAYER_TARGET_CHANGED, 'A: skip unused target events')
 	check(G.SLASH_CPFISH1 == '/cpfish' and G.SlashCmdList.CPFISH ~= nil, 'A: /cpfish registered')
 	local db = M.GetDB()
 	check(db.enabled == true and db.sound == true and db.camera == true
-		and db.recast == true and db.zoomSteps == 4 and type(db.log) == 'table',
-		'A: DB defaults enabled/sound/camera/recast/zoomSteps=4')
+		and db.recast == true and db.zoomSteps == nil and type(db.log) == 'table',
+		'A: 기본 낚시 설정에 줌 없음')
 	check(#T.bindingClicks == 0 and T.clearBindings == 0 and #T.setCVarCalls == 0,
 		'A: no binding/sound writes at load')
 	check(T.wrapped == nil, 'A: no SecureHandlerWrapScript needed')
-	check(M.Version == '0.2.0', 'A: version bumped to 0.2.0')
+	check(M.Version == '0.2.2', 'A: version bumped to 0.2.2')
 	check(M.IsFishingSpellID(131476) and M.IsFishingSpellID(131474) and M.IsFishingSpellID(131490)
 		and M.IsFishingSpellID(377895) and M.IsFishingSpellID(1224771)
 		and not M.IsFishingSpellID(12345), 'A: IsFishingSpellID set membership incl. 131476')
@@ -693,12 +683,8 @@ do
 	T.softGUID = goGUID(35591, 'cam1')
 	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
 	check(#T.flips == 1 and near(T.flips[1], 90), 'E: FlipCameraYaw(+90) toward east bobber')
-	check(#T.zoomIn >= 1, 'E: ticker zoom increments started')
-	tickZoom(T, 30)
-	check(T.zoomValue == 6, 'E: ticker reaches baseline-4 distance (default steps)')
-	check(logHas(T, 'camera-zoom-tick') and logHas(T, 'phase=apply')
-		and logHas(T, 'target=6') and logHas(T, 'reached=true'),
-		'E: camera-zoom-tick apply reached log (distance semantics)')
+	T.tick()
+	check(#T.zoomIn == 0 and #T.zoomOut == 0 and T.zoomValue == 10, 'E: 회전 시 거리 고정')
 	check(M2.GetState().cameraApplied and near(M2.GetState().appliedYaw, 90),
 		'E: applied yaw recorded')
 
@@ -797,21 +783,20 @@ do
 	startFishing(T)
 	T.softGUID = goGUID(35591, 'loot')
 	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
-	tickZoom(T, 30)
-	check(#T.flips == 1 and T.zoomValue == 6, 'H: camera applied (ticker, distance) before loot')
+	check(#T.flips == 1 and T.zoomValue == 10, 'H: 찌를 향해 수평 회전만 적용')
+	T.zoomValue = 15
 	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131474, false)
 	T.fireEvent('LOOT_OPENED', false)
 	check(#T.looted == 2 and T.looted[1] == 1 and T.looted[2] == 3,
 		'H: only non-empty slots looted (1 and 3)')
 	check(T.closeLoot == 1, 'H: CloseLoot called once')
-	check(#T.flips == 1 and T.zoomValue == 6,
-		'H: camera KEPT through bite stop + loot opened (0.13.2 session lifecycle)')
-	T.now = T.now + 11
+	check(#T.flips == 1 and T.zoomValue == 15, 'H: 전리품 획득 시 수동 거리와 회전 유지')
+	T.now = T.now + 61
 	T.runTimers()
-	tickZoom(T, 30)
+	T.tick()
 	check(#T.flips == 2 and T.flips[2] == -90,
 		'H: yaw restored at window expiry')
-	check(T.zoomValue == 10, 'H: zoom restored to baseline at window expiry (absolute ticker)')
+	check(T.zoomValue == 15, 'H: 재투척 창 만료 시 수동 줌 유지')
 	check(not M.GetState().cameraApplied, 'H: camera session cleared after expiry restore')
 	check(logHas(T, 'loot-take') and logHas(T, 'loot-opened'), 'H: loot events logged')
 
@@ -879,7 +864,7 @@ do
 	check(M.GetState().castWindowOpen, 'J: window open at stop')
 	T.fireEvent('LOOT_CLOSED') -- dedupe: already open
 	local clearsBefore = T.clearBindings
-	T.now = T.now + 11 -- past RECENT_WINDOW (10s)
+	T.now = T.now + 61 -- past RECENT_WINDOW (60s)
 	T.runTimers()
 	check(T.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0'
 		and not M.GetState().castWindowOpen, 'J: window expired -> fisharmed=0')
@@ -919,8 +904,8 @@ do
 	check(T.cvars.Sound_SFXVolume == '1', 'K: sound applied on REGEN_ENABLED')
 	check(M.GetState().routing == 'reel' and #T.bindingClicks == 0,
 		'K: reel is secure-snippet owned on REGEN_ENABLED (no Lua button override)')
-	tickZoom(T, 30)
-	check(#T.flips == 1 and T.zoomValue == 6, 'K: camera applied (ticker, distance) on REGEN_ENABLED')
+	T.tick()
+	check(#T.flips == 1 and T.zoomValue == 10, 'K: 전투 종료 시 밀린 회전만 적용')
 
 	-- Window opened at stop (out of combat) survives a combat loot-closed
 	-- (dedupe); a stop IN combat defers armed/bind until regen.
@@ -1000,13 +985,13 @@ do
 	startFishing(T3)
 	T3.softGUID = goGUID(35591, 'intr')
 	T3.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T3.softGUID)
-	tickZoom(T3, 30)
-	check(T3.zoomValue == pre3 - 4, 'L: camera applied during channel (ticker, distance)')
+	check(T3.zoomValue == pre3 and #T3.flips == 1, 'L: 채널 중 회전만 적용')
+	T3.zoomValue = 7
 	T3.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131474, true)
-	tickZoom(T3, 30)
-	check(not M3.GetState().session and T3.zoomValue == pre3
+	T3.tick()
+	check(not M3.GetState().session and T3.zoomValue == 7 and T3.flips[2] == -90
 		and T3.cvars.Sound_SFXVolume == '0.4',
-		'L: interrupted stop -> dormant, camera+sound restored')
+		'L: 중단 시 수동 줌을 건드리지 않고 회전과 소리만 복원')
 	check(logHas(T3, 'reason=channel-stop-interrupted'),
 		'L: session-end reason=channel-stop-interrupted logged')
 end
@@ -1073,7 +1058,7 @@ do
 	check(ok, 'N: FlipCameraYaw error does not escape the event handler')
 	check(logHas(T, 'camera-error'), 'N: camera error logged')
 	check(M.GetState().session and M.GetState().channeling, 'N: session survives camera error')
-	check(#T.zoomIn == 1, 'N: zoom still attempted after flip failure')
+	check(#T.zoomIn == 0 and #T.zoomOut == 0 and not M.GetState().cameraApplied, 'N: 회전 실패 시 줌 대체 없음')
 end
 
 --------------------------------------------------------------------------
@@ -1087,9 +1072,9 @@ do
 	check(#M.GetLog() <= 120, 'O: log bounded at 120 events')
 	check(#M.GetLog() == 120, 'O: log keeps the most recent 120')
 
-	local seed = { enabled = true, sound = false, camera = true, recast = true, zoomSteps = 3, log = {} }
+	local seed = { enabled = true, sound = false, camera = false, recast = true, log = {} }
 	local T2, M2 = loadMod({ dbSeed = seed })
-	check(M2.GetDB().sound == false and M2.GetDB().zoomSteps == 3,
+	check(M2.GetDB().sound == false and M2.GetDB().camera == false,
 		'O: SavedVariables seed adopted on ADDON_LOADED')
 	check(G.ConsolePort_FishAssistDB == seed, 'O: SV global restored to adopted table')
 	startFishing(T2)
@@ -1165,7 +1150,7 @@ end
 
 --------------------------------------------------------------------------
 -- Q: recast window — press-to-cast at LOOT_CLOSED, expiry, double-closed
---    dedupe, LOOT_CLOSED-without-OPENED chain, camera fallback
+--    dedupe, LOOT_CLOSED-without-OPENED chain, unreadable coordinates
 --------------------------------------------------------------------------
 do
 	-- (a) Window opens at stop; one physical press casts and is consumed.
@@ -1194,7 +1179,7 @@ do
 	check(not M2.GetState().session and M2.GetState().castWindowOpen,
 		'Q-b: dormant session with window open at stop')
 	T2.channel = nil
-	T2.now = T2.now + 11
+	T2.now = T2.now + 61
 	T2.runTimers()
 	check(logHas(T2, 'cast-bind-release') and logHas(T2, 'reason=window-timeout'),
 		'Q-b: window-timeout release logged')
@@ -1248,32 +1233,25 @@ do
 		'Q-d: press-to-cast works via LOOT_CLOSED-only chain')
 
 
-	-- (e) Unreadable softinteract position -> fallback zoom (no yaw guess),
-	--     restored at channel stop (any kind) like a normal camera apply.
+	-- (e) 실클라이언트에서 softinteract 좌표가 비어도 찌 감지와 전리품은 계속 처리한다.
 	local T5, M5 = loadMod()
 	T5.positions.softinteract = nil
 	startFishing(T5, 131476)
 	T5.softGUID = goGUID(35591, 'camfb')
 	T5.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T5.softGUID)
-	check(M5.GetState().bobberGUID == goGUID(35591, 'camfb'), 'Q-e: bobber still locks')
-	tickZoom(T5, 30)
-	check(#T5.flips == 0 and T5.zoomValue == 6, 'Q-e: fallback zoom applied (ticker, distance), no yaw')
-	check(M5.GetState().cameraFallback == true and M5.GetState().cameraApplied,
-		'Q-e: cameraFallback recorded')
-	check(logHas(T5, 'camera-fallback-zoom') and logHas(T5, 'softinteract=(nil'),
-		'Q-e: fallback logged with per-value position detail')
+	check(M5.GetState().bobberGUID == T5.softGUID, 'Q-e: 좌표를 몰라도 찌 감지')
+	T5.tick()
+	check(#T5.flips == 0 and not M5.GetState().cameraApplied, 'Q-e: 좌표가 없으면 회전하지 않음')
+	check(logHas(T5, 'camera-skip') and logHas(T5, 'softinteract=(nil'), 'Q-e: 좌표 누락 기록')
+	T5.zoomValue = 14
 	T5.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
 	T5.fireEvent('LOOT_OPENED', false)
-	tickZoom(T5, 30)
-	check(T5.zoomValue == 6 and M5.GetState().cameraFallback
-		and M5.GetState().cameraApplied, 'Q-e: fallback zoom KEPT through stop+loot (camera session)')
-	T5.now = T5.now + 11
+	check(M5.GetState().castWindowOpen and #T5.looted == 2, 'Q-e: 일반 재투척과 전리품 유지')
+	T5.now = T5.now + 61
 	T5.runTimers()
-	tickZoom(T5, 30)
-	check(T5.zoomValue == 10 and not M5.GetState().cameraFallback
-		and not M5.GetState().cameraApplied, 'Q-e: fallback zoom restored at window expiry (ticker)')
-	check(logHas(T5, 'camera-restore') and logHas(T5, 'fallback=true'),
-		'Q-e: restore logs fallback flag')
+	T5.tick()
+	check(T5.zoomValue == 14 and #T5.zoomIn == 0 and #T5.zoomOut == 0, 'Q-e: 대체 확대 및 복원 없음')
+	check(not logHas(T5, 'camera-restore'), 'Q-e: 적용하지 않은 회전은 복원하지 않음')
 end
 
 --------------------------------------------------------------------------
@@ -1383,7 +1361,7 @@ do
 	check(bindingTo(T4, 'ConsolePortFishAssistCast')
 		and T4.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '1',
 		'R4: driverless window (opened at stop) binds cast via Lua')
-	T4.now = T4.now + 11
+	T4.now = T4.now + 61
 	T4.runTimers()
 	check(logHas(T4, 'reason=window-timeout')
 		and T4.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0',
@@ -1431,166 +1409,58 @@ do
 end
 
 --------------------------------------------------------------------------
--- T: v0.1.8 camera DISTANCE ticker — GetCameraZoom is yards; ZoomIn
---    decreases distance, ZoomOut increases. Target=baseline-zoomSteps.
+-- T: 줌 API가 있든 없든, 이전 설정이 남아 있어도 거리 제어는 사용자 몫이다.
 --------------------------------------------------------------------------
-do
-	local function nearDist(a, b) return math.abs(a - b) < 0.001 end
-	-- (i) Fallback-yaw path (softinteract position unavailable), two casts,
-	--     LOOT_OPENED never fires: each cast lands on baseline-4, restores.
-	local T, M = loadMod({ zoomStart = 12.8 })
-	T.positions.softinteract = nil
-	local pre = T.zoomValue
-	startFishing(T, 131476)
-	T.softGUID = goGUID(35591, 'nz1')
-	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
-	check(T.zoomValue < pre and T.zoomValue > pre - 4,
-		'T-i: ticker first step partial (0.5 toward baseline-4)')
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast1 ticker reaches baseline-4 distance')
-	check(logHas(T, 'camera-zoom-tick') and logHas(T, 'phase=apply')
-		and logHas(T, 'target=8.8') and logHas(T, 'reached=true')
-		and logHas(T, 'baseline=12.8'),
-		'T-i: apply tick reached logged (distance target/baseline)')
-	check(logHas(T, 'appliedSteps=4'), 'T-i: appliedSteps=4 logged')
-	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast1 zoom KEPT at bite stop (camera session)')
-	check(not logHas(T, 'camera-restore'), 'T-i: no restore at stop (session persists)')
-	T.fireEvent('LOOT_CLOSED') -- no LOOT_OPENED ever; window already open
-	check(nearDist(T.zoomValue, pre - 4), 'T-i: LOOT_CLOSED keeps zoom too (session persists)')
-	check(logHas(T, 'camera-keep') == false, 'T-i: no keep log needed on loot-closed (no new lock)')
-	T.channel = { name = 'Fishing', spellID = 131476 }
-	T.fireEvent('UNIT_SPELLCAST_CHANNEL_START', 'player', 93, 131476)
-	check(M.GetState().channeling, 'T-i: cast2 channeling (press/manual cast)')
-	T.softGUID = goGUID(35591, 'nz2')
-	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast2 same framing baseline-4 (not cumulative)')
-	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 93, 131476, false)
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre - 4), 'T-i: cast2 zoom still kept after second bite stop')
-	check(logHas(T, 'camera-keep') and logHas(T, 'reason=recast-lock'),
-		'T-i: recast lock logged camera-keep (same session target, no re-baseline)')
-	T.now = T.now + 11
-	T.runTimers()
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, pre), 'T-i: window expiry restores baseline (session cleared)')
-	check(logHas(T, 'camera-restore') and logHas(T, 'restoredSteps=4')
-		and logHas(T, 'phase=restore') and logHas(T, 'reason=window-timeout'),
-		'T-i: expiry restore tick logged (restoredSteps=4, window-timeout)')
-	check(M.GetState().appliedZoom == 0 and not M.GetState().cameraApplied,
-		'T-i: camera session state cleared after expiry restore')
-
-	-- (ii) Yaw path readable positions: LOOT_CLOSED as first restore trigger.
-	local T2, M2 = loadMod({ zoomStart = 12.8, clickStartsChannel = true })
-	local pre2 = T2.zoomValue
-	startFishing(T2, 131476)
-	T2.softGUID = goGUID(35591, 'nz3')
-	T2.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T2.softGUID)
-	tickZoom(T2, 30)
-	check(#T2.flips == 1 and nearDist(T2.zoomValue, pre2 - 4),
-		'T-ii: yaw+distance zoom applied')
-	T2.channel = nil
-	T2.fireEvent('LOOT_CLOSED') -- no stop, no opened
-	tickZoom(T2, 30)
-	check(nearDist(T2.zoomValue, pre2 - 4) and #T2.flips == 1,
-		'T-ii: LOOT_CLOSED keeps zoom+yaw (camera session persists)')
-	T2.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	tickZoom(T2, 30)
-	check(nearDist(T2.zoomValue, pre2 - 4), 'T-ii: normal stop keeps zoom (session persists)')
-	T2.now = T2.now + 11
-	T2.runTimers()
-	tickZoom(T2, 30)
-	check(nearDist(T2.zoomValue, pre2), 'T-ii: window expiry restores baseline distance')
-	check(#T2.flips == 2 and T2.flips[2] == -T2.flips[1],
-		'T-ii: exactly the applied yaw is flipped back at expiry restore')
-	check(M2.GetState().appliedYaw == nil and M2.GetState().appliedZoom == 0,
-		'T-ii: applied counters reset after expiry restore')
-	check(logHas(T2, 'reason=window-timeout'), 'T-ii: restore reason window-timeout logged')
-	T2.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	check(nearDist(T2.zoomValue, pre2), 'T-ii: late stop after restore changes nothing')
-
-	-- (iii) First ZoomIn silently no-ops (deferred/dropped call): ticker lands.
-	local T3, M3 = loadMod({ zoomStart = 12.8, zoomInNoopFirst = true })
-	startFishing(T3, 131476)
-	T3.softGUID = goGUID(35591, 'nz4')
-	T3.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T3.softGUID)
-	tickZoom(T3, 40)
-	check(nearDist(T3.zoomValue, 8.8), 'T-iii: distance target reached despite first no-op')
-	check(logHas(T3, 'camera-zoom-tick') and logHas(T3, 'reached=true'),
-		'T-iii: tick reached logged after dropped first step')
-	T3.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	tickZoom(T3, 30)
-	check(nearDist(T3.zoomValue, 8.8), 'T-iii: zoom kept at stop after no-op start (session)')
-	T3.now = T3.now + 11
-	T3.runTimers()
-	tickZoom(T3, 30)
-	check(nearDist(T3.zoomValue, 12.8), 'T-iii: restored to baseline at window expiry')
-
-	-- (iv) No GetCameraZoom getter: legacy per-step balance fallback
-	--      (ZoomIn steps distance down, ZoomOut steps it back up).
-	local T4, M4 = loadMod({ noCameraZoomGetter = true })
-	local pre4 = T4.zoomValue
-	startFishing(T4, 131476)
-	T4.softGUID = goGUID(35591, 'nz5')
-	T4.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T4.softGUID)
-	check(nearDist(T4.zoomValue, pre4 - 4) and #T4.zoomIn == 4,
-		'T-iv: step fallback applies 4 single ZoomIn(1.0) steps')
-	check(logHas(T4, 'camera-zoom-fallback-steps'),
-		'T-iv: fallback-steps logged without getter')
-	T4.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	check(nearDist(T4.zoomValue, pre4 - 4) and #T4.zoomOut == 0,
-		'T-iv: step fallback KEPT at stop (steps applied once per session, no ZoomOut yet)')
-	T4.now = T4.now + 11
-	T4.runTimers()
-	check(nearDist(T4.zoomValue, pre4) and #T4.zoomOut == 4,
-		'T-iv: step fallback restores exactly once at window expiry')
-
-	-- (v) Combat freezes the ticker; combat end resumes to the same target.
-	local T5, M5 = loadMod({ zoomStart = 12.8 })
-	local pre5 = T5.zoomValue
-	startFishing(T5, 131476)
-	T5.softGUID = goGUID(35591, 'nz6')
-	T5.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T5.softGUID)
-	local frozen = T5.zoomValue
-	check(frozen < pre5 and frozen > pre5 - 4, 'T-v: mid-ticker distance before combat')
-	T5.combat = true
-	T5.fireEvent('PLAYER_REGEN_DISABLED')
-	check(logHas(T5, 'camera-zoom-tick-cancelled') and logHas(T5, 'reason=combat'),
-		'T-v: ticker cancelled by combat lockdown')
-	tickZoom(T5, 20)
-	check(T5.zoomValue == frozen, 'T-v: zoom frozen while ticker cancelled')
-	T5.combat = false
-	T5.fireEvent('PLAYER_REGEN_ENABLED')
-	tickZoom(T5, 40)
-	check(nearDist(T5.zoomValue, pre5 - 4), 'T-v: pending zoom resumes and reaches target on regen')
-
-	-- (vi) Baseline 0: already at minimum distance, reached with no calls.
-	local T6, M6 = loadMod({ zoomStart = 0 })
-	startFishing(T6, 131476)
-	T6.softGUID = goGUID(35591, 'nz7')
-	T6.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T6.softGUID)
-	check(T6.zoomValue == 0 and #T6.zoomIn == 0,
-		'T-vi: baseline 0 -> target 0, no zoom calls needed')
-	check(logHas(T6, 'camera-zoom-tick') and logHas(T6, 'reached=true')
-		and logHas(T6, 'ticks=0'), 'T-vi: reached immediately with ticks=0')
-
-	-- (vii) ZoomIn never moves the getter: 2.5s timeout logged, no hang.
-	local T7, M7 = loadMod({ zoomStart = 12.8, zoomInDisabled = true })
-	startFishing(T7, 131476)
-	T7.softGUID = goGUID(35591, 'nz8')
-	T7.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T7.softGUID)
-	tickZoom(T7, 60) -- 3.0s of fake ticker time > 2.5s timeout
-	check(logHas(T7, 'camera-zoom-tick') and logHas(T7, 'reached=false'),
-		'T-vii: timeout settle logged when zoom never moves')
-	check(nearDist(T7.zoomValue, 12.8), 'T-vii: distance unchanged after timeout')
+for _, noGetter in ipairs({ false, true }) do
+	for _, mode in ipairs({ 'expiry', 'interrupt', 'off', 'camera-off', 'combat', 'recast', 'void' }) do
+		local seed = { zoomSteps = 2, log = {} }
+		local T, M = loadMod({ noCameraZoomGetter = noGetter, dbSeed = seed, zoomStart = 12.8 })
+		local label = 'T: ' .. mode .. ' noGetter=' .. tostring(noGetter)
+		local id = mode == 'void' and 1224771 or 131476
+		if noGetter then T.positions.softinteract = nil end
+		startFishing(T, id)
+		T.softGUID = goGUID(35591, 'manual1')
+		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+		T.tick()
+		check(M.GetState().bobberGUID == T.softGUID and T.zoomValue == 12.8, label .. ' 찌 포착 시 거리 유지')
+		check(M.GetState().cameraApplied == (not noGetter), label .. ' 좌표가 있을 때만 수평 회전')
+		local manual = mode == 'interrupt' and 0 or 18.5
+		T.zoomValue = manual
+		if mode == 'off' then
+			T.fireSlash('off')
+		elseif mode == 'camera-off' then
+			T.fireSlash('camera off')
+		elseif mode == 'combat' then
+			T.combat = true
+			T.fireEvent('PLAYER_REGEN_DISABLED')
+		end
+		local by = (mode == 'interrupt' or mode == 'combat') and 'Player-1-ABC' or nil
+		T.channel = nil
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-1', id, by, 77)
+		T.fireEvent('LOOT_CLOSED')
+		if mode == 'combat' then
+			T.combat = false
+			T.fireEvent('PLAYER_REGEN_ENABLED')
+		elseif mode == 'recast' then
+			check(M.GetState().castWindowOpen, label .. ' 일반 재투척 창 열림')
+			pressCast(T)
+			T.softGUID = goGUID(35591, 'manual2')
+			T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+			check(M.GetState().bobberGUID == T.softGUID and T.zoomValue == manual, label .. ' 재투척 후 수동 거리 유지')
+			T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-2', id, nil, 78)
+		end
+		T.now = T.now + 61
+		T.runTimers()
+		T.tick()
+		check(not M.GetState().cameraApplied and not M.GetState().castWindowOpen, label .. ' 회전과 재투척 종료')
+		check(T.zoomReads == 0 and #T.zoomIn == 0 and #T.zoomOut == 0 and T.zoomValue == manual,
+			label .. ' 자동 확대·축소·거리 조회나 복원 없음')
+		check(seed.zoomSteps == 2 and seed.zoomMigrated46 == nil, label .. ' 예전 설정 무시')
+	end
 end
 
 --------------------------------------------------------------------------
--- U: v0.1.7 recast WINDOW lifecycle + /cpfish zoom — window opens at
---    normal channel-stop (and LOOT_CLOSED dedupe), press casts, expiry/
---    soft-other/combat releases; zoomSteps migration + slash validation
+-- U: 재투척 창의 수명과 설정 명령
 --------------------------------------------------------------------------
 do
 	-- (a) Window opens AT channel-stop normal, before any loot event:
@@ -1613,7 +1483,7 @@ do
 		'U-a: window-open logged at stop')
 
 	-- (b) Window expiry: advance past 10s -> released, PAD3 default again.
-	T.now = T.now + 11
+	T.now = T.now + 61
 	T.runTimers()
 	check(not M.GetState().castWindowOpen
 		and T.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0',
@@ -1623,7 +1493,7 @@ do
 	check(not M.GetState().session and M.GetState().routing == 'default',
 		'U-b: dormant + default routing after expiry')
 
-	-- (c) Soft-interact to OTHER object releases immediately (one-way).
+	-- (c) 0.13.16: soft-interact to ANOTHER object no longer releases the window.
 	local T2, M2 = loadMod()
 	startFishing(T2, 131476)
 	T2.softGUID = goGUID(35591, 'win2')
@@ -1633,11 +1503,10 @@ do
 	local other = goGUID(424242, 'npc1')
 	T2.softGUID = other
 	T2.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', other)
-	check(not M2.GetState().castWindowOpen
-		and T2.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0',
-		'U-c: softinteract-other releases window immediately')
-	check(logHas(T2, 'cast-bind-release') and logHas(T2, 'reason=softinteract-other')
-		and logHas(T2, 'guid=' .. other), 'U-c: release logged with guid')
+	check(M2.GetState().castWindowOpen
+		and T2.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '1'
+		and not logHas(T2, 'cast-bind-release'),
+		'U-c: softinteract-other keeps window open (0.13.16)')
 	check(not M2.GetState().session, 'U-c: session dormant (unchanged)')
 
 	-- (d) Soft change to SAME bobber GUID or nil does NOT release; press casts.
@@ -1658,42 +1527,13 @@ do
 		and logHas(T3, 'cast-bind-consumed') and M3.GetState().channeling,
 		'U-d: press inside window casts via macro (consumed)')
 
-	-- (e) /cpfish zoom: valid sets+persists (applies next cast); invalid rejected.
+	-- (e) 삭제된 명령은 설정을 만들지 않고 도움말과 상태에도 노출되지 않는다.
 	local T4, M4 = loadMod()
-	check(M4.GetDB().zoomSteps == 4, 'U-e: default zoomSteps=4')
 	T4.fireSlash('zoom 7')
-	check(M4.GetDB().zoomSteps == 7, 'U-e: zoom 7 saved')
-	check(T4.printsText():find('zoomSteps=7', 1, true) ~= nil
-		and logHas(T4, 'slash-zoom'), 'U-e: zoom set logged+printed')
-	local pre4 = T4.zoomValue
-	startFishing(T4, 131476)
-	T4.softGUID = goGUID(35591, 'win4')
-	T4.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T4.softGUID)
-	tickZoom(T4, 40)
-	check(T4.zoomValue == pre4 - 7, 'U-e: next cast applies baseline-7 (distance)')
-	for _, bad in ipairs({ 'zoom 0', 'zoom 9', 'zoom abc', 'zoom' }) do
-		T4.fireSlash(bad)
-		check(M4.GetDB().zoomSteps == 7,
-			'U-e: invalid "' .. bad .. '" rejected, zoomSteps unchanged')
-	end
-	check(T4.printsText():find('Usage: /cpfish zoom', 1, true) ~= nil,
-		'U-e: invalid zoom prints usage')
-	check(logHas(T4, 'slash-zoom-invalid'), 'U-e: invalid zoom logged')
-
-	local fresh, mod = loadMod({})
-	fresh.fireSlash('zoom 2')
-	local _, reloaded = loadMod({ dbSeed = mod.GetDB() })
-	check(reloaded.GetDB().zoomSteps == 2, 'fresh explicit zoom 2 survives reload')
-	-- (f) zoomSteps migration: saved 2 -> 4 once; explicit choice persists.
-	local T5, M5 = loadMod({ dbSeed = { zoomSteps = 2, log = {} } })
-	check(M5.GetDB().zoomSteps == 4 and M5.GetDB().zoomMigrated46 == true,
-		'U-f: saved zoomSteps=2 migrated to 4 once')
-	check(logHas(T5, 'zoom-migrated'), 'U-f: migration logged')
-	local T6, M6 = loadMod({ dbSeed = { zoomSteps = 2, zoomMigrated46 = true, log = {} } })
-	check(M6.GetDB().zoomSteps == 2, 'U-f: migrated flag keeps explicit 2 untouched')
-	T6.fireSlash('zoom 2')
-	check(M6.GetDB().zoomSteps == 2 and M6.GetDB().zoomMigrated46 == true,
-		'U-f: slash-chosen 2 persists after migration flag')
+	T4.fireSlash('')
+	check(M4.GetDB().zoomSteps == nil and not logHas(T4, 'slash-zoom'), 'U-e: 줌 설정 없음')
+	check(not T4.printsText():find('zoom', 1, true) and T4.printsText():find('/cpfish camera', 1, true),
+		'U-e: 카메라 방향 설정만 안내')
 end
 
 --------------------------------------------------------------------------
@@ -1712,27 +1552,18 @@ do
 		and T.cpVars.FishAutoArm.main == 'Interface'
 		and T.cpVars.FishAutoArm[1].ctor == 'Bool' and T.cpVars.FishAutoArm[1].val == false,
 		'V-a: FishAutoArm Bool(false) also inside Smart group (default OFF)')
-	check(M.GetDB().zoomSteps == 7 and M.GetDB().sound == false,
-		'V-a: cache seeded from legacy SV keys actually present')
-	check(seed.zoomSteps == 7 and seed.sound == false,
-		'V-a: legacy setting keys remain in own SV (not stripped)')
+	check(M.GetDB().sound == false and seed.sound == false, 'V-a: 소리 설정 불러오기')
 	T.fireSlash('zoom 6')
-	check(seed.zoomSteps == 6 and M.GetDB().zoomSteps == 6,
-		'V-a: slash zoom persists to own SV + cache')
+	check(seed.zoomSteps == 7, 'V-a: 사용하지 않는 예전 줌 설정을 변경하지 않음')
 	T.fireSlash('sound on')
-	check(seed.sound == true and M.GetDB().sound == true,
-		'V-a: slash sound persists to own SV + cache')
-	T.fireSlash('zoom 0')
-	check(seed.zoomSteps == 6, 'V-a: invalid slash zoom leaves SV unchanged')
+	check(seed.sound == true and M.GetDB().sound == true, 'V-a: 소리 설정 저장')
+	T.fireSlash('camera off')
+	check(seed.camera == false and M.GetDB().camera == false, 'V-a: 수평 회전 설정 저장')
 	local T0, M0 = loadMod({ cp = true })
 	check(T0.cpVars ~= nil and T0.cpVars.FishReelVolume ~= nil
-		and M0.GetDB().zoomSteps == 4 and M0.GetDB().sound == true,
-		'V-a: absent SV keys keep defaults (reel var still the only registration)')
+		and M0.GetDB().camera == true and M0.GetDB().sound == true and M0.GetDB().zoomSteps == nil,
+		'V-a: 신규 설정에는 줌 항목 없음')
 	check(M0.GetDB().reelVolume == 2.0, 'V-a: reelVolume defaults to 2.0 cleanup')
-	local seed2 = { zoomSteps = 2, log = {} }
-	local T2, M2 = loadMod({ cp = true, dbSeed = seed2 })
-	check(M2.GetDB().zoomSteps == 4 and seed2.zoomSteps == 4,
-		'V-a: legacy zoomSteps==2 one-time migration persists 4 to SV')
 end
 
 -- W: reel-boost (0.13.2) -- LOOT_READY/-CLOSED trigger, dedupe, volume paths.
@@ -1808,49 +1639,29 @@ do
 	check(logHas(T6, 'reel-boost-skip'), 'W: missing C_Sound skips cleanly (no error)')
 end
 
--- X: camera SESSION lifecycle (0.13.2 redesign) -- fresh baseline after
--- restore, toggle-off restore, baseline-0 no-op restore.
+-- X: 낚시를 새로 시작하거나 재투척 대기 중 기능을 꺼도 수동 줌은 유지된다.
 do
-	local function nearDist(a, b) return math.abs(a - b) < 0.001 end
-	-- (e) manual cast after expiry-restore records a NEW baseline/target
-	local T, M = loadMod({ zoomStart = 12.8 })
-	T.positions.softinteract = nil
-	startFishing(T, 131476)
-	T.softGUID = goGUID(35591, 'cs1')
-	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, 8.8), 'X-e: session1 target 8.8 from baseline 12.8')
-	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	T.now = T.now + 11
-	T.runTimers()
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, 12.8), 'X-e: expiry restored session1 baseline')
-	T.zoomValue = 20 -- user zoomed out while dormant
-	startFishing(T, 131476)
-	T.softGUID = goGUID(35591, 'cs2')
-	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, 16), 'X-e: fresh session target 16 from NEW baseline 20')
-	check(logHas(T, 'baseline=20'), 'X-e: new baseline recorded after restore')
-	-- (f) toggle off mid-window restores immediately
-	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	check(nearDist(T.zoomValue, 16), 'X-f: zoom kept into recast window')
-	T.fireSlash('off')
-	tickZoom(T, 30)
-	check(nearDist(T.zoomValue, 20) and logHas(T, 'reason=slash-off'),
-		'X-f: toggle off mid-window restores to session baseline')
-	-- (g) baseline 0: target 0, expiry restore is a no-op flight
-	local T0 = loadMod({ zoomStart = 0 })
-	startFishing(T0, 131476)
-	T0.softGUID = goGUID(35591, 'cs3')
-	T0.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T0.softGUID)
-	tickZoom(T0, 10)
-	T0.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
-	T0.now = T0.now + 11
-	T0.runTimers()
-	tickZoom(T0, 10)
-	check(T0.zoomValue == 0 and #T0.zoomOut == 0 and #T0.zoomIn == 0,
-		'X-g: baseline 0 -> target 0, expiry restore makes no zoom calls')
+	local T, M = loadMod({ zoomStart = 0 })
+	for i, distance in ipairs({ 0, 20 }) do
+		T.zoomValue = distance
+		startFishing(T, 131476)
+		T.softGUID = goGUID(35591, 'session' .. i)
+		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
+		check(M.GetState().castWindowOpen and M.GetState().cameraApplied and T.zoomValue == distance,
+			'X: 창이 열린 동안 수평 회전만 유지 ' .. i)
+		if i == 1 then
+			T.now = T.now + 61
+			T.runTimers()
+		else
+			T.fireSlash('off')
+		end
+		T.tick()
+		check(not M.GetState().cameraApplied and #T.flips == i * 2 and T.flips[i * 2] == -90,
+			'X: 수평 회전 한 번만 복원 ' .. i)
+		check(T.zoomValue == distance and T.zoomReads == 0 and #T.zoomIn == 0 and #T.zoomOut == 0,
+			'X: 1인칭과 수동 거리 보존 ' .. i)
+	end
 end
 
 -- Y: window expiry deadline state machine (0.13.3 Part A) + auto-arm (Part B)
@@ -2016,7 +1827,7 @@ do
 	startFishing(TT, 131476)
 	lockBobber(TT, goGUID(35591, 'tr1'))
 	stopNormal(TT)
-	TT.now = TT.now + 11
+	TT.now = TT.now + 61
 	TT.runTimers() -- window expiry: session lease restored, dormant
 	check(TT.cvars.Sound_SFXVolume == '0.4', 'Y-B: lease restored after first cast expiry')
 	TT.fireSlash('autoarm on')
@@ -2149,13 +1960,10 @@ do
 		'Y3: secret usable value samples as nil and logs the flip')
 end
 
--- Y4: window interaction priority (0.13.6) -- poll + fast-path release
+-- Y4: window release policy (0.13.16) -- release ONLY combat / 1 minute /
+-- pole gone. softinteract / softfriend / target / secret events no longer
+-- release the recast window.
 do
-	local function countEvent(Mx, ev)
-		local n = 0
-		for _, e in ipairs(Mx.GetLog()) do if e.event == ev then n = n + 1 end end
-		return n
-	end
 	local function stopNormal(T)
 		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, false)
 	end
@@ -2169,7 +1977,12 @@ do
 		end
 		return nil
 	end
-	-- (a) softfriend appears during window -> released before press (poll path)
+	local function countEvent(Mx, ev)
+		local n = 0
+		for _, e in ipairs(Mx.GetLog()) do if e.event == ev then n = n + 1 end end
+		return n
+	end
+	-- (a) interaction targets no longer release the window
 	local T, M = loadMod({ cp = true })
 	local bob = goGUID(35591, 'wp1')
 	startFishing(T, 131476)
@@ -2178,97 +1991,66 @@ do
 	check(M.GetState().castWindowOpen and bindingTo(T, 'ConsolePortFishAssistCast'),
 		'Y4-a: window bound to cast after stop')
 	T.softFriendGUID = goGUID(11, 'npc1')
-	local clearsBefore = T.clearBindings
+	T.softGUID = goGUID(35591, 'other-object')
+	T.targetGUID, T.targetInteractable = goGUID(12, 'npct'), true
 	T.tick()
-	check(not M.GetState().castWindowOpen and logHas(T, 'reason=interact-target')
-		and logHas(T, 'source=softfriend'),
-		'Y4-a: softfriend poll releases window before any press')
-	check(M.GetState().routing == 'default' and T.clearBindings > clearsBefore,
-		'Y4-a: cast binding cleared on release (PAD3 back to default/interact)')
-	-- (f) poll ticker cancelled after close: further ticks do nothing
-	local pollH = windowPollTicker(T)
-	check(pollH ~= nil and pollH.cancelled == true, 'Y4-f: window poll ticker cancelled on close')
-	local releasesBefore = countEvent(M, 'cast-bind-release')
-	T.tick()
-	check(countEvent(M, 'cast-bind-release') == releasesBefore,
-		'Y4-f: no further release checks after close (ticker stopped)')
-	-- fast path: PLAYER_SOFT_TARGET_CHANGED releases immediately (no tick)
-	local TF, MF = loadMod({ cp = true })
-	startFishing(TF, 131476)
-	lockBobber(TF, goGUID(35591, 'wp2'))
-	stopNormal(TF)
-	TF.softFriendGUID = goGUID(11, 'npc2')
-	TF.fireEvent('PLAYER_SOFT_TARGET_CHANGED')
-	check(not MF.GetState().castWindowOpen and logHas(TF, 'source=softfriend'),
-		'Y4-a2: PLAYER_SOFT_TARGET_CHANGED fast path releases window')
-	-- (b) softinteract other GUID via poll (no event fired)
+	check(M.GetState().castWindowOpen, 'Y4-a: softfriend/other/target do NOT release (0.13.16)')
+	T.fireEvent('PLAYER_SOFT_TARGET_CHANGED')
+	T.fireEvent('PLAYER_SOFT_FRIEND_CHANGED')
+	T.fireEvent('PLAYER_TARGET_CHANGED')
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', T.softGUID)
+	check(M.GetState().castWindowOpen, 'Y4-a2: fast-path events / softinteract change do NOT release')
+	-- (e) secret softinteract GUID: no release, no error
+	T.secrets[SECRET] = true
+	T.softGUID = SECRET
+	T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', SECRET)
+	check(M.GetState().castWindowOpen and countEvent(M, 'error') == 0,
+		'Y4-e: secret softinteract does not release and does not error')
+	T.secrets[SECRET] = nil
+	T.softGUID = bob
+	-- (c) window still casts on press
+	pressCast(T, 131476)
+	check(T.macroExecOk and M.GetState().channeling, 'Y4-c: press still casts inside the 1-minute window')
+	-- (d) pole gone closes the window via ticker; ticker cancelled
 	local T2, M2 = loadMod({ cp = true })
 	startFishing(T2, 131476)
-	lockBobber(T2, goGUID(35591, 'wp3'))
+	lockBobber(T2, goGUID(35591, 'wp5'))
 	stopNormal(T2)
-	T2.softGUID = goGUID(35591, 'other-object')
+	check(M2.GetState().castWindowOpen, 'Y4-d: window open with pole')
+	T2.poleItem = nil
 	T2.tick()
-	check(not M2.GetState().castWindowOpen and logHas(T2, 'source=softinteract'),
-		'Y4-b: other softinteract GUID releases via poll')
-	-- (c) softinteract == bobberGUID stays open
+	check(not M2.GetState().castWindowOpen and logHas(T2, 'reason=pole-gone'),
+		'Y4-d: pole gone closes the window')
+	local pollH = windowPollTicker(T2)
+	check(pollH ~= nil and pollH.cancelled == true, 'Y4-f: window poll ticker cancelled on close')
+	local releasesBefore = countEvent(M2, 'cast-bind-release')
+	T2.tick()
+	check(countEvent(M2, 'cast-bind-release') == releasesBefore,
+		'Y4-f: no further release checks after close (ticker stopped)')
+	-- (f) window open skipped when no pole equipped
 	local T3, M3 = loadMod({ cp = true })
-	local bob3 = goGUID(35591, 'wp4')
+	T3.poleItem = nil
 	startFishing(T3, 131476)
-	lockBobber(T3, bob3)
+	lockBobber(T3, goGUID(35591, 'wp6'))
 	stopNormal(T3)
-	T3.softGUID = bob3
-	T3.tick()
-	check(M3.GetState().castWindowOpen, 'Y4-c: softinteract == bobber GUID stays open')
-	-- (d) hard target: enemy (not interactable) stays; interactable NPC releases
+	check(not M3.GetState().castWindowOpen and logHas(T3, 'reason=pole-gone'),
+		'Y4-e: window skip pole-gone when pole not equipped')
+	-- (g) 1 minute window: still open at 59s, closed after 61s
 	local T4, M4 = loadMod({ cp = true })
 	startFishing(T4, 131476)
-	lockBobber(T4, goGUID(35591, 'wp5'))
+	lockBobber(T4, goGUID(35591, 'wp7'))
 	stopNormal(T4)
-	T4.targetGUID = goGUID(12, 'enemy1')
-	T4.targetInteractable = false
-	T4.tick()
-	check(M4.GetState().castWindowOpen, 'Y4-d: hard-target enemy (not interactable) stays open')
-	T4.targetInteractable = true
-	T4.tick()
-	check(not M4.GetState().castWindowOpen and logHas(T4, 'source=target'),
-		'Y4-d: hard-target interactable releases window')
-	-- (e) secret GUID: a known interaction cannot be verified as the bobber
-	local T5, M5 = loadMod({ cp = true })
-	startFishing(T5, 131476)
-	lockBobber(T5, goGUID(35591, 'wp6'))
-	stopNormal(T5)
-	T5.secrets[SECRET] = true
-	T5.softGUID = SECRET
-	T5.tick()
-	check(not M5.GetState().castWindowOpen and countEvent(M5, 'error') == 0,
-		'Y4-e: secret softinteract GUID releases without error')
-	for _, mode in ipairs({'existing', 'friend-event', 'target-event', 'secret-stop', 'guid-stop', 'timer-error'}) do
-		local t, m = loadMod({})
-		startFishing(t, 131476)
-		lockBobber(t, goGUID(35591, 'wp7'))
-		if mode == 'existing' then t.softFriendGUID = 'Creature-1' end
-		if mode == 'timer-error' then C_Timer.After = function() error('timer unavailable') end end
-		if mode == 'guid-stop' then
-			t.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, 'Creature-1-2-3-4-5-6', 99)
-		elseif mode == 'secret-stop' then
-			t.secrets[SECRET] = true
-			t.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 77, 131476, SECRET)
-		else stopNormal(t) end
-		if mode == 'friend-event' then
-			t.softFriendGUID = 'Creature-2'
-			t.fireEvent('PLAYER_SOFT_FRIEND_CHANGED')
-		elseif mode == 'target-event' then
-			t.targetGUID, t.targetInteractable = 'Creature-3', true
-			t.fireEvent('PLAYER_TARGET_CHANGED')
-		end
-		check(not m.GetState().castWindowOpen and m.GetState().routing == 'default'
-			and t.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0'
-			and countEvent(m, 'error') == 0, mode .. ': X free without waiting for poll')
-	end
+	T4.now = T4.now + 59
+	T4.runTimers()
+	check(M4.GetState().castWindowOpen, 'Y4-g: window still open at 59s')
+	T4.now = T4.now + 2
+	T4.runTimers()
+	check(not M4.GetState().castWindowOpen and logHas(T4, 'reason=window-timeout'),
+		'Y4-g: window closes after 1 minute')
 end
 
 -- Z2: release is terminal, including a hardware click that fails to cast.
-for _, reason in ipairs({'combat', 'timeout', 'target', 'secret', 'failed-click'}) do
+for _, reason in ipairs({'combat', 'timeout', 'pole-gone', 'failed-click'}) do
 	local T, M = loadMod({ cp = true, macroNoChannel = true })
 	startFishing(T, 131476)
 	T.softGUID = goGUID(35591, 'z2')
@@ -2287,21 +2069,11 @@ for _, reason in ipairs({'combat', 'timeout', 'target', 'secret', 'failed-click'
 		T.combat = false
 		T.fireEvent('PLAYER_REGEN_ENABLED')
 	elseif reason == 'timeout' then
-		T.now = T.now + 11
+		T.now = T.now + 61
 		T.runTimers()
-	elseif reason == 'target' then
-		T.softFriendGUID = goGUID(11, 'npc')
-		T.fireEvent('PLAYER_SOFT_TARGET_CHANGED')
-		T.softFriendGUID = nil
-	elseif reason == 'secret' then
-		T.secrets[SECRET] = true
-		T.softGUID = SECRET
-		T.fireEvent('PLAYER_SOFT_INTERACT_CHANGED', 'softinteract', SECRET)
-		local errored = false
-		for _, entry in ipairs(M.GetLog()) do
-			if entry.event == 'error' then errored = true end
-		end
-		check(not errored, 'Z2: secret event handled without error')
+	elseif reason == 'pole-gone' then
+		T.poleItem = nil
+		T.tick()
 	else
 		T.channel = nil
 		T.frames.ConsolePortFishAssistCast:Click()
@@ -2312,6 +2084,103 @@ for _, reason in ipairs({'combat', 'timeout', 'target', 'secret', 'failed-click'
 	T.softGUID = nil
 	T.fireEvent('LOOT_CLOSED')
 	check(released(), 'Z2: unrelated LOOT_CLOSED cannot rearm after ' .. reason)
+end
+
+-- 일반 낚시와 달리 대양의 소용돌이는 다음 X도 기본 상호작용이어야 한다.
+for _, mode in ipairs({ 'normal', 'interrupted', 'no-driver', 'login', 'secret-stop', 'secret-start',
+	'name-only', 'without-opened', 'with-auto' }) do
+	local T, M = loadMod({ noStateDriver = mode == 'no-driver', secretSpell = true })
+	local owner = T.frames.ConsolePortFishAssistOwner
+	T.channel = { name = '공허 구멍 낚시', spellID = mode == 'name-only' and SECRET or 1224771 }
+	if mode == 'login' then
+		T.fireEvent('PLAYER_LOGIN')
+	else
+		local id = (mode == 'secret-start' or mode == 'name-only') and SECRET or 1224771
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_START', 'player', 'Cast-1', id, 77)
+	end
+	check(M.GetState().channeling and M.GetState().soundActive,
+		'소용돌이: 채널과 소리 보조 유지 ' .. mode)
+	-- 스팀덱 로그: 공통 찌 35591을 폴링으로 감지했지만 softinteract 좌표는 없었다.
+	if mode == 'without-opened' or mode == 'with-auto' then
+		T.positions.softinteract = nil
+		T.softGUID = goGUID(35591, 'vortex')
+		T.tick()
+		check(M.GetState().bobberEntry == 35591 and T.zoomReads == 0 and #T.zoomIn == 0,
+			'소용돌이: 찌 감지 시 자동 확대 없음 ' .. mode)
+	end
+	T.channel = nil
+	local stopID = (mode == 'secret-stop' or mode == 'name-only' or mode == 'login') and SECRET or 1224771
+	local by = mode == 'interrupted' and 'Player-1-ABC' or nil
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-1', stopID, by, 77)
+	check(not M.GetState().session and not M.GetState().soundActive,
+		'소용돌이: 정상적으로 세션 종료 ' .. mode)
+	check(not M.GetState().castWindowOpen and owner.attrs.fisharmed == '0' and #T.bindingClicks == 0,
+		'소용돌이: 종료 직후 일반 낚시 버튼을 X에 연결하지 않음 ' .. mode)
+	T.fireEvent('LOOT_READY')
+	if mode == 'with-auto' then
+		T.fireEvent('LOOT_OPENED', true)
+		T.fireEvent('LOOT_READY')
+	elseif mode ~= 'interrupted' and mode ~= 'without-opened' then
+		T.fireEvent('LOOT_OPENED', mode == 'login')
+	end
+	T.fireEvent('LOOT_CLOSED')
+	T.fireEvent('LOOT_CLOSED')
+	check(M.GetState().routing == 'default' and owner.attrs.fisharmed == '0'
+		and #T.bindingClicks == 0 and T.castClickCount == 0 and T.apiCallCount == 0,
+		'소용돌이: 늦거나 중복된 전리품 종료 뒤에도 X는 원래 상호작용 ' .. mode)
+	check(not logHas(T, 'cast-window-open') and not logHas(T, 'error '),
+		'소용돌이: 오류나 일시적인 재투척 창 없음 ' .. mode)
+	-- 같은 세션에서 일반 물가로 돌아가면 기존 1회 재투척이 가능해야 한다.
+	startFishing(T, 131476)
+	T.channel = nil
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 78, 131476, false)
+	check(M.GetState().castWindowOpen and owner.attrs.fisharmed == '1'
+		and bindingTo(T, 'ConsolePortFishAssistCast'), '일반 낚시: 소용돌이 이후 재투척 가능 ' .. mode)
+	pressCast(T)
+	check(T.lastMacro == '/cast Fishing' and T.castClickCount == 1 and M.GetState().channeling,
+		'일반 낚시: 다음 X 한 번으로 시전 ' .. mode)
+end
+
+-- 시작을 놓쳐도 소용돌이 종료가 확인되면 전리품으로 일반 재투척을 열지 않는다.
+for _, previous in ipairs({ false, true }) do
+	local T, M = loadMod()
+	if previous then
+		startFishing(T, 131476)
+		T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-1', 131476, nil, 76)
+		check(M.GetState().castWindowOpen, '일반 낚시: 기존 재투척 창 열림')
+	end
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-2', 1224771, nil, 77)
+	T.fireEvent('LOOT_OPENED', true)
+	T.fireEvent('LOOT_CLOSED')
+	check(not M.GetState().castWindowOpen and T.frames.ConsolePortFishAssistOwner.attrs.fisharmed == '0',
+		'소용돌이: 시작 누락 시에도 종료 후 X는 상호작용 ' .. tostring(previous))
+end
+
+-- 소용돌이 주문을 일반 낚시로 학습하면 ID가 가려진 다음 낚시의 장비 검사도 틀린다.
+do
+	local T, M = loadMod({ secretSpell = true })
+	G.PROFESSIONS_FISHING = '낚시'
+	T.fireSlash('off')
+	T.channel = { name = '공허 구멍 낚시', spellID = 1224771 }
+	T.fireSlash('on')
+	T.fireEvent('LOOT_OPENED', false)
+	T.fireEvent('LOOT_CLOSED')
+	check(M.GetState().channeling and not M.GetState().castWindowOpen and #T.looted == 2,
+		'소용돌이: 채널 중 다시 켜도 전리품 처리, 재투척 없음')
+	T.channel = nil
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-1', SECRET, nil, 76)
+	check(not M.GetState().castWindowOpen and #T.bindingClicks == 0,
+		'소용돌이: 전리품이 먼저 끝나도 일반 시전 없음')
+	G.GetInventoryItemID = nil
+	G.IsPlayerSpell = function(id) return id == 131476 end
+	T.channel = { name = '낚시', spellID = SECRET }
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_START', 'player', 'Cast-2', SECRET, 77)
+	T.channel = nil
+	T.fireEvent('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-2', SECRET, nil, 77)
+	check(M.GetState().castWindowOpen and M.GetState().learnedSpellID == 131476,
+		'일반 낚시: 장비 API와 주문 ID를 읽지 못해도 기존 일반 낚시 ID로 검사')
+	check(T.frames.ConsolePortFishAssistCast.attrs.macrotext == '/cast 낚시',
+		'일반 낚시: 한국어 매크로에 소용돌이 주문명은 사용하지 않음')
 end
 
 -- Z: no stray globals in any scenario

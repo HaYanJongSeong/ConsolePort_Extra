@@ -284,7 +284,7 @@ end
 -- Client loads SavedVariables after file scope, before ADDON_LOADED.
 local presetCPEQ = { castmode = 'aim' }
 local presetSoft = { x = 5, y = 120 }
-local presetFish = { zoomSteps = 3, log = {} }
+local presetFish = { zoomSteps = 3, camera = false, log = {} }
 G.CPEQDB = presetCPEQ
 G.CPSoftTipDB = presetSoft
 G.ConsolePort_FishAssistDB = presetFish
@@ -342,7 +342,7 @@ do
 end
 check(T.cpStore.SmartCastMode == 'aim', 'merged: Smart legacy castmode seeded once into registry')
 check(T.cpStore.SoftTipX == nil and G.CPSoftTip.GetDB().x == 5 and G.CPSoftTip.GetDB().y == 120, 'merged: SoftTip legacy x/y stay own-db only (no registry seeding)')
-check(T.cpStore.FishZoomSteps == nil and returns.FishAssist.GetDB().zoomSteps == 3, 'merged: Fish legacy zoomSteps stays own-SV only (no registry seeding)')
+check(T.cpStore.FishZoomSteps == nil and presetFish.zoomSteps == 3, '병합: 예전 줌 값을 설정 패널에 쓰거나 바꾸지 않음')
 
 -- ---- slash handlers from every module ----
 for _, k in ipairs({ 'CPEQ', 'CPSMART', 'CPSOFTTIP', 'SOFTTIP', 'CPFISH' }) do
@@ -351,11 +351,11 @@ end
 check(G.SLASH_CPSMART1 == '/cpsmart' and G.SLASH_CPSOFTTIP1 == '/cpsofttip'
 	and G.SLASH_CPFISH1 == '/cpfish', 'merged: SLASH globals for all three modules')
 
--- ---- versions: addon 0.12.0 reported by Smart; module versions kept ----
-check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.13', 'merged: _G.CPEQ.Version is addon 0.13.13')
+-- ---- versions: addon reported by Smart; module versions kept ----
+check(G.CPEQ ~= nil and G.CPEQ.Version == '0.13.18', 'merged: _G.CPEQ.Version is addon 0.13.18')
 check(G.CPSoftTip ~= nil and G.CPSoftTip.Version == '0.6.10', 'merged: CPSoftTip.Version keeps module 0.6.10')
-check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.0',
-	'merged: FishAssist module return keeps 0.2.0')
+check(returns.FishAssist ~= nil and returns.FishAssist.Version == '0.2.2',
+	'merged: FishAssist module return keeps 0.2.2')
 check(type(G.CPSoftTip.AcquireCrosshair) == 'function', 'merged: SoftTip public API present for Smart sharing')
 
 -- ---- SavedVariables: values adopted, no global overwritten/lost ----
@@ -364,9 +364,8 @@ check(G.CPEQDB ~= nil and type(G.CPEQDB.candidates) == 'table', 'merged: CPEQDB 
 local softDB = G.CPSoftTip.GetDB and G.CPSoftTip.GetDB()
 check(softDB ~= nil and softDB.x == 5 and softDB.y == 120, 'merged: CPSoftTipDB x/y adopted (5/120)')
 check(G.ConsolePort_FishAssistDB == presetFish, 'merged: FishAssist SV table identity preserved')
--- FishAssist strips setting keys from its SV into its cache by design.
-check(returns.FishAssist ~= nil and returns.FishAssist.GetDB().zoomSteps == 3,
-	'merged: FishAssist zoomSteps adopted into cache (3)')
+check(returns.FishAssist ~= nil and returns.FishAssist.GetDB().camera == false,
+	'병합: FishAssist 수평 회전 설정 유지')
 check(G.CPEQDB ~= presetSoft and G.CPSoftTipDB ~= presetCPEQ,
 	'merged: SV globals not cross-overwritten between modules')
 

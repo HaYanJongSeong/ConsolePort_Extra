@@ -123,6 +123,10 @@ end
 local function loadMod(opts)
 	opts = opts or {}
 	for _, k in ipairs(GLOBALS_TO_CLEAR) do G[k] = nil end
+	-- 0.13.14: the client creates SlashCmdList before addons load; a global
+	-- reassignment from addon code would taint it and block /tm in macros.
+	-- Provide the table and remember its identity for the taint-guard check.
+	G.SlashCmdList = {}
 	-- 0.11.1: the registration guard consults C_EventUtils.IsEventValid.
 	if opts.invalidEvents then
 		G.C_EventUtils = {
@@ -152,6 +156,7 @@ local function loadMod(opts)
 		macroInfoReads = 0, macroEdits = 0, macroEditCalls = {}, macroDeletes = 0,
 	}
 	ALL[#ALL + 1] = T
+	T.slashList = G.SlashCmdList
 	-- ExtraQuestButton load state; fake global present unless noEqb is set.
 	if opts.eqbLoaded ~= nil then
 		T.eqbLoaded = opts.eqbLoaded
@@ -958,6 +963,8 @@ do
 		and G.SLASH_CPSMART2 == '/cpsb' and G.SlashCmdList.CPEQ ~= nil
 		and G.SlashCmdList.CPSMART == G.SlashCmdList.CPEQ,
 		'A: /cpeq primary + /cpsmart + /cpsb aliases registered')
+	check(G.SlashCmdList == T.slashList,
+		'A: SlashCmdList global not reassigned (taint guard for /tm in macros)')
 end
 
 -- B: item macros stamped from a nearby native quest item ----------------
@@ -3356,7 +3363,7 @@ do
 	local T, M = loadMod({ questItem = 'item:12345' })
 	local db = M.GetDB()
 	check(db.castmode == 'soft', 'AC: default castmode is soft')
-	check(M.Version == '0.13.13', 'AC: version is 0.13.13')
+	check(M.Version == '0.13.18', 'AC: version is 0.13.18')
 	check(M.GetCastMode() == 'soft' and type(M.SetCastMode) == 'function',
 		'AC: cast mode handles exposed')
 
@@ -4297,7 +4304,7 @@ end
 -- Y: version = toc ## Version = _G.CPEQ.Version; /cpsmart status first line ---
 do
 	local T, M = loadMod({})
-	check(M.Version == '0.13.13', 'Y: code version is 0.13.13')
+	check(M.Version == '0.13.18', 'Y: code version is 0.13.18')
 	check(G.CPEQ ~= nil and G.CPEQ == M and G.CPEQ.Version == M.Version,
 		'Y: _G.CPEQ.Version exposes the code version')
 	local tocFile = io.open(root .. '/ConsolePort_SmartExtraButton.toc', 'r')
@@ -4327,8 +4334,8 @@ end
 do
 	-- AI1: C_EventUtils.IsEventValid returns false for one event.
 	local T, M = loadMod({ invalidEvents = { QUEST_DATA_LOAD_RESULT = true } })
-	check(M ~= nil and M.Version == '0.13.13',
-		'AI1: file scope completed despite a rejected event (version 0.13.13)')
+	check(M ~= nil and M.Version == '0.13.18',
+		'AI1: file scope completed despite a rejected event (version 0.13.18)')
 	check(T.events.QUEST_DATA_LOAD_RESULT == nil,
 		'AI1: the event IsEventValid rejects is not registered')
 	local registered = 0
@@ -4356,7 +4363,7 @@ do
 
 	-- AI2: RegisterEvent itself throws for one event (pcall failure).
 	local T2, M2 = loadMod({ eventThrow = { UPDATE_BINDINGS = true } })
-	check(M2 ~= nil and M2.Version == '0.13.13',
+	check(M2 ~= nil and M2.Version == '0.13.18',
 		'AI2: file scope completed despite a throwing RegisterEvent')
 	check(T2.events.UPDATE_BINDINGS == nil,
 		'AI2: the event RegisterEvent throws on is not registered')
@@ -5443,6 +5450,80 @@ do
 	local TQ2, MQ2 = loadMod({ cp = true, cpSaved = { SmartQuestItems = false } })
 	check(MQ2.GetDB().questItems == false and TQ2.button.attrs.macroItem1 == nil,
 		'AT-j: reload keeps saved SmartQuestItems=false')
+end
+
+-- Dundun report (0.13.17): what the CP_Dundun macro's /run prints after
+-- `/tm [exists] 8` — found, or the delve/bountiful context for "not found".
+do
+	-- found: target exists → found message (no delve APIs consulted)
+	local T, M = loadMod({})
+	G.UnitExists = function() return true end
+	check(M.DundunReport() == 'found'
+		and (T.prints[#T.prints] or ''):find('둔둔 찾음', 1, true) ~= nil,
+		'D: found target prints 둔둔 찾음')
+
+	-- not found, and C_PartyInfo says we are not in a delve
+	local T2, M2 = loadMod({})
+	G.UnitExists = function() return false end
+	G.C_PartyInfo = { IsDelveInProgress = function() return false end }
+	check(M2.DundunReport() == 'not-in-delve'
+		and (T2.prints[#T2.prints] or ''):find('던전 안이 아님', 1, true) ~= nil,
+		'D: outside a delve reports not-in-delve')
+
+	-- in a delve, bountiful pin → not-in-range message
+	local T3, M3 = loadMod({})
+	G.UnitExists = function() return false end
+	G.C_PartyInfo = { IsDelveInProgress = function() return true end }
+	G.GetInstanceInfo = function() return '테스트 던전', 'scenario', 208 end
+	G.C_Map = {
+		GetBestMapForUnit = function() return 2512 end,
+		GetMapInfo = function(id)
+			if id == 2512 then return { name = '테스트 던전', parentMapID = 2393 } end
+			if id == 2393 then return { name = '지역', parentMapID = 0 } end
+			return nil
+		end,
+	}
+	G.C_AreaPoiInfo = {
+		GetDelvesForMap = function(zone) return zone == 2393 and { 7 } or {} end,
+		GetAreaPOIInfo = function() return { name = '테스트 던전', linkedUiMapID = 2512, atlasName = 'delves-bountiful' } end,
+	}
+	check(M3.DundunReport() == 'not-in-range'
+		and (T3.prints[#T3.prints] or ''):find('풍요 던전', 1, true) ~= nil,
+		'D: bountiful delve reports not-in-range')
+
+	-- in a delve, pin is not bountiful → not-bountiful message
+	G.C_AreaPoiInfo.GetAreaPOIInfo = function() return { name = '테스트 던전', linkedUiMapID = 2512, atlasName = 'delves-normal' } end
+	check(M3.DundunReport() == 'not-bountiful'
+		and (T3.prints[#T3.prints] or ''):find('풍요 던전이 아님', 1, true) ~= nil,
+		'D: non-bountiful delve reports not-bountiful')
+
+	-- in a delve but no map API → generic not-found message
+	local T4, M4 = loadMod({})
+	G.UnitExists = function() return false end
+	G.C_PartyInfo = { IsDelveInProgress = function() return true end }
+	G.GetInstanceInfo = function() return '테스트 던전', 'scenario', 208 end
+	G.C_Map = nil
+	G.C_AreaPoiInfo = nil
+	check(M4.DundunReport() == 'not-found'
+		and (T4.prints[#T4.prints] or ''):find('둔둔 못 찾음', 1, true) ~= nil,
+		'D: missing map APIs falls back to generic not-found')
+
+	-- difficulty-208 fallback when C_PartyInfo is absent
+	local T5, M5 = loadMod({})
+	G.UnitExists = function() return false end
+	G.C_PartyInfo = nil
+	G.GetInstanceInfo = function() return '테스트 던전', 'scenario', 208 end
+	G.C_Map = nil
+	G.C_AreaPoiInfo = nil
+	check(M5.DundunReport() == 'not-found',
+		'D: difficulty 208 fallback recognizes the delve')
+
+	-- clean the stubs so later blocks do not see them
+	G.UnitExists = nil
+	G.C_PartyInfo = nil
+	G.C_Map = nil
+	G.C_AreaPoiInfo = nil
+	G.GetInstanceInfo = nil
 end
 
 local totalForbidden = 0

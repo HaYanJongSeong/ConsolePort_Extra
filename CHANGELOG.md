@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.18 - 2026-12-23
+
+- FishAssist 0.2.2: 대양의 소용돌이(공허 구멍 낚시 `1224771`)가 끝나면 다음 X를 기본 상호작용으로 남긴다. 늦게 닫힌 전리품 창도 일반 낚시를 재투척하지 않게 했다. 일반 낚시의 60초 재투척 규칙은 유지한다.
+- `UnitChannelInfo`에서 주문 ID를 8번째 반환값으로 읽고, 현재 채널과 일반 낚시용 주문 ID를 구분한다.
+- 찌 포착 시 자동 확대, 종료·취소 시 거리 복원, `/cpfish zoom`을 제거했다. 수동 줌과 기존 수평 회전 설정은 유지한다.
+
+## 0.13.17 - 2026-12-21
+
+- 낚시 종료 처리 통합, 불필요한 대상 변경 이벤트 3종 및 인자 테이블 생성 축소, 자동 준비 시 장비 조회 조건 개선.
+
 ## 0.13.9 - 2026-12-13
 
 - Hide LimitedLuaResources capacity-changed notice lines from chat display (global and per-addon variants): a one-time, pcall-guarded `ChatFrame_MessageEventHandler` secure hook installed at PLAYER_LOGIN drops only informational `capacity changed to …` lines (CHAT_MSG_SYSTEM); anything containing `exceed` and all other/non-string messages pass untouched. Display-only filter — no CVar writes and no log-file suppression claim.
@@ -674,3 +684,16 @@ button not clickable" are covered.
 ## 0.13.13
 
 - 야생 전투 애완동물에 기본 툴팁이 없으면 이름·레벨과 확인 가능한 종류·보유 정보를 표시합니다. 이 기능은 ConsolePort 본체 패치 없이도 작동합니다.
+
+## 0.13.14
+
+- `SlashCmdList` 전역 재대입(`_G.SlashCmdList = _G.SlashCmdList or {}`)을 제거하고 이미 존재하는 테이블에 자기 항목만 씁니다. 전역 테이블 재대입은 애드온 taint를 남겨, 보안 슬래시 명령 `/tm`(SetRaidTarget)을 매크로에서 실행할 때 "차단된 기능" 창이 ConsolePort_SmartExtraButton 이름으로 뜨던 문제를 고칩니다. FishAssist의 같은 폴백 대입도 함께 제거했습니다. Smart 테스트에 SlashCmdList 동일성(재대입 없음) 검사를 추가했습니다.
+
+## 0.13.15
+
+- CP_Dundun 매크로용 `CPEQ.DundunReport()` 추가: `/run CPEQ.DundunReport()`를 매크로 끝에 두면 둔둔을 찾았는지(대상 존재)와, 못 찾았을 때 던전 안인지(`C_PartyInfo.IsDelveInProgress()`, 없으면 난이도 208)·오늘 풍요 던전인지(지도 핀 `atlasName == delves-bountiful`; 전용 API 없음)를 채팅으로 알립니다. "둔둔이 이 던전에 있다"를 직접 알려 주는 API는 없어, 실제 확인은 기존처럼 `/targetexact` 시도 결과로만 합니다.
+
+## 0.13.16
+
+- 낚시 재투척 창 규칙 단순화(사용자 요청): 창은 **낚시대를 장착 중일 때만** 열리고 작동합니다. 해제 조건은 **전투 진입**, **마지막 낚시 종료 후 1분 경과**(10초→60초), **낚시대 해제**(`pole-gone`)뿐입니다. 0.13.6의 대상 우선 해제(softinteract·softfriend·하드 타깃·secret GUID)와 0.25초 poll의 `interact-target` 해제를 제거했고, 중단된 채널 종료 후에도 재투척 창을 엽니다. `poleEquipped()`는 전용 슬롯(28) 외에 양손 아이템의 무기 분류(2/20 낚싯대)로도 판별합니다.
+- FishAssist 모듈 버전 0.2.1. FishAssist 테스트 423 passed / 0 failed / 98 scenarios.

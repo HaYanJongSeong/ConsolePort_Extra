@@ -183,7 +183,7 @@ _G.CPEQDB = S.db
 
 local M = {}
 ns.M = M
-M.Version = '0.13.13'
+M.Version = '0.13.18'
 _G.CPEQ = M -- public API: _G.CPEQ.Version == M.Version (readable in-game)
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton'
 
@@ -1711,6 +1711,118 @@ M.MacroSummary = macroSummary
 M.IsCPReady = function() return cp.ready end
 M.IsCPRegistered = function() return cp.registered end
 
+---------------------------------------------------------------
+-- Dundun report (0.13.15)
+---------------------------------------------------------------
+-- Called from the CP_Dundun ring macro after the protected target-marker
+-- command:
+--   /cleartarget
+--   /targetexact 둔둔
+--   /tm [exists] 8
+--   /run CPEQ.DundunReport()
+-- There is no API that says "Dundun is present in this delve": the only
+-- in-game test is the /targetexact attempt itself (range-limited). What the
+-- client can tell us instead:
+--   * C_PartyInfo.IsDelveInProgress() (fallback: delve difficulty 208)
+--   * whether the current delve is bountiful today, read from its map pin
+--     (C_AreaPoiInfo atlasName 'delves-bountiful'); there is no direct API.
+-- Dundun only appears in bountiful delves (Delver's Journey rank 3+).
+local DUNDUN_BOUNTIFUL_ATLAS = 'delves-bountiful'
+local DUNDUN_DELVE_DIFFICULTY = 208
+local DUNDUN_DELVE_ZONE_MAPS = { 2393, 2395, 2405, 2413, 2424, 2437, 2443, 2512 }
+
+local function dundunInDelve()
+	local partyInfo = rawget(_G, 'C_PartyInfo')
+	if type(partyInfo) == 'table' and type(partyInfo.IsDelveInProgress) == 'function' then
+		local ok, result = pcall(partyInfo.IsDelveInProgress)
+		if ok and type(result) == 'boolean' then return result end
+	end
+	local ok, inInstance, _, difficultyID = pcall(GetInstanceInfo)
+	if ok and inInstance and type(difficultyID) == 'number' then
+		return difficultyID == DUNDUN_DELVE_DIFFICULTY
+	end
+	return nil
+end
+
+local function dundunBountifulDelve()
+	local cMap = rawget(_G, 'C_Map')
+	local poiApi = rawget(_G, 'C_AreaPoiInfo')
+	if type(cMap) ~= 'table' or type(poiApi) ~= 'table'
+		or type(cMap.GetBestMapForUnit) ~= 'function'
+		or type(cMap.GetMapInfo) ~= 'function'
+		or type(poiApi.GetDelvesForMap) ~= 'function'
+		or type(poiApi.GetAreaPOIInfo) ~= 'function' then
+		return nil
+	end
+	local okMap, mapID = pcall(cMap.GetBestMapForUnit, 'player')
+	if not okMap or type(mapID) ~= 'number' then return nil end
+	local okInfo, mapInfo = pcall(cMap.GetMapInfo, mapID)
+	mapInfo = (okInfo and type(mapInfo) == 'table') and mapInfo or nil
+	local mapName = mapInfo and readable(mapInfo.name) and mapInfo.name or nil
+	local okInst, instanceName = pcall(GetInstanceInfo)
+	if not okInst or not readable(instanceName) then instanceName = nil end
+
+	local zones, seen = {}, {}
+	local function addZone(id)
+		if type(id) == 'number' and id > 0 and not seen[id] then
+			seen[id] = true
+			zones[#zones + 1] = id
+		end
+	end
+	local info = mapInfo
+	for _ = 1, 10 do
+		if type(info) ~= 'table' or type(info.parentMapID) ~= 'number' or info.parentMapID <= 0 then break end
+		addZone(info.parentMapID)
+		local okUp, up = pcall(cMap.GetMapInfo, info.parentMapID)
+		info = okUp and up or nil
+	end
+	for _, id in ipairs(DUNDUN_DELVE_ZONE_MAPS) do addZone(id) end
+
+	for _, zoneID in ipairs(zones) do
+		local okList, poiIDs = pcall(poiApi.GetDelvesForMap, zoneID)
+		if okList and type(poiIDs) == 'table' then
+			for _, poiID in ipairs(poiIDs) do
+				local okPoi, poi = pcall(poiApi.GetAreaPOIInfo, zoneID, poiID)
+				if okPoi and type(poi) == 'table' then
+					local poiName = readable(poi.name) and poi.name or nil
+					local sameMap = type(poi.linkedUiMapID) == 'number' and poi.linkedUiMapID == mapID
+					local sameName = poiName ~= nil and (poiName == mapName or poiName == instanceName)
+					if sameMap or sameName then
+						return poi.atlasName == DUNDUN_BOUNTIFUL_ATLAS
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function dundunReport()
+	local found = false
+	local okExists, exists = pcall(UnitExists, 'target')
+	if okExists and exists then found = true end
+	if found then
+		say('CPEQ: 둔둔 찾음!')
+		return 'found'
+	end
+	if dundunInDelve() == false then
+		say('CPEQ: 둔둔 못 찾음 (던전 안이 아님)')
+		return 'not-in-delve'
+	end
+	local bountiful = dundunBountifulDelve()
+	if bountiful == false then
+		say('CPEQ: 둔둔 못 찾음 (오늘 풍요 던전이 아님)')
+		return 'not-bountiful'
+	end
+	if bountiful == true then
+		say('CPEQ: 둔둔 못 찾음 (풍요 던전 — 더 들어가서 다시 시도)')
+		return 'not-in-range'
+	end
+	say('CPEQ: 둔둔 못 찾음 (아직 사거리 밖이거나 이 던전에 없음)')
+	return 'not-found'
+end
+M.DundunReport = dundunReport
+
 _G.BINDING_HEADER_CPEQ_SMART_EXTRA_BUTTON = 'ConsolePort SmartExtraButton'
 _G.BINDING_NAME_CPEQ_NEXT_CANDIDATE = GetLocale and GetLocale() == 'koKR'
 	and '다음 후보 선택' or 'Select Next Candidate'
@@ -1718,9 +1830,17 @@ _G.BINDING_NAME_CPEQ_NEXT_CANDIDATE = GetLocale and GetLocale() == 'koKR'
 _G.SLASH_CPEQ1 = '/cpeq'
 _G.SLASH_CPSMART1 = '/cpsmart'
 _G.SLASH_CPSMART2 = '/cpsb'
-_G.SlashCmdList = _G.SlashCmdList or {}
-_G.SlashCmdList.CPEQ = slash
-_G.SlashCmdList.CPSMART = slash
+-- 0.13.14: write only our own fields on the client's SlashCmdList table.
+-- Never reassign the global (even `_G.SlashCmdList = _G.SlashCmdList or {}`):
+-- a global write from addon code taints the table, and secure slash commands
+-- read through it then run tainted and get blocked -- e.g. `/tm`
+-- (SetRaidTarget) in macros, which raises the "action blocked" popup with
+-- this addon blamed. The client creates SlashCmdList before addons load.
+local slashList = rawget(_G, 'SlashCmdList')
+if type(slashList) == 'table' then
+	slashList.CPEQ = slash
+	slashList.CPSMART = slash
+end
 
 return M
 

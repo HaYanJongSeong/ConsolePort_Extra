@@ -9,11 +9,11 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 | `Actions.lua` | Smart | 매크로 빌드/스탬프, 캐스트모드/앵커, bindParent 라우팅, 기타행동 핸드오프(+SmartEnabled 게이트) |
 | `Presentation.lua` | Smart | CPEQButton/헤더 프레임, 페이로드 프로바이더, refreshIcon, Bar seam 클라이언트, 마운트 큐, Y 아이콘 오버레이 |
 | `Crosshair.lua` | Crosshair(Smart+SoftTip 병합) | Smart 십자선 점유 + SoftTip 십자선/툴팁을 한 모듈로. 프레임 `CPSoftTipFrame` 유지, 유효 십자선 = SmartXhair AND SoftTipVisible. `/cpsofttip`, `/softtip` |
-| `FishAssist.lua` | FishAssist | 낚시 세션 한정 사운드 리스·카메라·재캐스트 창. `/cpfish` |
+| `FishAssist.lua` | FishAssist | 낚시 소리 보정·찌 방향 회전·일반 낚시 재투척. `/cpfish` |
 
 로드 순서: Core → Candidates → Actions → Presentation → Crosshair → FishAssist. 모듈 간 호출은 `ns.<Module>.<fn>`으로 호출 시점에 해석한다(전역 `ConsolePortExtraSmartNS`).
 
-현재 버전: **0.13.13** (야생 전투 애완동물 툴팁). 모듈별 내부 버전은 각 모듈 상태 출력에 그대로 남는다: Smart `_G.CPEQ.Version` = 애드온 버전 0.13.13, SoftTip 0.6.10, FishAssist 0.2.0.
+현재 버전: **0.13.18**. Smart `_G.CPEQ.Version`은 애드온 버전과 같다. SoftTip은 0.6.10, FishAssist는 0.2.2다.
 
 **구 애드온 정리(배포 시 부모가 처리):** 독립 폴더 `ConsolePort_SoftTip`, `ConsolePort_FishAssist`는 이 병합본으로 대체되므로 **사용 안 함**으로 둔다(두 벌 동시 로드 금지 — 같은 SV/프레임 이름이 충돌한다). `ConsolePort_BugFix`는 별도 동반 애드온으로 그대로 둔다.
 
@@ -25,11 +25,11 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 |---|---|---|---|
 | Smart | Smart (`SmartCastMode` 등) | `CPEQDB` (캐릭터별) | 레거시 값 1회 시드 후 레지스트리가 원본, CPEQDB는 캐시 |
 | SoftTip | 없음 (0.13.2부터 패널 미등록) | `CPSoftTipDB` | visible/x/y/yUser 모두 CPSoftTipDB가 저장소 — 슬래시(`/cpsofttip on|off`, `<x> <y>`)로 조정 |
-| FishAssist | `FishReelVolume`만 스마트 그룹에 등록 | `ConsolePort_FishAssistDB` | 나머지 설정은 SV가 저장소(레거시 키 시드), 릴 볼륨만 패널+슬래시 동기화 |
+| FishAssist | 스마트 그룹의 `FishReelVolume`, `FishAutoArm` | `ConsolePort_FishAssistDB` | 릴 볼륨과 낚시 지점 자동 준비는 패널과 명령어로, 나머지 설정은 명령어로 조정 |
 
 슬래시 명령은 각 모듈의 기존 적용 경로를 거쳐 레지스트리에도 쓴다. 세 모듈 모두 CP가 없으면 자기 폴백으로 동작한다(단, 이 애드온의 toc는 `RequiredDeps: ConsolePort`라 CP 없이는 로드되지 않는다).
 
-**패널 정리 (0.13.2):** ConsolePort 설정 화면에는 **스마트(Smart) 그룹과 버그픽스(BugFix) 그룹만** 남는다. SoftTip과 FishAssist의 기존 CP 변수 등록은 제거됐고 두 모듈은 자기 SV 설정으로 동작한다. FishAssist의 릴 볼륨만 예외로, 스마트 그룹 안의 `릴 소리 크기`(`FishReelVolume`, Range 0~3 기본 2.0)로 등록된다.
+**설정 패널:** SoftTip과 FishAssist에는 별도 그룹이 없다. 스마트 그룹에서 낚시의 `릴 소리 크기`와 `낚시 지점 자동 준비`를 설정할 수 있다.
 
 **모듈 토글 (0.12.1):** 각 모듈은 CP 설정 화면에서 통째로 켜고 끌 수 있다.
 
@@ -61,13 +61,12 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 
 ## FishAssist 모듈
 
-- 수동 낚시 캐스트~채널 종료 사이에만 활성: 사운드 리스, 밥버 카메라 프레이밍, 종료 후 10초 재캐스트 창(PAD3 → 캐스트 버튼). 평소에는 완전히 휴면(PAD3 무접촉).
-- `/cpfish on|off`, `sound on|off`, `camera on|off`, `recast on|off`, `zoom 1-8`, `reelvol <0-3>`, `status`.
-- 설정: CP 패널 등록 없음(0.13.2) — `enabled/sound/camera/recast/zoomSteps`는 `ConsolePort_FishAssistDB`가 저장소(레거시 키가 있으면 캐시로 시드, 없으면 기본값). 유일한 예외는 릴 볼륨 `FishReelVolume`(스마트 그룹, 패널+`/cpfish reelvol` 동기화, SV에도 저장).
+- **일반 낚시:** 처음에는 직접 던진다. 입질 때 X(PAD3)로 찌와 상호작용한 뒤, 재투척 대기 중 X를 한 번 더 누르면 일반 낚시를 시전한다. 시전에 실패해도 한 번 누르면 대기는 끝난다.
+- **대양의 소용돌이:** 공허 구멍 낚시(주문 `1224771`)는 던질 때도 X로 소용돌이와 직접 상호작용한다. 종료·취소 후에는 X에 일반 `/cast 낚시`를 연결하지 않는다. 공허폭풍의 일반 낚시까지 바꾸지는 않는다.
+- `/cpfish`로 상태 확인. 하위 명령: `on|off`, `sound on|off`, `camera on|off`, `recast on|off`, `reelvol <0-3>`, `autoarm on|off`.
 - **릴 소리 부스트:** CVar 리스는 100%를 넘을 수 없어, 릴 소리(`FISHING_REEL_IN` 3407)를 `C_Sound.PlaySound` volumeOverride로 재생한다(기본 2.0 ≈ 200%, 범위 0~3). 트리거는 `LOOT_READY`(낚시 루트 확인 시), 없으면 `LOOT_CLOSED` 후단 1회. 물결 소리 자체는 이벤트가 없어 탐지하지 않으며, 기존 CVar 리스(기본 음량 보정)는 그대로 둔다.
-- **카메라 세션 생명주기:** 첫 밥버 락에서 기준 거리(baseline)를 기록하고 `baseline - zoomSteps`에 절대 줌인한다. 줌은 낚시 중단(입질)·루트·재캐스트 창·다음 캐스트 락을 거치며 유지되고(재캐스트 락은 같은 타깃 재적용, 재기준선 없음), 복원은 중단(interrupted)·창 만료·토글 끔 때만 기준 거리로 돌아간다. 전투 중에는 틱커만 멈추고 전투 종료 시 같은 타깃으로 재개한다.
-- **재캐스트 창 만료 (0.13.3 수정):** 창에 절대 마감시각이 저장되고, 전투 중 만료되면 속성 해제가 보류됐다가 전투 종료 시 가장 먼저 재시도된다. 마감 후 전투가 끝나면 바인딩은 부활하지 않고 정리된다. 마감 전 전투 종료 시에만 창이 다시 바인딩된다.
-- **창 상호작용 우선순위 (0.13.6):** 재캐스트 창이 열려 있어도 실제 상호작용 대상이 우선한다. 창이 열린 동안 0.25초 폴링(가능한 클라이언트에서는 `PLAYER_SOFT_TARGET_CHANGED` 이벤트가 즉시)이 다른 소프트인터랙트, 소프트프렌드 NPC, 또는 상호작용 가능한 하드 타깃을 감지하면 창을 해제해 X 키가 원래 상호작용으로 돌아간다. 밥버 자체를 겨냥 중일 때는 창이 유지된다.
+- **카메라:** `camera on`은 좌표와 방향을 확인할 수 있을 때만 찌 쪽으로 수평 회전한다. 자동 확대나 거리 복원은 없다. 낚시 중 수동으로 바꾼 줌은 종료·취소·재투척 후에도 그대로다. 이전 줌 설정은 무시한다.
+- **일반 재투척 대기:** 낚싯대를 장착한 상태로 전투 밖에서 일반 낚시가 끝나면 중단된 경우에도 최대 60초간 대기한다. 전투 진입·낚싯대 해제·시간 만료 시 대기를 끝낸다. 단순히 대상이 바뀌어도 대기는 유지된다.
 - **낚시 지점 자동 준비 (기본 끔):** 성공한 밥버 락마다 그 지점을 기억한다(SV `spots`, 최대 24개 FIFO, 5야드 내 중복 제거). `FishAutoArm`(스마트 그룹의 `낚시 지점 자동 준비`)이나 `/cpfish autoarm on|off`로 켜면, 낚싯대를 든 채 기억된 지점 15야드 안에 들었거나 **수영 중**일 때 사운드 리스를 미리 준비하고(카메라 줌은 하지 않음), 20야드를 벗어나고 물에서도 나오거나 전투·낚싯대 없음·토글 끔이면 해제한다. 낚시 세션이 리스를 이어받으면 세션 종료 후에도 지점에 있으면 리스가 유지된다.
 - **usable 프로브 (0.13.4, 확장 0.13.5):** 클라이언트 트리에 물/낚시 가능 영역 판정 API가 없어, `C_Spell.IsSpellUsable`이 물에서 막히는지 라이브 로그로 판정한다. 두 ID(주조용 131474·채널용 131476)를 각각 `(usable, insufficientPower)`로 샘플링한다: 밥버 락 시 `usable-at-lock id131474=<u>/<p> id131476=<u>/<p>`, 자동 준비 틱에서는 어느 한쪽 usable이 바뀔 때만 `autoarm-probe id131474=<u>/<p> id131476=<u>/<p> swimming=<v> nearSpot=<v>` (값은 true/false/nil). 판정 패턴: **육지에서 usable=false → 물가에서 true로, swimming 여부와 무관하게** 바뀌면 물 게이트 존재. 프로브는 측정만 하고 자동 준비 트리거에는 쓰지 않는다.
 - 합성 키입력·무인 상호작용 없음. 낚시 주문 131476 + 이름 학습.
@@ -83,9 +82,7 @@ ConsolePort 자식 애드온 묶음(한 애드온, 폴더 `ConsolePort_SmartExtr
 오프라인 테스트(게임·ConsolePort 설치 불필요):
 
 ```
-luajit -b ConsolePort_SmartExtraButton.lua /dev/null
-luajit -b SoftTip.lua /dev/null
-luajit -b FishAssist.lua /dev/null
+for f in *.lua tests/*.lua; do luajit -b "$f" /dev/null || exit 1; done
 luajit tests/smart-extra-button.lua
 luajit tests/soft-tip.lua
 luajit tests/fish-assist.lua

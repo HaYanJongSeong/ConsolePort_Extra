@@ -152,13 +152,13 @@ this fallback out of combat or schedules it for after combat. The secure
 
 ## Auto candidates and command-only cycling (0.10.0)
 
-AUTO and explicit cycling share quest discovery, but AUTO requires locality.
-An exact current-map non-start POI (`C_Map.GetBestMapForUnit('player')`,
-`C_QuestLog.GetQuestsOnMap`) or `C_QuestLog.GetDistanceSqToQuest` at most
-`1000 * 1000` with `onContinent == true` qualifies. The 1,000-yard limit
-matches ExtraQuestButton's default. Exact POIs rank first, then distance;
-ties preserve discovery order and duplicates retain the best association.
-Far or unknown locations are manual-only. An explicit `kind:id` survives
+AUTO and explicit cycling share quest discovery, but locality only ranks
+eligible items. Exact current-map non-start POIs rank first, then confirmed
+distances of at most `1000 * 1000` with `onContinent == true`, then other
+valid same-continent distances. Without a valid distance or local POI, ties
+preserve discovery order. Explicit `onContinent == false` suppresses locality
+evidence and is diagnosed separately from unknown; neither prohibits use.
+Duplicates retain the best association. An explicit `kind:id` survives
 reordering; losing it returns to AUTO. A two-second out-of-combat timer
 rechecks proximity while associated AUTO candidates exist, reusing the bag
 snapshot. No per-frame discovery runs.
@@ -169,11 +169,13 @@ Bag discovery follows [Retail 12.1.5 (70961) ContainerDocumentation](https://git
 `questID`, and `isActive`; it does not promise an association for every item.
 Pinned Blizzard `ContainerFrameItemButtonMixin:UpdateQuestItem` uses a
 quest ID with `isActive == false` to display the quest-start marker.
-Require both flags and a quest ID confirmed by `C_QuestLog.IsOnQuest`, omit
+Require `isActive == true` and a quest ID confirmed by `C_QuestLog.IsOnQuest`, omit
 completed bag-only quests, and reject conflicting bag-only IDs for a single
-item. A marker without an ID cannot be mapped reliably. Do not infer it from
-a different quest or from EQB's item attribute. Bag/quest events invalidate
-the snapshot. Explicit `candidates` and `next` (`cycle`) also invalidate it,
+item. `isQuestItem` alone cannot identify the quest, and the item-use spell
+does not provide a quest ID. Do not infer it from a different quest or from
+EQB's item attribute. Bag/quest events and a successful `ITEM_DATA_LOAD_RESULT`
+for a carried item invalidate the snapshot. Explicit `candidates` and `next`
+(`cycle`) also invalidate it,
 so late metadata can be retried without waiting for an event.
 Only carried bags, including the reagent bag, are scanned.
 
@@ -193,8 +195,10 @@ it does today. The two needs are separated:
   abilities are dropped when `C_ActionBar.FindSpellActionButtons` shows they
   are already on the bar. The extra action follows `db.extra`. Dedupe is by
   `kind:id`; only non-quest candidates are capped at 8. `C_Item.IsUsableItem` is pcall-guarded: missing API or
-  an error means unknown (keep); an explicit `false` drops native candidates
-  and keeps bag candidates manual-only. The target-dependent exception is owned item `34772` for incomplete quest `11617` in the full log:
+  an error means unknown (manual-only); an explicit `false` drops native candidates
+  and keeps bag candidates manual-only. Bag-only AUTO also requires
+  `GetItemSpell` to return a valid use spell ID. The target-dependent exception
+  is owned item `34772` for incomplete quest `11617` in the full log:
   it shares quest ranking and dedupe even without a native link or a valid target.
 - **Storage is ours only:** `CPEQDB.candidates` (array) and
   `CPEQDB.candidateIndex` (1-based integer). No ConsolePort DB, binding or CVar

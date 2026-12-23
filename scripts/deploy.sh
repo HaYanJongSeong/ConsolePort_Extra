@@ -6,7 +6,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="ConsolePort_SmartExtraButton"
-ADDONS="${WOW_ADDONS:-/home/Miriam/ShareDrive/Games/World of Warcraft/_retail_/Interface/AddOns}"
+ADDONS="${WOW_ADDONS:-$(cd "$REPO/../../Games/World of Warcraft/_retail_/Interface/AddOns" && pwd)}"
 DEST="$ADDONS/$NAME"
 FILES=(Core.lua Candidates.lua Actions.lua Presentation.lua Crosshair.lua FishAssist.lua ConsolePort_SmartExtraButton.toc Bindings.xml)
 ASSETS=(crosshairDefault.blp crosshairDefault-hit.blp)
@@ -31,23 +31,6 @@ else
 fi
 
 mkdir -p "$DEST/assets"
-
-backup() {
-	local path="$1" dir f ext base
-	dir="$(dirname "$path")"
-	f="$(basename "$path")"
-	ext="${f##*.}"
-	base="${f%.*}"
-	[ -f "$path" ] || return 0
-	rm -f "$dir/.${base}_백업3.bak.${ext}"
-	[ -f "$dir/.${base}_백업2.bak.${ext}" ] && mv -f "$dir/.${base}_백업2.bak.${ext}" "$dir/.${base}_백업3.bak.${ext}" || true
-	[ -f "$dir/.${base}_백업1.bak.${ext}" ] && mv -f "$dir/.${base}_백업1.bak.${ext}" "$dir/.${base}_백업2.bak.${ext}" || true
-	cp -p "$path" "$dir/.${base}_백업1.bak.${ext}"
-}
-
-echo "== backup"
-for f in "${FILES[@]}"; do backup "$DEST/$f"; done
-for f in "${ASSETS[@]}"; do backup "$DEST/assets/$f"; done
 
 echo "== copy"
 for f in "${FILES[@]}"; do cp -p "$REPO/$f" "$DEST/$f"; done

@@ -1,4 +1,4 @@
--- ConsolePort_FishAssist v0.2.0 (staging, not installed by this build).
+-- ConsolePort_FishAssist v0.2.2 (staging, not installed by this build).
 --
 -- Flow (all initiated by the user, never unattended):
 --   1. The user casts Fishing manually the first time. This addon detects its
@@ -14,17 +14,8 @@
 --      (PLAYER_SOFT_INTERACT_CHANGED, or a light poll while channeling) is
 --      locked on. The GameObject entry (last GUID segment) is logged for
 --      diagnosis; any entry is accepted (Retail's is unverified in-game).
---   4. Once per cast, when the bobber locks on and out of combat, it turns the
---      camera toward the bobber (FlipCameraYaw of the normalized bearing
---      delta, only when positions are readable) and zooms to the absolute
---      DISTANCE baseline-zoomSteps via a per-frame ticker (Blizzard
---      TargetLogic pattern: small CameraZoomIn/Out increments spread
---      across frames, getter re-read each tick; ZoomIn decreases the
---      distance value, ZoomOut increases it; legacy step balance when
---      no getter).
---      Yaw and zoom
---      are restored to this cast's baseline net-zero at channel stop
---      (any kind) / LOOT_CLOSED, whichever comes first.
+--   4. 전투 밖에서 찌 좌표와 플레이어 방향을 확인할 수 있으면 찌 쪽으로
+--      수평 회전한다. 카메라 거리는 사용자가 조절한 그대로 둔다.
 --   5. Session == channeling lifetime: the addon is active ONLY between
 --      the user's manual fishing cast and that channel ending. The state
 --      driver "[combat] lockdown; [channeling:<tok>] reel; idle" plus
@@ -43,34 +34,27 @@
 --      window/reel hedge overrides with the same release rules.
 --   6. LOOT_OPENED for fishing loot takes every non-empty slot and closes the
 --      loot window (auto-loot arg=true: client already took them; the
---      opened event may not fire at all under auto-loot). The recast
---      window opens at the FIRST of normal channel stop or LOOT_CLOSED
---      after fishing loot (RECENT_WINDOW=10s), so an immediate press
---      after looting lands on the cast binding:
---      fisharmed='1' so one physical PAD3 press clicks the secure cast
---      button and recasts. The window closes on the first of PostClick,
---      channel start, timeout, soft-interact to something that
---      is not our bobber, combat lockdown, or session end / toggle off.
---      Session/sound/camera all end at channel stop (any kind); the
---      window binding is independent of session state.
+--      opened event may not fire at all under auto-loot).
+-- 일반 낚시 채널 종료(중단 포함) 또는 확인된 낚시 전리품 획득 후에는
+-- 낚싯대 장착 중 PAD3으로 다시 던질 수 있다. 대상을 바꿔도 닫지 않는다.
+-- 대양의 소용돌이(공허 구멍 낚시)는 재투척도 원래의 상호작용을 쓴다.
 --
 -- Settings (/cpfish): on|off, sound on|off, camera on|off, recast on|off,
--- zoom <1-8> (zoomSteps for the next cast; default 4).
--- SavedVariables ConsolePort_FishAssistDB {enabled, sound, camera, recast,
--- zoomSteps, zoomMigrated46, log}; the log keeps the last 120 events.
+-- reelvol <0-3>, autoarm on|off. ConsolePort_FishAssistDB keeps 120 events.
 --
 -- All protected/legacy calls are pcall-wrapped and log failures; this file
 -- must never raise out of an event handler.
 
 local ADDON_NAME_ARG, ADDON_ENV_ARG = ...
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton' -- merged addon folder (0.12.0)
-local VERSION = '0.2.0'
+local VERSION = '0.2.2'
 local OWNER_NAME = 'ConsolePortFishAssistOwner'
 local CAST_NAME = 'ConsolePortFishAssistCast'
 local FRAME_NAME = 'ConsolePortFishAssistFrame'
 local PAD_KEY = 'PAD3'
-local RECENT_WINDOW = 10 -- seconds the recast cast-binding window stays open
+local RECENT_WINDOW = 60 -- seconds the recast cast-binding window stays open (user: 1 min without fishing releases)
 local DEFAULT_SPELL_ID = 131476 -- real Retail Fishing (live-verified 19:26)
+local VOID_HOLE_ID = 1224771 -- 공허 구멍 낚시: 던지기와 회수 모두 기본 상호작용
 local LOG_MAX = 120
 local SFX_CVAR = 'Sound_SFXVolume'
 local MASTER_CVAR = 'Sound_MasterVolume'
@@ -83,7 +67,7 @@ local FISHING_IDS = {
 	[131474] = true, -- Fishing
 	[131490] = true, -- Fishing (variant)
 	[377895] = true, -- Make Fishing Pole / carried-pole cast
-	[1224771] = true, -- newer Retail Fishing
+	[VOID_HOLE_ID] = true,
 }
 
 -- Secure state snippet for the owner frame (FishNChill Key.lua pattern,
@@ -92,7 +76,7 @@ local FISHING_IDS = {
 --            (real soft-interact; a "/interact" macro does not do this)
 --   lockdown (in combat, not channeling): cleared
 --   idle     : only while the short recast window is open
---            (fisharmed='1', set by Lua at LOOT_CLOSED) PAD3 clicks the
+--            (fisharmed='1', 일반 낚시 종료 또는 확인된 전리품) PAD3 clicks the
 --            secure cast button (proven physical-press path); otherwise
 --            cleared to the untouched default binding. Outside the
 --            window PAD3 is never hijacked between casts.
@@ -186,13 +170,10 @@ end
 -- SavedVariables + diagnostic log (bounded to the last LOG_MAX events)
 --------------------------------------------------------------------------
 
--- Own SavedVariables table: ONLY non-settings data lives here now
--- (log, learnedIDs, zoomMigrated46; settings keys persist here again
--- since 0.13.2). Settings proper live in the cache below, seeded from
--- legacy SV keys actually present in adoptDB, else defaults.
+-- 저장된 설정만 읽고 누락된 값은 아래 기본값을 쓴다.
 local db = { log = {} }
 _G.ConsolePort_FishAssistDB = db -- 0.13.10: guarantee the SV global exists from module load on
-local settings = { enabled = true, sound = true, camera = true, recast = true, zoomSteps = 4, reelVolume = 2.0, autoArm = false }
+local settings = { enabled = true, sound = true, camera = true, recast = true, reelVolume = 2.0, autoArm = false }
 local reelSeed = nil -- SV reelVolume present at adoption (for one-time CP seed)
 local autoArmSeed = nil -- SV autoArm present at adoption (for one-time CP seed)
 local legacyCapturedFor = nil
@@ -215,10 +196,6 @@ local function adoptDB()
 				settings[f] = v
 			end
 		end
-		local zs = tonumber(db['zoomSteps'])
-		if zs ~= nil then
-			settings.zoomSteps = math.floor(zs)
-		end
 		if type(db.autoArm) == 'boolean' then
 			autoArmSeed = db.autoArm
 			settings.autoArm = db.autoArm
@@ -229,17 +206,6 @@ local function adoptDB()
 			reelSeed = rv
 			settings.reelVolume = rv
 		end
-		local z = settings.zoomSteps
-		if z < 1 then z = 1 end
-		if z > 8 then z = 8 end
-		settings.zoomSteps = z
-		-- One-time migration (v0.1.7): saved zoomSteps==2 from the old
-		-- default becomes 4. Explicit /cpfish zoom choices persist.
-		if settings.zoomSteps == 2 and not db.zoomMigrated46 then
-			settings.zoomSteps = 4
-			db.zoomMigrated46 = true
-			logEvent('zoom-migrated', 'from=2 to=4')
-		end
 	end
 	-- 0.13.2: settings persist in own SV again (pre-0.2.0 behavior);
 	-- applySettingValue writes cache+db together, adoptDB mirrors back.
@@ -247,7 +213,6 @@ local function adoptDB()
 	db.sound = settings.sound
 	db.camera = settings.camera
 	db.recast = settings.recast
-	db.zoomSteps = settings.zoomSteps
 	db.reelVolume = settings.reelVolume
 	db.autoArm = settings.autoArm
 	if type(db.log) ~= 'table' then db.log = {} end
@@ -268,8 +233,7 @@ local function adoptDB()
 	_G.ConsolePort_FishAssistDB = db
 	if not dbReadyLogged then
 		dbReadyLogged = true
-		logEvent('db-ready', 'spots=' .. tostring(type(db.spots) == 'table' and #db.spots or 0)
-			.. ' zoomSteps=' .. tostring(settings.zoomSteps))
+		logEvent('db-ready', 'spots=' .. tostring(type(db.spots) == 'table' and #db.spots or 0))
 	end
 end
 
@@ -294,8 +258,7 @@ local S = {
 	soundLease = nil, soundPending = false, soundRestorePending = false,
 	leaseSources = {}, autoArmed = false, autoTicker = nil, autoViaSwim = false,
 	lastProbeUsable = nil, lastProbeUsable2 = nil, lastProbePower = nil, lastProbePower2 = nil,
-	cameraApplied = false, appliedYaw = nil, appliedZoom = 0,
-	camActive = false, camBaseline = nil, camTarget = nil,
+	appliedYaw = nil,
 	cameraPending = false, cameraRestorePending = false,
 	routing = 'default', routingPending = false,
 	lootSeenSinceStop = false,
@@ -303,8 +266,6 @@ local S = {
 	castWindowOpen = false, castWindowGen = 0, castWindowDeadline = nil, pendingArmClear = false,
 	windowPollTicker = nil,
 	fishingLootSeen = false, lastFishingStopAt = nil, stopHandled = false,
-	cameraFallback = false, cameraRestoredThisCast = false, zoomBaseline = nil,
-	zoomTicker = nil, zoomTickerGen = 0, zoomPendingTarget = nil, zoomPendingPhase = nil,
 	castPath = nil, castClickAt = nil, lastCastMacro = nil,
 	macroAttrPending = false, driverRegistered = false, pollHandle = nil,
 	cpReady = false, cpRegistered = false, cpCallbacksRegistered = false,
@@ -362,7 +323,7 @@ local function resolveFishingName()
 		S.learnedSpellName = pf
 		return pf
 	end
-	for _, id in ipairs({ 131476, 131474, 131490, 1224771 }) do
+	for _, id in ipairs({ 131476, 131474, 131490 }) do
 		local nm = spellInfoByID(id)
 		if nm then
 			S.learnedSpellName = nm
@@ -411,13 +372,17 @@ end
 local function channelInfoFishing()
 	local f = globalFn('UnitChannelInfo')
 	if not f then return false end
-	-- pcall prepends ok: UnitChannelInfo returns 10 values, spellID is the
-	-- 10th return (8 fields between name and spellID).
-	local ok, name, _, _, _, _, _, _, _, _, spellID = pcall(f, 'player')
+	-- UnitChannelInfo의 주문 ID는 8번째 반환값이다. 10번째는 강화 단계 수다.
+	local ok, name, _, _, _, _, _, _, spellID = pcall(f, 'player')
 	if not ok then return false end
 	local sidNum = num(spellID)
 	if sidNum and FISHING_IDS[math.floor(sidNum)] then
 		return true, math.floor(sidNum), name
+	end
+	-- ID를 읽을 수 없다면 일반 낚시와 구별되는 현지화된 주문명만 인정한다.
+	if not sidNum and readable(name) and name == spellInfoByID(VOID_HOLE_ID)
+		and name ~= resolveFishingName() then
+		return true, VOID_HOLE_ID, name
 	end
 	if isFishingName(name) then
 		if sidNum then learnFishingID(sidNum, 'channelinfo-name') end
@@ -547,7 +512,7 @@ local function releaseLease(source, reason)
 end
 
 --------------------------------------------------------------------------
--- Camera: yaw toward the bobber + zoom in, once per cast, out of combat
+-- 전투 밖에서 찌 방향으로 수평 회전
 --------------------------------------------------------------------------
 
 local function computeYawDelta(facingRad, px, py, bx, by)
@@ -561,10 +526,6 @@ local function computeYawDelta(facingRad, px, py, bx, by)
 	return delta
 end
 
--- Absolute-zoom probe for diagnosis only (no target mapping yet): when
--- the client exposes GetCameraZoom, log its value around apply/restore so
--- the applied/restored step balance (and a future absolute framing) can be
--- verified from the SavedVariables log alone. Secret-safe via fmtV.
 -- Auto-arm near remembered fishing spots (0.13.3): sound lease pre-arm only
 -- (no camera). Spots recorded at every successful bobber-lock into the SV
 -- `spots` list (cap 24 FIFO, deduped within 5yd). The 1s ticker exists only
@@ -593,11 +554,42 @@ local function recordSpot()
 		.. ' count=' .. #spots)
 end
 
+-- 0.13.16: a held fishing pole in the main hand proves nothing via the
+-- fishing-tool slot (28) alone on this client, so also check the hands by
+-- item class (weapon 2 / subclass 20 = Fishing Pole). nil = item API
+-- unavailable (assume equipped hand item counts, legacy behavior).
+local function isFishingPoleItem(itemID)
+	if type(itemID) ~= 'number' or itemID <= 0 then return false end
+	local gi = nil
+	local ci = rawget(_G, 'C_Item')
+	if type(ci) == 'table' and type(ci.GetItemInfoInstant) == 'function' then
+		gi = ci.GetItemInfoInstant
+	else
+		gi = globalFn('GetItemInfoInstant')
+	end
+	if type(gi) ~= 'function' then return nil end
+	local ok, _, classID, subclassID = pcall(gi, itemID)
+	if not ok or type(classID) ~= 'number' then return nil end
+	return classID == 2 and subclassID == 20
+end
+
 local function poleEquipped()
 	local gif = globalFn('GetInventoryItemID')
 	if type(gif) == 'function' then
 		local ok, id = pcall(gif, 'player', 28)
-		return ok and readable(id) and id ~= nil
+		if ok and readable(id) and id ~= nil then return true end
+		local checked = false
+		for _, slot in ipairs({ 16, 17 }) do
+			local ok2, id2 = pcall(gif, 'player', slot)
+			if ok2 and accessible(id2) then
+				checked = true
+				if type(id2) == 'number' and id2 > 0 then
+					local isPole = isFishingPoleItem(id2)
+					if isPole == true or isPole == nil then return true end
+				end
+			end
+		end
+		if checked then return false end
 	end
 	local isp = globalFn('IsPlayerSpell')
 	if type(isp) == 'function' and S.learnedSpellID then
@@ -691,7 +683,7 @@ local function autoTick()
 	S.lastProbeUsable, S.lastProbePower, S.lastProbeUsable2, S.lastProbePower2 = u1, p1, u2, p2
 	if not S.autoArmed then
 		if not (S.session and S.channeling) and not inCombat()
-			and poleEquipped() and (within15 or swim == true) then
+			and (within15 or swim == true) and poleEquipped() then
 			S.autoArmed = true
 			S.autoViaSwim = (swim == true)
 			acquireLease('autoarm', 'autoarm-on')
@@ -754,172 +746,33 @@ local function applyAutoArm(value, source)
 	return true
 end
 
-local function probeCameraZoom(phase)
-	local f = globalFn('GetCameraZoom')
-	if not f then return end
-	local ok, v = pcall(f)
-	logEvent('camera-zoom-val', 'phase=' .. tostring(phase) .. ' value=' .. fmtV(v))
-end
-
-local function readZoom()
-	local f = globalFn('GetCameraZoom')
-	if not f then return nil end
-	local ok, v = pcall(f)
-	if not ok or not readable(v) then return nil end
-	return tonumber(v)
-end
-
--- Absolute zoom via per-frame ticker, following Blizzard's proven
--- pattern (Interface/AddOns/Blizzard_GamepadTargeting/TargetLogic.lua:78-84
--- UpdateCameraZoom: CameraZoomIn/Out(speed*mag*elapsed) called every
--- OnUpdate frame while the modifier is held, L195 RegisterForOnUpdate;
--- speed from the cameraZoomSpeed CVar, L204). Single calls had unreliable
--- getter effect live (deferred application), while repeated small calls
--- accumulate — so we step a fixed 0.5 toward the target DISTANCE every
--- tick, re-reading GetCameraZoom each tick (absorbs deferred effect),
--- until within 0.05 of target or ~2.5s elapsed. The held-key
--- MoveViewInStart path (Bindings_Standard.xml:1509) is not used: it
--- needs a matched Stop and offers no proportional control.
--- Mock-model derivation for tests: Blizzard accumulates each per-frame
--- argument in full, so the mock applies ZoomIn(x)/ZoomOut(x) argument x
--- immediately (distance -x/+x with clamp at 0); the ticker's re-reads
--- between calls make convergence identical for deferred clients.
-local function stopZoomTicker(reason, quiet)
-	S.zoomTickerGen = S.zoomTickerGen + 1
-	if S.zoomTicker then
-		local h = S.zoomTicker
-		S.zoomTicker = nil
-		if type(h.Cancel) == 'function' then pcall(h.Cancel, h) end
-		if not quiet then
-			logEvent('camera-zoom-tick-cancelled', 'reason=' .. tostring(reason))
-		end
+-- 직접 적용한 수평 회전만 한 번 되돌린다. 카메라 거리는 읽거나 쓰지 않는다.
+local function restoreYaw(reason)
+	S.cameraPending = false
+	local yaw = S.appliedYaw
+	if yaw == nil then return false end
+	if inCombat() then
+		S.cameraRestorePending = true
+		logEvent('camera-restore-defer-combat', 'reason=' .. tostring(reason))
+		return false
 	end
-end
-
-local ZOOM_TICK_SECS = 0.05
-local ZOOM_TIMEOUT_SECS = 2.5
-
--- Distance semantics (live-proven v0.1.5-v0.1.7): GetCameraZoom returns
--- camera DISTANCE in yards. CameraZoomIn(x) DECREASES it, CameraZoomOut(x)
--- INCREASES it (v0.1.7 baseline=0: ZoomIn calls correctly did nothing
--- wrong-direction target=baseline+4 was the bug; v0.1.5 restore reading
--- 10.799 was probe-lag on deferred ZoomIn effect). The ticker therefore
--- steps a fixed 0.5 toward the target distance, re-reading the getter
--- every tick (absorbs deferred application), settling within 0.05.
--- Pattern source: Blizzard_GamepadTargeting/TargetLogic.lua:78-84
--- (per-OnUpdate-frame CameraZoomIn/Out(speed*mag*elapsed), registered at
--- L195, speed from the cameraZoomSpeed CVar at L204). The held-key
--- MoveViewInStart path (Bindings_Standard.xml:1509) is not used: it
--- needs a matched Stop and offers no proportional control.
-local function setZoomAbsolute(target, phase)
-	stopZoomTicker('superseded', true)
-	local gen = S.zoomTickerGen
-	local cur = readZoom()
-	if cur == nil then return nil end
-	local baseline = cur
-	local startedAt = nowT()
-	local ticks = 0
-	S.zoomPendingTarget = target
-	S.zoomPendingPhase = phase
-	local tickFn
-	local function settle(reached, final)
-		S.zoomPendingTarget = nil
-		S.zoomPendingPhase = nil
-		stopZoomTicker(reached and 'reached' or 'timeout', true)
-		logEvent('camera-zoom-tick', 'phase=' .. tostring(phase)
-			.. ' target=' .. fmtV(target) .. ' reached=' .. tostring(reached)
-			.. ' ticks=' .. ticks .. ' final=' .. fmtV(final)
-			.. ' baseline=' .. fmtV(baseline))
-	end
-	tickFn = function()
-		if gen ~= S.zoomTickerGen then return end
-		local curNow = readZoom()
-		if curNow == nil then settle(false, nil) return end
-		local remaining = target - curNow
-		if math.abs(remaining) < 0.05 then
-			settle(true, curNow)
-			return
-		end
-		if nowT() - startedAt >= ZOOM_TIMEOUT_SECS then
-			settle(false, curNow)
-			return
-		end
-		local fn = curNow > target and globalFn('CameraZoomIn') or globalFn('CameraZoomOut')
-		if fn then
-			local ok, r = pcall(fn, 0.5)
+	if yaw ~= 0 then
+		local flip = globalFn('FlipCameraYaw')
+		if flip then
+			local ok, r = pcall(flip, -yaw)
 			if not (ok and r ~= false) then
-				logEvent('camera-error', 'zoom-tick phase=' .. tostring(phase)
+				logEvent('camera-error', 'FlipCameraYaw restore yaw=' .. tostring(yaw)
 					.. ' ret=' .. fmtV(r))
-				settle(false, curNow)
-				return
-		end
-		end
-		ticks = ticks + 1
-	end
-	-- First step synchronously (immediate response), then per-frame.
-	tickFn()
-	if S.zoomPendingTarget ~= nil and gen == S.zoomTickerGen then
-		local timer = rawget(_G, 'C_Timer')
-		if type(timer) == 'table' and type(timer.NewTicker) == 'function' then
-			local ok, h = pcall(timer.NewTicker, ZOOM_TICK_SECS, tickFn)
-			if ok then S.zoomTicker = h end
-		end
-	end
-	logEvent('camera-zoom-set', 'phase=' .. tostring(phase)
-		.. ' baseline=' .. fmtV(baseline) .. ' target=' .. fmtV(target)
-		.. ' before=' .. fmtV(baseline) .. ' after=' .. fmtV(readZoom())
-		.. ' pending=' .. tostring(S.zoomPendingTarget ~= nil))
-	return baseline
-end
-
--- Apply zoom for the CAMERA SESSION (0.13.2 redesign): the first lock of a
--- fishing sequence records camBaseline/camTarget once; later locks in the
--- same session re-apply the SAME absolute target (no re-baseline, no extra
--- zoom-in). Getter path uses the absolute ticker; the step fallback applies
--- its steps exactly once per session. Restore (restoreCamera) is the only
--- place that returns to camBaseline and clears the session.
-local function applyZoom(phase)
-	local base = readZoom()
-	if base ~= nil then
-		if not S.camActive then
-			S.camBaseline = base
-			S.camTarget = base - settings.zoomSteps
-			if S.camTarget < 0 then S.camTarget = 0 end
-			if S.camTarget > base then S.camTarget = base end
-			S.camActive = true
-		elseif math.abs(base - S.camTarget) < 0.05 then
-			logEvent('camera-keep', 'reason=recast-lock target=' .. fmtV(S.camTarget))
-		end
-		S.zoomBaseline = S.camBaseline
-		setZoomAbsolute(S.camTarget, phase)
-		return settings.zoomSteps
-	end
-	if S.camActive then
-		logEvent('camera-keep', 'reason=recast-lock fallbackSteps=' .. tostring(S.appliedZoom or 0))
-		return S.appliedZoom or 0
-	end
-	S.camActive = true
-	S.camBaseline = nil
-	S.camTarget = nil
-	S.zoomBaseline = nil
-	logEvent('camera-zoom-fallback-steps', 'phase=' .. tostring(phase) .. ' reason=no-getter')
-	local zoomDone = 0
-	local zin = globalFn('CameraZoomIn')
-	if zin then
-		for i = 1, settings.zoomSteps do
-			local okz, rz = pcall(zin, 1.0)
-			if okz and rz ~= false then
-				zoomDone = zoomDone + 1
-			else
-				logEvent('camera-error', 'CameraZoomIn step=' .. i .. ' ret=' .. fmtV(rz))
-				break
 			end
 		end
 	end
-	return zoomDone
+	S.appliedYaw = nil
+	S.cameraRestorePending = false
+	logEvent('camera-restore', 'yaw=' .. fmtV(yaw) .. ' reason=' .. tostring(reason))
+	return true
 end
 
-local function applyCamera(reason)
+local function applyYaw(reason)
 	if not settings.enabled or not settings.camera then
 		logEvent('camera-skip', 'reason=' .. tostring(reason) .. ' db-off')
 		return false
@@ -931,7 +784,7 @@ local function applyCamera(reason)
 	end
 	local upos = globalFn('UnitPosition')
 	local gpf = globalFn('GetPlayerFacing')
-	local px, py, pmap, bx, by, bmap, facing
+	local px, py, pmap, bx, by, bmap, facing, _
 	local ok1, ok2, okf = false, false, false
 	if upos then
 		ok1, px, py, _, pmap = pcall(upos, 'player')
@@ -948,36 +801,11 @@ local function applyCamera(reason)
 		return false
 	end
 	local delta = computeYawDelta(facing, px, py, bx, by)
-	-- Per-lock yaw: unflip the previous cast's yaw before this cast's zoom/flip.
-	if S.appliedYaw ~= nil and S.appliedYaw ~= 0 then
-		local uflip = globalFn('FlipCameraYaw')
-		if uflip then
-			local okU, rU = pcall(uflip, -S.appliedYaw)
-			if not (okU and rU ~= false) then
-				logEvent('camera-error', 'FlipCameraYaw unflip-prev yaw=' .. tostring(S.appliedYaw)
-					.. ' ret=' .. fmtV(rU))
-			end
-		end
-		S.appliedYaw = nil
-	end
+	restoreYaw('next-bobber')
 	if delta == nil then
-		-- Positions/facing unreadable (live 12.x: softinteract position
-		-- may be nil/secret). The bobber is cast in front of the player,
-		-- so zoom only; never guess a yaw sign without real positions.
-		probeCameraZoom('apply-before')
-		local zoomDone = applyZoom('apply')
-		S.cameraApplied = true
-		S.appliedYaw = nil
-		S.appliedZoom = zoomDone
-		S.cameraFallback = true
-		S.cameraRestoredThisCast = false
-		S.cameraPending = false
-		probeCameraZoom('apply-after')
-		logEvent('camera-fallback-zoom', 'reason=' .. tostring(reason)
-			.. ' zoom=' .. zoomDone .. ' appliedSteps=' .. zoomDone .. ' ' .. detail)
-		return zoomDone > 0
+		logEvent('camera-skip', 'reason=no-position ' .. detail)
+		return false
 	end
-	probeCameraZoom('apply-before')
 	local flipped = false
 	local flip = globalFn('FlipCameraYaw')
 	if flip then
@@ -991,85 +819,12 @@ local function applyCamera(reason)
 	else
 		logEvent('camera-error', 'FlipCameraYaw missing delta=' .. string.format('%.2f', delta))
 	end
-	local zoomDone = applyZoom('apply')
-	S.cameraApplied = true
 	S.appliedYaw = flipped and delta or nil
-	S.appliedZoom = zoomDone
-	S.cameraFallback = false
-	S.cameraRestoredThisCast = false
-	S.cameraPending = false
-	probeCameraZoom('apply-after')
 	logEvent('camera-apply', 'delta=' .. string.format('%.2f', delta)
 		.. ' facingDeg=' .. string.format('%.1f', math.deg(num(facing) or 0))
-		.. ' zoom=' .. zoomDone .. ' appliedSteps=' .. zoomDone
 		.. ' flip=' .. tostring(flipped)
 		.. ' reason=' .. tostring(reason) .. ' ' .. detail)
-	return flipped or zoomDone > 0
-end
-
--- Restore is net-zero per cast and idempotent: the FIRST trigger (channel
--- stop of any kind, LOOT_CLOSED, loot opened, session end) restores
--- exactly the steps/yaw this cast applied; later triggers log a skip.
-local function restoreCamera(reason)
-	if not S.camActive and not S.cameraApplied and S.appliedYaw == nil and S.appliedZoom == 0 then
-		if S.cameraRestoredThisCast then
-			S.cameraRestoredThisCast = false
-			logEvent('camera-restore-skip', 'reason=already-restored')
-		end
-		return false
-	end
-	if inCombat() then
-		S.cameraRestorePending = true
-		logEvent('camera-restore-defer-combat', 'reason=' .. tostring(reason))
-		return false
-	end
-	local yaw, zoom, fb = S.appliedYaw, S.appliedZoom, S.cameraFallback
-	local zb = S.zoomBaseline
-	if yaw ~= nil and yaw ~= 0 then
-		local flip = globalFn('FlipCameraYaw')
-		if flip then
-			local ok, r = pcall(flip, -yaw)
-			if not (ok and r ~= false) then
-				logEvent('camera-error', 'FlipCameraYaw restore yaw=' .. tostring(yaw)
-					.. ' ret=' .. fmtV(r))
-			end
-		end
-	end
-	if zb ~= nil and readZoom() ~= nil then
-		-- Absolute restore to this cast's recorded baseline (correction
-		-- loop inside handles a dropped first call).
-		setZoomAbsolute(zb, 'restore')
-	elseif zoom > 0 then
-		if zb ~= nil then
-			logEvent('camera-zoom-fallback-steps', 'phase=restore reason=no-getter')
-		end
-		local zout = globalFn('CameraZoomOut')
-		if zout then
-			for i = 1, zoom do
-				local ok, r = pcall(zout, 1.0)
-				if not (ok and r ~= false) then
-					logEvent('camera-error', 'CameraZoomOut step=' .. i .. ' ret=' .. fmtV(r))
-					break
-				end
-			end
-		end
-	end
-	probeCameraZoom('restore')
-	S.camActive = false
-	S.camBaseline = nil
-	S.camTarget = nil
-	S.cameraApplied = false
-	S.appliedYaw = nil
-	S.appliedZoom = 0
-	S.zoomBaseline = nil
-	S.cameraFallback = false
-	S.cameraRestoredThisCast = true
-	S.cameraPending = false
-	S.cameraRestorePending = false
-	logEvent('camera-restore', 'yaw=' .. fmtV(yaw) .. ' zoom=' .. zoom
-		.. ' restoredSteps=' .. zoom .. ' zoomBaseline=' .. fmtV(zb)
-		.. ' fallback=' .. tostring(fb) .. ' reason=' .. tostring(reason))
-	return true
+	return flipped
 end
 
 --------------------------------------------------------------------------
@@ -1130,7 +885,7 @@ local function considerBobber(source, guidOverride)
 	logEvent('bobber-lock', 'entry=' .. fmtV(entry) .. ' guid=' .. guid
 		.. ' source=' .. tostring(source) .. ' ' .. softSample())
 	recordSpot()
-	applyCamera('bobber-lock')
+	applyYaw('bobber-lock')
 	local lu1, lp1, lu2, lp2 = sampleUsableBoth()
 	S.lastProbeUsable, S.lastProbePower, S.lastProbeUsable2, S.lastProbePower2 = lu1, lp1, lu2, lp2
 	logEvent('usable-at-lock', 'id131474=' .. tostring(lu1) .. '/' .. tostring(lp1)
@@ -1199,61 +954,16 @@ local function setFishArmed(armed, reason)
 	return false
 end
 
--- Window interaction-priority poll (0.13.6): while the recast window is
--- open, PAD3 must stay free for a real interaction target. A 0.25s ticker
--- (plus the PLAYER_SOFT_TARGET_CHANGED fast path when the client has it)
--- releases the window when the player aims at something interactable that
--- is not the bobber. Check order: softinteract (other GUID) -> softfriend
--- (NPC talk intent; the bobber is a gameobject and never softfriend) ->
--- hard target UnitIsInteractable. Only a verified bobber may retain a known interaction.
+-- 0.13.16 (user): recast window release conditions are ONLY combat and
+-- "1 minute since last fishing"; the old interact-target release poll is gone.
+-- This ticker now only releases when the fishing pole is no longer equipped,
+-- because the whole feature must work only while a fishing pole is equipped.
 local closeCastWindow -- forward: defined just below
 local function stopWindowPoll()
 	if S.windowPollTicker then
 		local h = S.windowPollTicker
 		S.windowPollTicker = nil
 		if type(h.Cancel) == 'function' then pcall(h.Cancel, h) end
-	end
-end
-
-local function unitBool(fnName, unit)
-	local f = globalFn(fnName)
-	if type(f) ~= 'function' then return nil end
-	local ok, r = pcall(f, unit)
-	if not ok or not readable(r) then return nil end
-	if r == true then return true end
-	if r == false then return false end
-	return nil
-end
-
-local function unitGUID(unit)
-	local f = globalFn('UnitGUID')
-	if type(f) ~= 'function' then return nil end
-	local ok, g = pcall(f, unit)
-	if not ok or not readable(g) or type(g) ~= 'string' then return nil end
-	return g
-end
-
-local function checkInteractRelease()
-	if not S.castWindowOpen or S.channeling then return nil end
-	if unitBool('UnitExists', 'softinteract') == true then
-		local g = unitGUID('softinteract')
-		if not g or g ~= S.bobberGUID then return 'softinteract', g end
-	end
-	if unitBool('UnitExists', 'softfriend') == true then
-		return 'softfriend', unitGUID('softfriend')
-	end
-	if unitBool('UnitExists', 'target') == true
-		and unitBool('UnitIsInteractable', 'target') == true then
-		local g = unitGUID('target')
-		if not g or g ~= S.bobberGUID then return 'target', g end
-	end
-	return nil
-end
-
-local function pollInteractRelease()
-	local source, guid = checkInteractRelease()
-	if source then
-		closeCastWindow('interact-target', 'source=' .. source .. ' guid=' .. tostring(guid))
 	end
 end
 
@@ -1266,17 +976,14 @@ local function startWindowPoll(gen)
 			stopWindowPoll()
 			return
 		end
-		pollInteractRelease()
+		-- 0.13.16: the only polled gate is the fishing pole. Release rules
+		-- are now just combat + 1 minute without fishing (user request).
+		if not poleEquipped() then closeCastWindow('pole-gone') end
 	end)
 	if ok then S.windowPollTicker = h end
 end
 
--- Recast window: fisharmed='1' exists ONLY here. Opens at LOOT_CLOSED
--- after fishing loot; closes on the first of channel-start (press
--- consumed), RECENT_WINDOW timeout, soft-interact to something that is
--- not our bobber, combat lockdown, or session end / toggle off. Closing
--- sets fisharmed='0' and clears bindings out of combat. Session, sound
--- lease and camera lifecycle are independent (channel lifetime).
+-- 재투척 창을 닫을 때 전투 밖에서만 바인딩을 해제한다. 대상 변경은 무시한다.
 closeCastWindow = function(reason, detail)
 	S.fishingLootSeen = false
 	S.lastFishingStopAt = nil
@@ -1313,7 +1020,7 @@ closeCastWindow = function(reason, detail)
 			.. (detail and (' ' .. detail) or '')
 			.. ' clearOk=' .. tostring(clearOk))
 	end
-	if reason == 'window-timeout' then restoreCamera('window-timeout') end
+	if reason == 'window-timeout' then restoreYaw('window-timeout') end
 	return true
 end
 
@@ -1471,9 +1178,6 @@ local function openCastWindow(reason)
 	local gen = S.castWindowGen
 	local openedAt = nowT()
 	S.castWindowDeadline = openedAt + RECENT_WINDOW
-	-- A target may already be present before the first poll or change event.
-	pollInteractRelease()
-	if not S.castWindowOpen then return end
 	setFishArmed(true, reason)
 	logEvent('cast-window-open', 'reason=' .. tostring(reason) .. ' secs=' .. RECENT_WINDOW)
 	refreshRouting('cast-window-open')
@@ -1508,22 +1212,22 @@ end
 -- Session start / end
 --------------------------------------------------------------------------
 
-local function startSession(reason, opts)
-	opts = opts or {}
+local function startSession(reason, spellID, skipBaseline)
 	if not settings.enabled then
 		logEvent('session-skip-disabled', 'reason=' .. tostring(reason))
 		return false
 	end
+	-- 마지막 학습 ID는 다음 낚시에도 남으므로 현재 채널과 구분한다.
+	S.channelSpellID = spellID
+	if spellID and spellID ~= VOID_HOLE_ID then S.learnedSpellID = spellID end
 	S.session = true
 	S.channeling = true
 	S.bobberGUID = nil
 	S.bobberEntry = nil
-	-- Camera session (0.13.2): zoom/yaw state deliberately survives cast
-	-- boundaries; restore happens only on interrupt/window-expiry/toggle.
-	-- A previous cast's yaw is unflipped at the next lock (applyCamera).
+	-- 일반 낚시는 다음 찌를 포착할 때 직전 수평 회전을 먼저 푼다.
 	S.cameraPending = false
 	S.cameraRestorePending = false
-	if opts.skipBaseline then
+	if skipBaseline then
 		S.baselineGUID = nil
 	else
 		S.baselineGUID = currentSoftGUID()
@@ -1536,20 +1240,21 @@ local function startSession(reason, opts)
 	-- A new channel consumes any open recast window (reel takes over).
 	closeCastWindow('channel-start')
 	logEvent('channel-start', 'reason=' .. tostring(reason)
-		.. ' spellID=' .. fmtV(S.learnedSpellID)
+		.. ' spellID=' .. fmtV(S.channelSpellID)
 		.. ' baseline=' .. tostring(S.baselineGUID))
 	acquireLease('session', reason)
 	updateCastButtonMacro()
 	ensureDriver()
 	refreshRouting(reason)
 	startPoll()
-	if opts.skipBaseline then considerBobber(tostring(reason)) end
+	if skipBaseline then considerBobber(tostring(reason)) end
 	return true
 end
 
 local function endSession(reason)
-	local had = S.session or S.channeling or S.soundLease ~= nil or S.cameraApplied
+	local had = S.session or S.channeling or S.soundLease ~= nil or S.appliedYaw ~= nil
 	stopPoll()
+	S.channelSpellID = nil
 	S.channeling = false
 	if S.castWindowOpen then closeCastWindow('session-end') end
 	-- Session-end safety clear (out of combat): drops any driverless
@@ -1566,27 +1271,22 @@ local function endSession(reason)
 	else
 		logEvent('routing-clear-deferred-combat', 'reason=' .. tostring(reason))
 	end
-	stopZoomTicker('session-end')
-	-- Camera session survives normal stop (bite) + loot/recast window; it is
-	-- restored only on interrupted stop or toggle-off session ends.
+	-- 일반 낚시의 정상 종료 시에는 재투척 대기 중 수평 회전을 유지한다.
 	if reason == 'channel-stop-interrupted' or reason == 'slash-off'
 		or reason == 'setting-off' then
-		restoreCamera(reason)
+		restoreYaw(reason)
 	end
 	releaseLease('session', reason)
 	S.session = false
-	-- bobberGUID/bobberEntry intentionally survive the stop: the
-	-- softinteract-other window release compares against them.
+	-- 직전 찌 정보는 다음 채널 시작까지 진단용으로 남긴다.
 	S.baselineGUID = nil
 	refreshRouting(reason)
 	logEvent('session-end', 'reason=' .. tostring(reason) .. ' had=' .. tostring(had))
 end
 
 --------------------------------------------------------------------------
--- Loot chain. Session == channeling lifetime: the session has already
--- ended by the time LOOT_CLOSED fires. Slot-taking stays gated on
--- confirmed fishing loot; the recast window (press-to-cast) opens from
--- LOOT_CLOSED via maybeOpenCastWindow below.
+-- 전리품 획득은 IsFishingLoot로 확인한다. 일반 낚시는 종료 직후 재투척을
+-- 준비하며, 종료 처리가 없을 때만 확인된 전리품으로 보완한다.
 --------------------------------------------------------------------------
 
 -- Recast window opener (normal stop or confirmed fishing loot). No-press recast
@@ -1600,6 +1300,11 @@ end
 local function maybeOpenCastWindow(reason, confirmed)
 	if not settings.enabled or not settings.recast then
 		logEvent('cast-window-skip', 'reason=db-off ' .. tostring(reason))
+		return false
+	end
+	-- 0.13.16: recast only works while a fishing pole is equipped.
+	if not poleEquipped() then
+		logEvent('cast-window-skip', 'reason=pole-gone ' .. tostring(reason))
 		return false
 	end
 	if inCombat() then
@@ -1747,17 +1452,14 @@ local function onLootReady()
 end
 
 local function onLootClosed()
-	-- The recast chain keys off LOOT_CLOSED alone: with auto-loot the
-	-- client may never emit LOOT_OPENED (live v0.1.1), yet loot was taken
-	-- and this event fired (twice). Log the branch taken for diagnosis.
+	-- 자동 획득 시 LOOT_OPENED 없이 LOOT_CLOSED만 중복 수신할 수 있다.
 	local branch = S.lootSeenSinceStop and 'with-opened' or 'without-opened'
 	logEvent('loot-closed', 'branch=' .. branch
 		.. ' session=' .. tostring(S.session)
 		.. ' channeling=' .. tostring(S.channeling))
 	-- Reel boost fallback: LOOT_READY never fired for this loot cycle.
 	if branch == 'without-opened' then maybeReelBoost('loot-closed-late') end
-	-- Camera session persists through LOOT_CLOSED (restore only on
-	-- interrupt / window-timeout / toggle, see endSession/closeCastWindow).
+	-- 전리품 창이 닫혀도 수평 회전은 일반 재투척 대기 동안 유지한다.
 	local confirmed = S.fishingLootSeen
 	S.fishingLootSeen = false
 	S.lootSeenSinceStop = false
@@ -1942,19 +1644,6 @@ local function initFishCP(reason)
 end
 
 local function applySettingValue(field, value, source)
-	if field == 'zoomSteps' then
-		local n = num(value)
-		if not n then return false end
-		n = math.floor(n)
-		if n < 1 then n = 1 end
-		if n > 8 then n = 8 end
-		db.zoomMigrated46 = true -- explicit choice, including 2 on a fresh profile
-		if settings.zoomSteps == n then return true end
-		settings.zoomSteps = n
-		db.zoomSteps = n
-		logEvent('setting', 'zoomSteps=' .. n .. ' source=' .. tostring(source))
-		return true
-	end
 	if type(value) ~= 'boolean' then return false end
 	if settings[field] == value then return true end
 	settings[field] = value
@@ -1973,9 +1662,9 @@ local function applySettingValue(field, value, source)
 		end
 	elseif field == 'camera' then
 		if not value then
-			restoreCamera('setting-camera-off')
-		elseif S.session and S.channeling and S.bobberGUID and not S.cameraApplied then
-			applyCamera('setting-camera-on')
+			restoreYaw('setting-camera-off')
+		elseif S.session and S.channeling and S.bobberGUID and S.appliedYaw == nil then
+			applyYaw('setting-camera-on')
 		end
 	elseif field == 'recast' and not value then
 		closeCastWindow('recast-off')
@@ -2012,7 +1701,7 @@ local function handleChannelStart(args, n)
 			local okc, cid, cname = channelInfoFishing()
 			if okc then
 				fishing, learnID = true, cid or sidNum
-				if readable(cname) and type(cname) == 'string' then
+				if cid ~= VOID_HOLE_ID and readable(cname) and type(cname) == 'string' then
 					S.learnedSpellName = cname
 				end
 			end
@@ -2022,23 +1711,30 @@ local function handleChannelStart(args, n)
 		logEvent('channel-start-ignore', 'spellID=' .. fmtV(sid) .. ' unit=' .. tostring(args[1]))
 		return
 	end
-	if learnID then S.learnedSpellID = learnID end
 	if S.channeling then
 		logEvent('channel-start-dup', 'spellID=' .. fmtV(learnID))
 		return
 	end
-	startSession('channel-start')
+	startSession('channel-start', learnID)
 end
 
 local function handleChannelStop(args, n)
 	if not readable(args[1]) or args[1] ~= 'player' then return end
-	if not S.session and not S.channeling then return end
+	local sid = channelEventSpell(args, n)
+	local sidNum = num(sid)
+	if not S.session and not S.channeling then
+		-- 시작이 누락되어도 식별된 소용돌이 전리품은 일반 재투척 근거가 아니다.
+		if sidNum == VOID_HOLE_ID then
+			S.stopHandled = true
+			closeCastWindow('void-hole')
+			restoreYaw('void-hole')
+		end
+		return
+	end
 	-- Retail sends interruptedBy (GUID), then castBarID, not a boolean flag.
 	local by = args[4]
 	local interrupted = not accessible(by) or by == true
 		or (type(by) == 'string' and by ~= '' and by ~= '0000000000000000')
-	local sid = channelEventSpell(args, n)
-	local sidNum = num(sid)
 	if sidNum ~= nil and not isFishingID(sidNum)
 		and not learnIfFishingName(math.floor(sidNum), 'stop-spellinfo-name') then
 		logEvent('channel-stop-ignore', 'spellID=' .. fmtV(sid))
@@ -2049,27 +1745,23 @@ local function handleChannelStop(args, n)
 	-- Late loot from this cast cannot authorize another window.
 	S.stopHandled = true
 	S.fishingLootSeen = false
-	if interrupted == true then
-		logEvent('channel-stop', 'interrupted=true spellID=' .. fmtV(sid))
-		endSession('channel-stop-interrupted')
-	else
-		logEvent('channel-stop', 'interrupted=' .. tostring(interrupted)
-			.. ' spellID=' .. fmtV(sid))
-		-- Short-lived sound context only; never a recast token.
-		S.lastFishingStopAt = nowT()
-		endSession('channel-stop-normal')
-		-- Arm the recast window NOW (not only at LOOT_CLOSED) so a press
-		-- immediately after loot lands on the cast binding; LOOT_CLOSED
-		-- dedupes via already-open. Independent of the ended session.
-		maybeOpenCastWindow('channel-stop')
+	logEvent('channel-stop', 'interrupted=' .. tostring(interrupted) .. ' spellID=' .. fmtV(sid))
+	S.lastFishingStopAt = nowT()
+	local voidHole = S.channelSpellID == VOID_HOLE_ID or sidNum == VOID_HOLE_ID
+	endSession(interrupted and 'channel-stop-interrupted' or 'channel-stop-normal')
+	-- 소용돌이는 물가용 /cast를 씌우지 않는다. stopHandled가 늦은 전리품 재무장도 막는다.
+	if voidHole then
+		restoreYaw('void-hole')
+		logEvent('cast-window-skip', 'reason=void-hole channel-stop')
+		return
 	end
+	maybeOpenCastWindow('channel-stop')
 end
 
 local function handleEvent(event, ...)
-	local args = { ... }
-	local n = select('#', ...)
 	if event == 'ADDON_LOADED' then
-		if args[1] ~= nil and args[1] ~= ADDON_NAME then return end
+		local name = ...
+		if name ~= nil and name ~= ADDON_NAME then return end
 		adoptDB()
 		initFishCP('addon-loaded')
 		resolveFishingName()
@@ -2080,54 +1772,32 @@ local function handleEvent(event, ...)
 		initFishCP('player-login')
 		local okc, cid, cname = channelInfoFishing()
 		if okc then
-			if cid then S.learnedSpellID = cid end
-			if readable(cname) and type(cname) == 'string' then
+			if cid ~= VOID_HOLE_ID and readable(cname) and type(cname) == 'string' then
 				S.learnedSpellName = cname
 			end
-			startSession('player-login', { skipBaseline = true })
+			startSession('player-login', cid, true)
 		else
 			logEvent('login', 'no-channel')
 		end
 	elseif event == 'UNIT_SPELLCAST_CHANNEL_START' then
-		handleChannelStart(args, n)
+		handleChannelStart({ ... }, select('#', ...))
 	elseif event == 'UNIT_SPELLCAST_CHANNEL_STOP' then
-		handleChannelStop(args, n)
+		handleChannelStop({ ... }, select('#', ...))
 	elseif event == 'PLAYER_SOFT_INTERACT_CHANGED' then
 		local cand = nil
-		for i = 1, n do
-			local a = args[i]
+		for i = 1, select('#', ...) do
+			local a = select(i, ...)
 			if not accessible(a) then
-				if S.castWindowOpen then closeCastWindow('softinteract-unreadable') end
+				-- 0.13.16: unreadable soft target no longer releases the window.
 				return
 			end
 			if not cand and type(a) == 'string' and a:find('-', 1, true) then cand = a end
 		end
-		-- Soft-target release: while the cast window is open and we are
-		-- not channeling, soft-interacting something that is not our
-		-- bobber releases PAD3 immediately (one-way; a manual cast
-		-- re-enters reel normally). Same GUID or nil changes nothing.
-		if S.castWindowOpen and not S.channeling then
-			local newGuid = cand
-			if not (readable(newGuid) and type(newGuid) == 'string') then
-				local blocked
-				newGuid, blocked = currentSoftGUID()
-				if blocked then
-					closeCastWindow('softinteract-unreadable')
-					return
-				end
-			end
-			if newGuid ~= nil and newGuid ~= S.bobberGUID then
-				closeCastWindow('softinteract-other', 'guid=' .. newGuid)
-			end
-		end
 		considerBobber('soft-interact-event', cand)
-	elseif event == 'PLAYER_SOFT_TARGET_CHANGED' or event == 'PLAYER_SOFT_FRIEND_CHANGED'
-		or event == 'PLAYER_TARGET_CHANGED' then
-		pollInteractRelease()
 	elseif event == 'LOOT_READY' then
 		onLootReady()
 	elseif event == 'LOOT_OPENED' then
-		onLootOpened(args[1])
+		onLootOpened((...))
 	elseif event == 'LOOT_CLOSED' then
 		onLootClosed()
 	elseif event == 'PLAYER_REGEN_DISABLED' then
@@ -2137,7 +1807,6 @@ local function handleEvent(event, ...)
 		logEvent('combat-start', 'routingPending=1')
 		S.routingPending = true
 		closeCastWindow('combat-lockdown')
-		stopZoomTicker('combat')
 	elseif event == 'PLAYER_REGEN_ENABLED' then
 		logEvent('combat-end', '')
 		if S.pendingArmClear then
@@ -2163,14 +1832,11 @@ local function handleEvent(event, ...)
 			if next(S.leaseSources) == nil then restoreSound('regen-enabled')
 			else S.soundRestorePending = false end
 		end
-		if S.cameraRestorePending then restoreCamera('regen-enabled') end
-		if S.zoomPendingTarget ~= nil then
-			setZoomAbsolute(S.zoomPendingTarget, S.zoomPendingPhase)
-		end
+		if S.cameraRestorePending then restoreYaw('regen-enabled') end
 		if S.session and S.channeling then
 			if S.soundPending then applySound('regen-enabled') end
 			refreshRouting('regen-enabled', true)
-			if S.cameraPending and S.bobberGUID then applyCamera('regen-enabled') end
+			if S.cameraPending and S.bobberGUID then applyYaw('regen-enabled') end
 		elseif S.castWindowOpen then
 			refreshRouting('regen-enabled', true)
 		elseif S.routingPending then
@@ -2198,8 +1864,7 @@ local function slashStatus()
 		.. ' enabled=' .. tostring(settings.enabled)
 		.. ' sound=' .. tostring(settings.sound)
 		.. ' camera=' .. tostring(settings.camera)
-		.. ' recast=' .. tostring(settings.recast)
-		.. ' zoomSteps=' .. tostring(settings.zoomSteps))
+		.. ' recast=' .. tostring(settings.recast))
 	pcall(pf, 'state channeling=' .. tostring(S.channeling)
 		.. ' session=' .. tostring(S.session)
 		.. ' routing=' .. tostring(S.routing)
@@ -2212,10 +1877,8 @@ local function slashStatus()
 	for id in pairs(FISHING_IDS) do learnedParts[#learnedParts + 1] = tostring(id) end
 	table.sort(learnedParts)
 	pcall(pf, 'soundLease=' .. lease
-		.. ' cameraFallback=' .. tostring(S.cameraFallback)
-		.. ' cameraApplied=' .. tostring(S.cameraApplied)
+		.. ' cameraApplied=' .. tostring(S.appliedYaw ~= nil)
 		.. ' appliedYaw=' .. fmtV(S.appliedYaw)
-		.. ' appliedZoom=' .. tostring(S.appliedZoom)
 		.. ' learnedSpellID=' .. fmtV(S.learnedSpellID)
 		.. ' learnedSpellName=' .. fmtV(S.learnedSpellName)
 		.. ' reelVolume=' .. tostring(settings.reelVolume)
@@ -2244,8 +1907,7 @@ local function slash(msg)
 		if not S.channeling then
 			local okc, cid = channelInfoFishing()
 			if okc then
-				if cid then S.learnedSpellID = cid end
-				startSession('slash-on')
+				startSession('slash-on', cid)
 			else
 				refreshRouting('slash-on')
 			end
@@ -2281,26 +1943,11 @@ local function slash(msg)
 				pcall(pf, 'Usage: /cpfish reelvol <0-3> (current reelVolume=' .. tostring(settings.reelVolume) .. ')')
 			end
 		end
-	elseif a == 'zoom' then
-		local n = tonumber(b)
-		if b ~= '' and n and n == math.floor(n) and n >= 1 and n <= 8 then
-			applySettingValue('zoomSteps', n, 'slash')
-			db.zoomMigrated46 = true -- explicit choice persists across migration
-			logEvent('slash-zoom', 'steps=' .. n)
-			local pf = globalFn('print')
-			if pf then pcall(pf, 'zoomSteps=' .. n .. ' (applies next cast)') end
-		else
-			logEvent('slash-zoom-invalid', 'value=' .. b)
-			local pf = globalFn('print')
-			if pf then
-				pcall(pf, 'Usage: /cpfish zoom <1-8> (current zoomSteps=' .. settings.zoomSteps .. ')')
-			end
-		end
 	else
 		local pf = globalFn('print')
 		if pf then
 			pcall(pf, 'Usage: /cpfish | /cpfish on|off | /cpfish sound on|off'
-				.. ' | /cpfish camera on|off | /cpfish recast on|off | /cpfish zoom <1-8> | /cpfish reelvol <0-3> | /cpfish autoarm on|off')
+				.. ' | /cpfish camera on|off | /cpfish recast on|off | /cpfish reelvol <0-3> | /cpfish autoarm on|off')
 		end
 		slashStatus()
 	end
@@ -2373,8 +2020,7 @@ local function createFrames()
 		local evs = {
 			'ADDON_LOADED', 'PLAYER_LOGIN',
 			'UNIT_SPELLCAST_CHANNEL_START', 'UNIT_SPELLCAST_CHANNEL_STOP',
-			'PLAYER_SOFT_INTERACT_CHANGED', 'PLAYER_SOFT_TARGET_CHANGED',
-			'PLAYER_SOFT_FRIEND_CHANGED', 'PLAYER_TARGET_CHANGED',
+			'PLAYER_SOFT_INTERACT_CHANGED',
 			'LOOT_OPENED', 'LOOT_CLOSED', 'LOOT_READY',
 			'PLAYER_REGEN_DISABLED', 'PLAYER_REGEN_ENABLED',
 		}
@@ -2400,7 +2046,6 @@ M.GetDB = function()
 	out.sound = settings.sound
 	out.camera = settings.camera
 	out.recast = settings.recast
-	out.zoomSteps = settings.zoomSteps
 	return out
 end
 M.GetState = function()
@@ -2411,9 +2056,8 @@ M.GetState = function()
 		baselineGUID = S.baselineGUID,
 		learnedSpellID = S.learnedSpellID, learnedSpellName = S.learnedSpellName,
 		soundActive = S.soundLease ~= nil, soundLease = S.soundLease,
-		cameraApplied = S.cameraApplied, appliedYaw = S.appliedYaw,
-		appliedZoom = S.appliedZoom, castPath = S.castPath,
-		cameraFallback = S.cameraFallback, castWindowOpen = S.castWindowOpen,
+		cameraApplied = S.appliedYaw ~= nil, appliedYaw = S.appliedYaw,
+		castPath = S.castPath, castWindowOpen = S.castWindowOpen,
 		castWindowDeadline = S.castWindowDeadline, pendingArmClear = S.pendingArmClear,
 		autoArmed = S.autoArmed, autoArm = settings.autoArm,
 		fishArmedAttr = S.fishArmedAttr,
@@ -2434,14 +2078,14 @@ M.Slash = slash
 M.Frames = frames
 
 _G.SLASH_CPFISH1 = '/cpfish'
+-- 0.13.14: only add a field to the existing SlashCmdList table; reassigning
+-- the global taints it and blocks secure slash commands like /tm.
 local slashList = rawget(_G, 'SlashCmdList')
-if type(slashList) ~= 'table' then
-	slashList = {}
-	_G.SlashCmdList = slashList
-end
-slashList.CPFISH = function(msg)
-	local ok, err = pcall(slash, msg)
-	if not ok then pcall(logEvent, 'error', 'slash err=' .. fmtV(err)) end
+if type(slashList) == 'table' then
+	slashList.CPFISH = function(msg)
+		local ok, err = pcall(slash, msg)
+		if not ok then pcall(logEvent, 'error', 'slash err=' .. fmtV(err)) end
+	end
 end
 
 return M
