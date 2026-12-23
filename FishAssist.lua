@@ -1,4 +1,4 @@
--- ConsolePort_FishAssist v0.2.2 (staging, not installed by this build).
+-- ConsolePort_FishAssist v0.2.3 (staging, not installed by this build).
 --
 -- Flow (all initiated by the user, never unattended):
 --   1. The user casts Fishing manually the first time. This addon detects its
@@ -47,7 +47,7 @@
 
 local ADDON_NAME_ARG, ADDON_ENV_ARG = ...
 local ADDON_NAME = ADDON_NAME_ARG or 'ConsolePort_SmartExtraButton' -- merged addon folder (0.12.0)
-local VERSION = '0.2.2'
+local VERSION = '0.2.3'
 local OWNER_NAME = 'ConsolePortFishAssistOwner'
 local CAST_NAME = 'ConsolePortFishAssistCast'
 local FRAME_NAME = 'ConsolePortFishAssistFrame'
@@ -568,9 +568,10 @@ local function isFishingPoleItem(itemID)
 		gi = globalFn('GetItemInfoInstant')
 	end
 	if type(gi) ~= 'function' then return nil end
-	local ok, _, classID, subclassID = pcall(gi, itemID)
-	if not ok or type(classID) ~= 'number' then return nil end
-	return classID == 2 and subclassID == 20
+	-- GetItemInfoInstant의 2·3번째는 현지화된 이름이고 6·7번째가 분류 ID다.
+	local ok, _, _, _, _, _, classID, subclassID = pcall(gi, itemID)
+	if not ok or not readable(classID) or type(classID) ~= 'number' then return nil end
+	return classID == 2 and readable(subclassID) and subclassID == 20
 end
 
 local function poleEquipped()

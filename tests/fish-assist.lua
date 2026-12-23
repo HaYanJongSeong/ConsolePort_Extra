@@ -52,6 +52,7 @@ local GLOBALS_TO_CLEAR = {
 	'UnitHasLootInteraction', 'UnitIsInInteractRange', 'UnitIsGameObject',
 	'ConsolePort', 'CPAPI', 'ConsolePortSettings', 'INTERFACE_LABEL',
 	'IsFishingLoot', 'GetNumLootItems', 'GetLootSlotInfo', 'LootSlot', 'CloseLoot',
+	'C_Item', 'GetItemInfoInstant',
 	'C_Timer', 'issecretvalue', 'canaccessvalue', 'self', 'GetInventoryItemID', 'C_Sound', 'IsSwimming', 'IsUsableSpell', 'UnitExists', 'UnitIsInteractable',
 }
 
@@ -209,7 +210,11 @@ local function loadMod(opts)
 	G.UnitIsGameObject = function() return T.softIsGO ~= false end
 	G.IsFishingLoot = function() return T.isFishingLoot end
 	if not opts.noPoleAPI then
-		G.GetInventoryItemID = function() return T.poleItem end
+		G.GetInventoryItemID = function(_, slot)
+			if slot == 28 then return T.poleItem end
+			if slot == 16 then return T.mainHand end
+			if slot == 17 then return T.offHand end
+		end
 	end
 	G.GetNumLootItems = function() return opts.lootCount or #T.lootSlots end
 	G.GetLootSlotInfo = function(i)
@@ -564,7 +569,7 @@ do
 	check(#T.bindingClicks == 0 and T.clearBindings == 0 and #T.setCVarCalls == 0,
 		'A: no binding/sound writes at load')
 	check(T.wrapped == nil, 'A: no SecureHandlerWrapScript needed')
-	check(M.Version == '0.2.2', 'A: version bumped to 0.2.2')
+	check(M.Version == '0.2.3', 'A: version bumped to 0.2.3')
 	check(M.IsFishingSpellID(131476) and M.IsFishingSpellID(131474) and M.IsFishingSpellID(131490)
 		and M.IsFishingSpellID(377895) and M.IsFishingSpellID(1224771)
 		and not M.IsFishingSpellID(12345), 'A: IsFishingSpellID set membership incl. 131476')
@@ -2047,6 +2052,45 @@ do
 	T4.runTimers()
 	check(not M4.GetState().castWindowOpen and logHas(T4, 'reason=window-timeout'),
 		'Y4-g: window closes after 1 minute')
+
+	-- 전용 슬롯이 비면 손에 든 장비를 조회한다. 분류명과 숫자 ID를 모두 반환한다.
+	local function itemInfo(id)
+		if id == 25 then return id, '무기', '한손 도검', 'INVTYPE_WEAPON', 135274, 2, 7 end
+		if id == 2362 then return id, '방어구', '방패', 'INVTYPE_SHIELD', 134955, 4, 6 end
+		if id == 6256 then return id, '무기', '낚싯대', 'INVTYPE_2HWEAPON', 132932, 2, 20 end
+	end
+	for _, gear in ipairs({
+		{ name = '주장비 도검', main = 25 },
+		{ name = '보조장비 방패', off = 2362 },
+		{ name = '도검과 방패', main = 25, off = 2362, legacy = true },
+		{ name = '주장비 낚싯대', main = 6256, pole = true },
+		{ name = '구 API 보조장비 낚싯대', off = 6256, pole = true, legacy = true },
+	}) do
+		local T, M = loadMod({ cp = true })
+		T.poleItem, T.mainHand, T.offHand = nil, gear.main, gear.off
+		if gear.legacy then G.GetItemInfoInstant = itemInfo
+		else G.C_Item = { GetItemInfoInstant = itemInfo } end
+		startFishing(T, 131476)
+		T.channel = nil
+		stopNormal(T)
+		local owner = T.frames.ConsolePortFishAssistOwner
+		if gear.pole then
+			check(M.GetState().castWindowOpen and owner.attrs.fisharmed == '1'
+				and bindingTo(T, 'ConsolePortFishAssistCast'), gear.name .. ': X 재투척 허용')
+			T.mainHand, T.offHand = 25, 2362
+			T.tick()
+		else
+			check(#T.bindingClicks == 0, gear.name .. ': X에 재투척을 연결하지 않음')
+		end
+		local state = M.GetState()
+		check(not state.castWindowOpen and state.routing == 'default'
+			and owner.attrs.fisharmed == '0' and logHas(T, 'reason=pole-gone'),
+			gear.name .. ': 낚싯대 미착용 시 X 기본 상호작용')
+		T.fireSlash('autoarm on')
+		T.isSwimming = true
+		T.tick()
+		check(not M.GetState().autoArmed, gear.name .. ': 일반 장비로 수영 중 자동 준비 안 함')
+	end
 end
 
 -- Z2: release is terminal, including a hardware click that fails to cast.

@@ -1,7 +1,7 @@
 # Agent notes: ConsolePort Extra (merged Smart + SoftTip + FishAssist)
 
 One addon, folder `ConsolePort_SmartExtraButton` (unchanged so the installed
-enable state carries over), toc Title **ConsolePort Extra**, version **0.13.18**.
+enable state carries over), toc Title **ConsolePort Extra**, version **0.13.19**.
 Since 0.12.0 the former standalone addons are modules in one folder; since
 0.13.0 the Smart module is split by feature seam and SoftTip is merged into
 the Crosshair module. Toc load order: `Core.lua`, `Candidates.lua`,
@@ -30,8 +30,8 @@ Cross-module calls go through `ns.<Module>.<fn>` resolved at call time
   LinkEnv receives that same name in all three modules; each module still
   calls `define('<Head>', ...)` immediately before its own vars, so the
   shared CP Define head/main/sort state cannot cross-contaminate groups.
-- Versions: Smart `_G.CPEQ.Version` = addon version (0.13.18, matched by the
-  toc). SoftTip `VERSION` (0.6.10) and FishAssist `VERSION` (0.2.2) stay as
+- Versions: Smart `_G.CPEQ.Version` = addon version (0.13.19, matched by the
+  toc). SoftTip `VERSION` (0.6.10) and FishAssist `VERSION` (0.2.3) stay as
   per-module versions for their own status prints and public fields
   (`_G.CPSoftTip.Version`, FishAssist module return).
 - SoftTip textures load from `assets/crosshairDefault.blp` /
